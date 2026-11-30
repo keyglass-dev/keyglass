@@ -931,7 +931,7 @@ publishes = []
     let rem = reg.load_state().removed_sources;
     assert_eq!(rem.len(), 1);
     assert_eq!(rem[0].id, "widget-new-name");
-    assert!(rem[0].source.ends_with("/upstream-new"));
+    assert!(std::path::Path::new(&rem[0].source).ends_with("upstream-new"));
     reg.forget_removed_source("widget-new-name").unwrap();
     assert!(reg.load_state().removed_sources.is_empty());
 
