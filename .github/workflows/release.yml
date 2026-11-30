@@ -57,13 +57,10 @@ jobs:
         run: |
           TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
           VER="${TAG#v}"
-          if [[ "$VER" == *-* ]]; then
-            CHANNEL="beta"
-            PRE="true"
-          else
-            CHANNEL="stable"
-            PRE="false"
-          fi
+          # Every tagged release is a full release on the stable channel; there are no
+          # pre-releases, whatever the version string looks like.
+          CHANNEL="stable"
+          PRE="false"
           OWNER="${GITHUB_REPOSITORY%%/*}"
           REPO="${GITHUB_REPOSITORY#*/}"
           PAGES_URL="${PAGES_OVERRIDE:-https://${OWNER,,}.github.io/${REPO}}"
@@ -474,17 +471,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.validate.outputs.tag }}
-          PRE: ${{ needs.validate.outputs.prerelease }}
         run: |
           (cd dist-release && find . -maxdepth 1 -type f ! -name 'SHA256SUMS' -exec sha256sum {} + | sed 's|\./||' | sort -k2) > /tmp/SHA256SUMS
           mv /tmp/SHA256SUMS dist-release/SHA256SUMS
           cat dist-release/SHA256SUMS
-          FLAGS="--draft"
-          [ "$PRE" = "true" ] && FLAGS="${FLAGS} --prerelease"
+          FLAGS=(--draft --latest)
+          NOTES="docs/release-notes/${TAG}.md"
+          if [ -f "$NOTES" ]; then NOTE_ARGS=(--notes-file "$NOTES"); else NOTE_ARGS=(--generate-notes); fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             .github/scripts/upload-release-assets.sh "$TAG" dist-release/*
+            gh release edit "$TAG" --prerelease=false "${NOTE_ARGS[@]}"
           else
-            gh release create "$TAG" dist-release/* --title "Keyglass ${TAG}" --generate-notes $FLAGS
+            gh release create "$TAG" dist-release/* --title "Keyglass ${TAG}" "${NOTE_ARGS[@]}" "${FLAGS[@]}"
           fi
       - name: Sign & build GitHub Pages update index + Tauri updater feeds
         id: index
@@ -584,4 +582,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.validate.outputs.tag }}
         run: |
-          gh release edit "$TAG" --draft=false
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false
