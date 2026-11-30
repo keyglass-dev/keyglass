@@ -5,7 +5,7 @@ use keyglassd::api::build_router;
 use keyglassd::api::lifecycle_client::{request_exit, RequestOutcome};
 use keyglassd::api::routes::DEFAULT_API_PORT;
 use keyglassd::api::state::default_data_dir;
-use keyglassd::api::state::{ApiState, DeviceSink};
+use keyglassd::api::state::{ApiState, DeviceSink, FirmwareSession};
 use keyglassd::api::third_party;
 use keyglassd::api::tls::{
     ensure_tls_bundle, serve_tls_router, write_keys_discovery_json, write_owner_only_file,
@@ -17,6 +17,7 @@ use keyglassd::device_paths;
 use keyglassd::lifecycle::ExitKind;
 use keyglassd::tray::{TrayController, TrayMode};
 use keyglassd::usb::libusb::KeyboardUsbClient;
+use keyglassd::usb::vial::{VialHidRelay, VialStatus};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -598,6 +599,7 @@ fn execute_device_backup(
 }
 
 struct UsbDeviceSink {
+    vial: VialHidRelay,
     client: Option<KeyboardUsbClient>,
     v2_mux: std::sync::Mutex<Option<Arc<keyglassd::usb::v2_mux::V2UsbMux>>>,
 }
@@ -606,6 +608,7 @@ impl UsbDeviceSink {
     fn new() -> Self {
         Self {
             client: KeyboardUsbClient::new().ok(),
+            vial: VialHidRelay::new(),
             v2_mux: std::sync::Mutex::new(None),
         }
     }
@@ -667,12 +670,33 @@ impl DeviceSink for UsbDeviceSink {
     }
 
     fn is_connected(&self) -> (bool, bool) {
-        let (has_bridge_probe, has_fw) = self
+        let (bridge, firmware) = self.attachment();
+        (bridge, firmware.is_some())
+    }
+
+    fn attachment(&self) -> (bool, Option<FirmwareSession>) {
+        let (bridge, address) = self
             .client
             .as_ref()
             .map(|c| c.probe_attached())
-            .unwrap_or((false, false));
-        (self.active_mux().is_some() || has_bridge_probe, has_fw)
+            .unwrap_or_default();
+        let mux = self.v2_mux.lock().unwrap();
+        let bridge_session = mux.as_ref().map_or(0, |m| m.session());
+        (
+            bridge || mux.as_ref().is_some_and(|m| m.is_connected()),
+            address.map(|usb_address| FirmwareSession {
+                usb_address,
+                bridge_session,
+            }),
+        )
+    }
+
+    fn vial_xfer(&self, cmd: &[u8; 32]) -> Result<[u8; 32], String> {
+        self.vial.xfer(cmd)
+    }
+
+    fn vial_status(&self) -> VialStatus {
+        self.vial.status()
     }
 
     fn versions(&self) -> serde_json::Value {

@@ -18,7 +18,7 @@ use keyglass_bus::{
 };
 use rusb::{Context, DeviceHandle, UsbContext};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -66,6 +66,7 @@ impl TxQueues {
 pub struct V2UsbMux {
     running: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
+    session: AtomicU64,
     tx_lock: Arc<(Mutex<TxQueues>, Condvar)>,
     pending_rpcs: Arc<Mutex<HashMap<u16, mpsc::SyncSender<BulkRpcResponse>>>>,
     next_req_id: AtomicU16,
@@ -77,6 +78,7 @@ impl V2UsbMux {
         let mux = Arc::new(Self {
             running: running.clone(),
             connected: Arc::new(AtomicBool::new(false)),
+            session: AtomicU64::new(0),
             tx_lock: Arc::new((Mutex::new(TxQueues::new()), Condvar::new())),
             pending_rpcs: Arc::new(Mutex::new(HashMap::new())),
             next_req_id: AtomicU16::new(1),
@@ -88,6 +90,11 @@ impl V2UsbMux {
             .name("keyglass-v2-usb".into())
             .spawn(move || mux_bg.supervisor_loop());
         mux
+    }
+
+    /// Number of successful handshakes, even if a disconnect was too short for a poll to see.
+    pub fn session(&self) -> u64 {
+        self.session.load(Ordering::Acquire)
     }
 
     pub fn is_connected(&self) -> bool {
@@ -385,6 +392,7 @@ impl V2UsbMux {
             q.clear();
             q.closed = false;
         }
+        self.session.fetch_add(1, Ordering::Release);
         self.connected.store(true, Ordering::Release);
 
         // Re-assert `host/connection { connected: true }` on every OFV2 connect so replugging
@@ -424,6 +432,7 @@ impl V2UsbMux {
                     "profiles/#".into(),
                     "system/actions".into(),
                     "keyboard/attachments".into(),
+                    "keyboard/tap_dances".into(),
                     "layout/#".into(),
                     "display/parallax".into(),
                     "display/power".into(),

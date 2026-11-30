@@ -65,6 +65,41 @@ pub struct VialStatus {
     pub product_id: u16,
 }
 
+impl VialStatus {
+    pub fn disconnected() -> Self {
+        Self {
+            connected: false,
+            product_name: "Keyglass Keyboard".into(),
+            vendor_id: KEYBOARD_VID,
+            product_id: FIRMWARE_PID,
+        }
+    }
+}
+
+/// Read a complete snapshot. Never publish just a prefix when a USB read fails mid-table.
+pub fn read_tap_dances(
+    mut xfer: impl FnMut(&[u8; 32]) -> Result<[u8; 32], String>,
+) -> Result<Value, String> {
+    let mut cmd = [0; 32];
+    cmd[..2].copy_from_slice(&[0xFE, 0x0D]);
+    let count = xfer(&cmd)?[0];
+    cmd[2] = 1;
+    let mut entries = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        cmd[3] = index;
+        let data = xfer(&cmd)?;
+        if data[0] != 0 {
+            return Err(format!("tap dance {index}: Vial status {}", data[0]));
+        }
+        let word = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]);
+        entries.push(json!({
+            "index": index, "on_tap": word(1), "on_hold": word(3),
+            "on_double_tap": word(5), "on_tap_hold": word(7), "tapping_term_ms": word(9),
+        }));
+    }
+    Ok(json!({ "count": count, "entries": entries }))
+}
+
 /// Thread-safe relay to the keyboard's Vial Raw HID interface (`0xFF60:0x61`, 32-byte IN/OUT).
 pub struct VialHidRelay {
     inner: Mutex<RelayInner>,
@@ -138,12 +173,7 @@ impl VialHidRelay {
 
     pub fn status(&self) -> VialStatus {
         let Ok(mut inner) = self.inner.lock() else {
-            return VialStatus {
-                connected: false,
-                product_name: "Keyglass Keyboard".to_string(),
-                vendor_id: KEYBOARD_VID,
-                product_id: FIRMWARE_PID,
-            };
+            return VialStatus::disconnected();
         };
         if inner.dev.is_none() {
             let _ = Self::find_and_open(&mut inner);
@@ -181,13 +211,13 @@ impl VialHidRelay {
             }
             let mut rx = [0u8; VIAL_RAW_EPSIZE];
             match dev.read_timeout(&mut rx, 500) {
-                Ok(n) if n > 0 => return Ok(rx),
+                Ok(VIAL_RAW_EPSIZE) => return Ok(rx),
                 Ok(_) => {
                     inner.dev = None;
                     if attempt == 0 {
                         continue;
                     }
-                    return Err("Vial HID read timed out".to_string());
+                    return Err("Vial HID response incomplete or timed out".to_string());
                 }
                 Err(e) => {
                     inner.dev = None;

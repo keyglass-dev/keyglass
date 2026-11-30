@@ -114,8 +114,27 @@ impl FirmwareRuntime {
     }
 }
 
+/// Identity of one RP2040 attachment as seen by this host. A fresh OFV2 handshake also
+/// re-establishes the link, including when an OS reuses a USB address after a switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FirmwareSession {
+    pub usb_address: (u8, u8),
+    pub bridge_session: u64,
+}
+
 pub trait DeviceSink: Send + Sync {
     fn is_connected(&self) -> (bool, bool);
+    /// Probe both links in one pass; non-USB sinks can report presence alone.
+    fn attachment(&self) -> (bool, Option<FirmwareSession>) {
+        let (bridge, firmware) = self.is_connected();
+        (bridge, firmware.then(FirmwareSession::default))
+    }
+    fn vial_xfer(&self, _cmd: &[u8; 32]) -> Result<[u8; 32], String> {
+        Err("Vial Raw HID interface not connected".into())
+    }
+    fn vial_status(&self) -> crate::usb::vial::VialStatus {
+        crate::usb::vial::VialStatus::disconnected()
+    }
     fn versions(&self) -> serde_json::Value;
     fn send_live_json(&self, payload: &serde_json::Value) -> Result<(), String>;
     /// True when the clean full-duplex priority-multiplexed `OFV2` USB link is active
@@ -134,7 +153,7 @@ pub trait DeviceSink: Send + Sync {
     ) -> Result<(), String> {
         Ok(())
     }
-    /// `SET_LAYER_OVERRIDE` (0x75): switches QMK override layer (0..7) or clears override (`None`).
+    /// `SET_LAYER_OVERRIDE` (0x75): switches QMK override layer (0..15) or clears override (`None`).
     fn set_layer_override(&self, _layer: Option<u8>) -> Result<(), String> {
         Ok(())
     }

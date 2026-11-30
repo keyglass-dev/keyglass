@@ -1288,7 +1288,8 @@ async fn add_generic_tile(
         while arr.len() <= index as usize {
             arr.push(serde_json::json!(0));
         }
-        arr[index as usize] = serde_json::json!(8u64);
+        // Stored mosaic type 18 is Generic Module; 8 is the built-in Hardware Status tile.
+        arr[index as usize] = serde_json::json!(18u64);
     }
     if let Some(cfgs) = g
         .mosaic

@@ -1,5 +1,5 @@
 use crate::api::keyboard_edits::record_pulled_document;
-use crate::api::state::{foreground_app, ApiState, DeviceSink};
+use crate::api::state::{foreground_app, ApiState, DeviceSink, FirmwareSession};
 use crate::bridges::{
     build_live_data_json, layout_to_language_code, match_app_rule, OsSensorBridge,
 };
@@ -116,8 +116,119 @@ pub struct WorkerLoopState {
     /// Host broker subscription used for real-time Host -> Keyboard `WireFrame` streaming.
     pub v2_bus_sub: Option<keyglass_bus::Subscription>,
     pub last_bus_poll_at: Option<Instant>,
-    pub last_gamepad_cfg_sig: Option<String>,
-    pub last_layer_override_sig: Option<String>,
+    pub firmware_sync: FirmwareSync,
+}
+
+/// State known to be applied to one particular attachment, not just to a USB port.
+#[derive(Default)]
+pub struct FirmwareSync {
+    session: Option<FirmwareSession>,
+    gamepad: Option<serde_json::Value>,
+    layer_override: Option<serde_json::Value>,
+    tap_dance_revision: Option<u64>,
+    tap_dance_retry_after: Option<Instant>,
+}
+
+impl FirmwareSync {
+    pub(super) fn reconcile(
+        &mut self,
+        v2: &super::v2::V2State,
+        device: &dyn DeviceSink,
+        session: Option<FirmwareSession>,
+    ) {
+        if self.session != session {
+            *self = Self {
+                session,
+                ..Default::default()
+            };
+        }
+        if session.is_none() {
+            return;
+        }
+        // Push v2 `gamepad/config` -> RP2040 `FW_CMD_SET_GAMEPAD_CONFIG (0x74)` on change or connect!
+        if let Some(msg) = v2.broker.get_retained("gamepad/config") {
+            if self.gamepad.as_ref() != Some(&msg.payload) {
+                let mode = match msg
+                    .payload
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("off")
+                {
+                    "hid" => 1u8,
+                    "xinput" => 2u8,
+                    _ => 0u8,
+                };
+                let dz = msg
+                    .payload
+                    .get("deadzone_um")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(150)
+                    .clamp(20, 1500) as u16;
+                let sat = msg
+                    .payload
+                    .get("saturation_um")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(2600)
+                    .clamp(500, 2800) as u16;
+                let curve = match msg
+                    .payload
+                    .get("curve")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("s_curve")
+                {
+                    "linear" => 0u8,
+                    "snappy" => 2u8,
+                    "precision" => 3u8,
+                    _ => 1u8,
+                };
+                let radial = msg
+                    .payload
+                    .get("radial_clamp")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                if device
+                    .set_gamepad_config(mode, dz, sat, curve, radial)
+                    .is_ok()
+                {
+                    self.gamepad = Some(msg.payload);
+                }
+            }
+        }
+        // Push v2 `keyboard/layer_override` (App Linking!) -> RP2040 `FW_CMD_SET_LAYER_OVERRIDE (0x75)`
+        if let Some(msg) = v2.broker.get_retained("keyboard/layer_override") {
+            if self.layer_override.as_ref() != Some(&msg.payload) {
+                let layer = msg
+                    .payload
+                    .get("layer")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| (v.min(15)) as u8);
+                if device.set_layer_override(layer).is_ok() {
+                    self.layer_override = Some(msg.payload);
+                }
+            }
+        }
+        let revision = v2.tap_dance_revision.load(Ordering::Acquire);
+        if self.tap_dance_revision != Some(revision)
+            && self
+                .tap_dance_retry_after
+                .is_none_or(|t| t <= Instant::now())
+        {
+            match crate::usb::vial::read_tap_dances(|cmd| device.vial_xfer(cmd)) {
+                Ok(snapshot) => {
+                    let _ = v2.broker.publish(
+                        "keyboard/tap_dances",
+                        snapshot,
+                        keyglass_bus::PublishOptions::retained(),
+                    );
+                    self.tap_dance_revision = Some(revision);
+                    self.tap_dance_retry_after = None;
+                }
+                Err(_) => {
+                    self.tap_dance_retry_after = Some(Instant::now() + Duration::from_secs(5))
+                }
+            }
+        }
+    }
 }
 
 /// The host's time zone and UTC offset, which the keyboard's clock follows.
@@ -1778,72 +1889,19 @@ pub fn reconcile_tick_with_state(
         g.firmware_runtime = None;
         drop(g);
         wstate.last_live_sent = None;
+        wstate.firmware_sync = FirmwareSync::default();
         wstate.pull_backoff_secs = 0;
         wstate.next_versions_retry_at = None;
     }
 
-    let (has_bridge, has_firmware) = device.is_connected();
+    let (has_bridge, session) = device.attachment();
+    let has_firmware = session.is_some();
     if !has_bridge {
         wstate.last_live_sent = None;
         wstate.last_live_sent_at = None;
         wstate.clock_sync = None;
     }
-    if !has_firmware {
-        wstate.last_gamepad_cfg_sig = None;
-        wstate.last_layer_override_sig = None;
-    } else {
-        // Push v2 `gamepad/config` -> RP2040 `FW_CMD_SET_GAMEPAD_CONFIG (0x74)` on change or connect!
-        if let Some(msg) = state.v2.broker.get_retained("gamepad/config") {
-            let sig = msg.payload.to_string();
-            if wstate.last_gamepad_cfg_sig.as_deref() != Some(&sig) {
-                let mode = match msg.payload.get("mode").and_then(|v| v.as_str()).unwrap_or("off") {
-                    "hid" => 1u8,
-                    "xinput" => 2u8,
-                    _ => 0u8,
-                };
-                let dz = msg
-                    .payload
-                    .get("deadzone_um")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(150)
-                    .clamp(20, 1500) as u16;
-                let sat = msg
-                    .payload
-                    .get("saturation_um")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(2600)
-                    .clamp(500, 2800) as u16;
-                let curve = match msg.payload.get("curve").and_then(|v| v.as_str()).unwrap_or("s_curve") {
-                    "linear" => 0u8,
-                    "snappy" => 2u8,
-                    "precision" => 3u8,
-                    _ => 1u8,
-                };
-                let radial = msg
-                    .payload
-                    .get("radial_clamp")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                if device.set_gamepad_config(mode, dz, sat, curve, radial).is_ok() {
-                    wstate.last_gamepad_cfg_sig = Some(sig);
-                }
-            }
-        }
-        // Push v2 `keyboard/layer_override` (App Linking!) -> RP2040 `FW_CMD_SET_LAYER_OVERRIDE (0x75)`
-        if let Some(msg) = state.v2.broker.get_retained("keyboard/layer_override") {
-            let sig = msg.payload.to_string();
-            if wstate.last_layer_override_sig.as_deref() != Some(&sig) {
-                let layer = msg
-                    .payload
-                    .get("layer")
-                    .and_then(|v| v.as_u64())
-                    .map(|v| (v.min(15)) as u8);
-                if device.set_layer_override(layer).is_ok() {
-                    wstate.last_layer_override_sig = Some(sig);
-                }
-            }
-        }
-    }
+    wstate.firmware_sync.reconcile(&state.v2, device, session);
     // The bridge leaves the keyboard's clock to the host.
     if has_bridge
         && state

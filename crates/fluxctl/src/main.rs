@@ -6,6 +6,8 @@
 //! inspects logs, or streams bus events. When offline (or with `--offline`), it works directly
 //! against local files and the headless `wgpu` GPU compositor.
 
+mod vial_setup;
+
 use base64::Engine;
 use clap::{Parser, Subcommand, ValueEnum};
 use keyglass_bus::{
@@ -248,9 +250,9 @@ enum VialCmd {
     },
     /// Dump all 6x16 keycodes for a layer from live Vial EEPROM.
     Layer { layer: u8 },
-    /// Export the live Vial keymap setup (all 8 layers + Tap Dances + Combos + Key Overrides) to a JSON file.
+    /// Export all keymap layers and tap dances reported by the connected firmware to JSON.
     Export { path: PathBuf },
-    /// Import and apply a saved Vial keymap setup JSON file onto the live keyboard.
+    /// Import saved layers and tap dances; entries not in the file are left alone.
     Import { path: PathBuf },
 }
 
@@ -258,6 +260,8 @@ enum VialCmd {
 enum KeyboardCmd {
     /// Push enabled v2 modules, modules_state.json, and referenced background media to the connected keyboard.
     Sync,
+    /// Copy the connected keyboard's module setup and display preferences onto this computer.
+    Adopt,
     /// Upload a video or image straight to `/home/root/keyglass/media/` on the connected keyboard.
     UploadMedia {
         path: PathBuf,
@@ -363,12 +367,15 @@ enum ModulesCmd {
         #[arg(long)]
         clear: bool,
     },
-    /// Get or set a module's configuration values.
+    /// Get or set module configuration. Secret settings are masked in text and JSON.
     Config {
         id: String,
         /// Set key=json_or_string pairs (e.g. --set refraction=68 --set tint=#ff66cc).
         #[arg(long = "set")]
         sets: Vec<String>,
+        /// Display the actual values of manifest-marked secret fields.
+        #[arg(long)]
+        reveal_secrets: bool,
     },
     /// Inspect a module's imported bindings, or replace them from an export file.
     BindingLayout {
@@ -626,6 +633,22 @@ fn print_out(json_mode: bool, value: &Value, human: &str) {
     }
 }
 
+/// Redact the output copy, never the stored value. List rows carry their own field schemas.
+fn mask_config(config: &mut Value, fields: &[keyglass_modules::SettingField]) {
+    for f in fields {
+        let Some(val) = config.get_mut(&f.key) else {
+            continue;
+        };
+        if f.secret {
+            *val = json!("[REDACTED]");
+        } else if let Some(rows) = val.as_array_mut() {
+            for row in rows {
+                mask_config(row, &f.fields);
+            }
+        }
+    }
+}
+
 fn parse_setting_value(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
 }
@@ -844,14 +867,8 @@ fn vial_xfer(base: &str, pkt: &[u8; 32]) -> Result<[u8; 32], String> {
         Some(&json!({ "data": pkt.to_vec() })),
         10_000,
     )?;
-    let arr = val["data"]
-        .as_array()
-        .ok_or_else(|| "Malformed Vial xfer response".to_string())?;
-    let mut out = [0u8; 32];
-    for (i, v) in arr.iter().take(32).enumerate() {
-        out[i] = v.as_u64().unwrap_or(0) as u8;
-    }
-    Ok(out)
+    serde_json::from_value(val["data"].clone())
+        .map_err(|_| "Expected a 32-byte Vial xfer response".into())
 }
 
 fn parse_u16_keycode(s: &str) -> Result<u16, String> {
@@ -1039,71 +1056,21 @@ fn handle_vial(cli: &Cli, cmd: &VialCmd) -> Result<(), String> {
             Ok(())
         }
         VialCmd::Export { path } => {
-            let mut layers = Vec::new();
-            for layer in 0..8u8 {
-                let mut rows = Vec::new();
-                for row in 0..6u8 {
-                    let mut cols = Vec::new();
-                    for col in 0..16u8 {
-                        let mut req = [0u8; 32];
-                        req[0] = 0x04;
-                        req[1] = layer;
-                        req[2] = row;
-                        req[3] = col;
-                        let r = vial_xfer(&base, &req)?;
-                        let kc = ((r[4] as u16) << 8) | (r[5] as u16);
-                        cols.push(kc);
-                    }
-                    rows.push(cols);
-                }
-                layers.push(rows);
-            }
-            // Read Tap Dance entries (dynamic_vial_tap_dance_get = [0xFE, 0x0D, 0x01, idx])
-            let mut tap_dances = Vec::new();
-            for idx in 0..32u8 {
-                let mut req = [0u8; 32];
-                req[0] = 0xFE;
-                req[1] = 0x0D;
-                req[2] = 0x01;
-                req[3] = idx;
-                if let Ok(r) = vial_xfer(&base, &req) {
-                    if r[0] == 0 {
-                        let on_tap = u16::from_le_bytes([r[1], r[2]]);
-                        let on_hold = u16::from_le_bytes([r[3], r[4]]);
-                        let on_double_tap = u16::from_le_bytes([r[5], r[6]]);
-                        let on_tap_hold = u16::from_le_bytes([r[7], r[8]]);
-                        let tapping_term = u16::from_le_bytes([r[9], r[10]]);
-                        if on_tap != 0 || on_hold != 0 || on_double_tap != 0 || on_tap_hold != 0 {
-                            tap_dances.push(json!({
-                                "index": idx,
-                                "on_tap": on_tap,
-                                "on_hold": on_hold,
-                                "on_double_tap": on_double_tap,
-                                "on_tap_hold": on_tap_hold,
-                                "tapping_term": tapping_term,
-                            }));
-                        }
-                    }
-                }
-            }
-            let doc = json!({
-                "format": "keyglass-vial-setup-v1",
-                "layers": layers,
-                "tap_dances": tap_dances,
-            });
+            let setup = vial_setup::export(|cmd| vial_xfer(&base, cmd))?;
+            let layers = setup.layers.len();
+            let tap_dances = setup.tap_dances.len();
             if let Some(parent) = path.parent() {
                 if !parent.as_os_str().is_empty() {
                     let _ = std::fs::create_dir_all(parent);
                 }
             }
-            let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+            let text = serde_json::to_string_pretty(&setup).map_err(|e| e.to_string())?;
             std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
             print_out(
                 cli.json,
-                &json!({ "ok": true, "path": path, "layers": 8, "tap_dances": tap_dances.len() }),
+                &json!({ "ok": true, "path": path, "layers": layers, "tap_dances": tap_dances }),
                 &format!(
-                    "Exported 8 layers + {} tap dances -> {}",
-                    tap_dances.len(),
+                    "Exported {layers} layers + {tap_dances} tap dances -> {}",
                     path.display()
                 ),
             );
@@ -1112,79 +1079,15 @@ fn handle_vial(cli: &Cli, cmd: &VialCmd) -> Result<(), String> {
         VialCmd::Import { path } => {
             let text = std::fs::read_to_string(path)
                 .map_err(|e| format!("read {}: {e}", path.display()))?;
-            let doc: Value = serde_json::from_str(&text)
+            let setup: vial_setup::Setup = serde_json::from_str(&text)
                 .map_err(|e| format!("parse {}: {e}", path.display()))?;
-            let layers = doc["layers"]
-                .as_array()
-                .ok_or_else(|| "Missing 'layers' array".to_string())?;
-            let mut written_keys = 0usize;
-            for (l_idx, layer_val) in layers.iter().take(8).enumerate() {
-                let Some(rows) = layer_val.as_array() else { continue };
-                for (r_idx, row_val) in rows.iter().take(6).enumerate() {
-                    let Some(cols) = row_val.as_array() else { continue };
-                    for (c_idx, kc_val) in cols.iter().take(16).enumerate() {
-                        let kc = if let Some(n) = kc_val.as_u64() {
-                            n as u16
-                        } else if let Some(s) = kc_val.as_str() {
-                            parse_u16_keycode(s)?
-                        } else {
-                            continue;
-                        };
-                        // Only write keys that differ from live EEPROM so imports finish fast!
-                        let mut get_req = [0u8; 32];
-                        get_req[0] = 0x04;
-                        get_req[1] = l_idx as u8;
-                        get_req[2] = r_idx as u8;
-                        get_req[3] = c_idx as u8;
-                        let cur = vial_xfer(&base, &get_req)?;
-                        let cur_kc = ((cur[4] as u16) << 8) | (cur[5] as u16);
-                        if cur_kc != kc {
-                            let mut set_req = [0u8; 32];
-                            set_req[0] = 0x05;
-                            set_req[1] = l_idx as u8;
-                            set_req[2] = r_idx as u8;
-                            set_req[3] = c_idx as u8;
-                            set_req[4] = (kc >> 8) as u8;
-                            set_req[5] = (kc & 0xFF) as u8;
-                            let _ = vial_xfer(&base, &set_req)?;
-                            written_keys += 1;
-                        }
-                    }
-                }
-            }
-            let mut written_tds = 0usize;
-            if let Some(tds) = doc["tap_dances"].as_array() {
-                for td in tds {
-                    let idx = td["index"].as_u64().unwrap_or(0) as u8;
-                    if idx >= 32 {
-                        continue;
-                    }
-                    let on_tap = td["on_tap"].as_u64().unwrap_or(0) as u16;
-                    let on_hold = td["on_hold"].as_u64().unwrap_or(0) as u16;
-                    let on_dt = td["on_double_tap"].as_u64().unwrap_or(0) as u16;
-                    let on_th = td["on_tap_hold"].as_u64().unwrap_or(0) as u16;
-                    let term = td["tapping_term"].as_u64().unwrap_or(200) as u16;
-                    let mut req = [0u8; 32];
-                    req[0] = 0xFE;
-                    req[1] = 0x0D;
-                    req[2] = 0x02; // dynamic_vial_tap_dance_set
-                    req[3] = idx;
-                    req[4..6].copy_from_slice(&on_tap.to_le_bytes());
-                    req[6..8].copy_from_slice(&on_hold.to_le_bytes());
-                    req[8..10].copy_from_slice(&on_dt.to_le_bytes());
-                    req[10..12].copy_from_slice(&on_th.to_le_bytes());
-                    req[12..14].copy_from_slice(&term.to_le_bytes());
-                    let _ = vial_xfer(&base, &req)?;
-                    written_tds += 1;
-                }
-            }
+            let layers = setup.layers.len();
+            let (written_keys, written_tds) =
+                vial_setup::import(&setup, |cmd| vial_xfer(&base, cmd))?;
             print_out(
                 cli.json,
-                &json!({ "ok": true, "path": path, "updated_keys": written_keys, "tap_dances": written_tds }),
-                &format!(
-                    "Imported {} ({written_keys} keycodes updated, {written_tds} tap dances written)",
-                    path.display()
-                ),
+                &json!({ "ok": true, "path": path, "layers": layers, "updated_keys": written_keys, "tap_dances": written_tds }),
+                &format!("Imported {layers} layers from {} ({written_keys} keycodes and {written_tds} tap dances updated)", path.display()),
             );
             Ok(())
         }
@@ -1194,6 +1097,16 @@ fn handle_vial(cli: &Cli, cmd: &VialCmd) -> Result<(), String> {
 fn handle_keyboard(cli: &Cli, cmd: &KeyboardCmd) -> Result<(), String> {
     let base = require_live_daemon(cli)?;
     match cmd {
+        KeyboardCmd::Adopt => {
+            let val = daemon_json(
+                reqwest::Method::POST,
+                &format!("{base}/v2/keyboard/adopt"),
+                Some(&json!({})),
+                120_000,
+            )?;
+            print_out(cli.json, &val, &serde_json::to_string_pretty(&val).unwrap());
+            Ok(())
+        }
         KeyboardCmd::Sync => {
             let val = daemon_json(
                 reqwest::Method::POST,
@@ -1777,59 +1690,67 @@ fn handle_modules(
             );
             Ok(())
         }
-        ModulesCmd::Config { id, sets } => {
-            if let Some(base) = live {
-                if !sets.is_empty() {
-                    let mut cfg = serde_json::Map::new();
-                    for kv in sets {
-                        let (k, v) = kv
-                            .split_once('=')
-                            .ok_or_else(|| format!("expected key=value, got {kv:?}"))?;
-                        cfg.insert(k.to_string(), parse_setting_value(v));
-                    }
-                    let val = daemon_json(
-                        reqwest::Method::PUT,
-                        &format!("{base}/v2/modules/{id}/state"),
-                        Some(&json!({ "config": cfg })),
-                        5000,
-                    )?;
-                    print_out(
-                        cli.json,
-                        &val,
-                        &serde_json::to_string_pretty(&val["state"]["config"]).unwrap(),
-                    );
-                    return Ok(());
-                }
-                let val = daemon_json(
+        ModulesCmd::Config {
+            id,
+            sets,
+            reveal_secrets,
+        } => {
+            let updates: std::collections::BTreeMap<_, _> = sets
+                .iter()
+                .map(|kv| {
+                    let (k, v) = kv.split_once('=').ok_or("expected --set key=value")?;
+                    Ok::<_, String>((k.to_owned(), parse_setting_value(v)))
+                })
+                .collect::<Result<_, _>>()?;
+            let (mut output, fields, config_path) = if let Some(base) = live {
+                let detail = daemon_json(
                     reqwest::Method::GET,
                     &format!("{base}/v2/modules/{id}"),
                     None,
                     5000,
                 )?;
-                let cfg = &val["state"]["config"];
-                print_out(cli.json, &json!({ "id": id, "config": cfg }), &serde_json::to_string_pretty(cfg).unwrap());
-                return Ok(());
-            }
-            let mut state = reg.load_state();
-            let cfg_clone = {
-                let entry = state.modules.entry(id.clone()).or_default();
-                for kv in sets {
-                    let (k, v) = kv
-                        .split_once('=')
-                        .ok_or_else(|| format!("expected key=value, got {kv:?}"))?;
-                    entry.config.insert(k.to_string(), parse_setting_value(v));
+                // Use the daemon's schema: it may be running on a different host/version.
+                let fields = serde_json::from_value::<Vec<keyglass_modules::SettingField>>(
+                    detail["manifest"]["settings"].clone(),
+                )
+                .map_err(|_| "cannot read module settings schema")?;
+                if updates.is_empty() {
+                    (
+                        json!({"id": id, "config": detail["state"]["config"]}),
+                        fields,
+                        "/config",
+                    )
+                } else {
+                    let val = daemon_json(
+                        reqwest::Method::PUT,
+                        &format!("{base}/v2/modules/{id}/state"),
+                        Some(&json!({"config": updates})),
+                        5000,
+                    )?;
+                    (val, fields, "/state/config")
                 }
-                entry.config.clone()
+            } else {
+                let dm = reg
+                    .discover()
+                    .remove(id)
+                    .ok_or_else(|| format!("module {id:?} not found"))?;
+                let mut state = reg.load_state();
+                let config = &mut state.modules.entry(id.clone()).or_default().config;
+                config.extend(updates);
+                let val = json!({"id": id, "config": config});
+                if !sets.is_empty() {
+                    reg.save_state(&state)?;
+                }
+                (val, dm.manifest.settings, "/config")
             };
-            if !sets.is_empty() {
-                reg.save_state(&state)?;
+            let config = output
+                .pointer_mut(config_path)
+                .ok_or("missing module configuration")?;
+            if !reveal_secrets {
+                mask_config(config, &fields);
             }
-            let val = json!({ "id": id, "config": cfg_clone });
-            print_out(
-                cli.json,
-                &val,
-                &serde_json::to_string_pretty(&cfg_clone).unwrap(),
-            );
+            let human = serde_json::to_string_pretty(config).unwrap();
+            print_out(cli.json, &output, &human);
             Ok(())
         }
         ModulesCmd::BindingLayout { id, import } => {

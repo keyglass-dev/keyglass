@@ -4,8 +4,12 @@
 //! inspection (`keyglass-modules`), unrestricted host process execution, curated lists, secret-free
 //! presets, synthetic input simulation, and live GPU compositor previews (`keyglass-compositor`).
 
+mod adopt;
+
 use crate::api::state::{default_data_dir, ApiState};
-use crate::usb::vial::{DeclaredActions, ModuleActionsMap, VialHidRelay, MODULE_ACTION_SLOT_COUNT, VIAL_RAW_EPSIZE};
+use crate::usb::vial::{
+    DeclaredActions, ModuleActionsMap, MODULE_ACTION_SLOT_COUNT, VIAL_RAW_EPSIZE,
+};
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use axum::extract::{Path as AxumPath, Query, Request, State, WebSocketUpgrade};
 use axum::http::StatusCode;
@@ -272,7 +276,7 @@ pub struct V2State {
     last_disk_sig: Mutex<String>,
     compositor: Mutex<Option<Compositor>>,
     geometry: KeyboardGeometry,
-    pub vial_relay: VialHidRelay,
+    pub(super) tap_dance_revision: AtomicU64,
     pub vial_actions: Mutex<ModuleActionsMap>,
     vial_actions_path: PathBuf,
     staged_installs: Mutex<BTreeMap<String, StagedInstallTicket>>,
@@ -633,7 +637,7 @@ impl V2State {
             last_disk_sig: Mutex::new(initial_sig),
             compositor: Mutex::new(None),
             geometry,
-            vial_relay: VialHidRelay::new(),
+            tap_dance_revision: AtomicU64::new(0),
             vial_actions: Mutex::new(vial_actions),
             vial_actions_path,
             staged_installs: Mutex::new(BTreeMap::new()),
@@ -1910,6 +1914,19 @@ impl V2State {
                 self.notify_modules_changed("hot_reload", Some(id));
             }
         }
+    }
+
+    fn vial_passthrough(
+        &self,
+        device: &dyn crate::api::state::DeviceSink,
+        cmd: &[u8; VIAL_RAW_EPSIZE],
+    ) -> Result<[u8; VIAL_RAW_EPSIZE], String> {
+        let reply = device.vial_xfer(cmd);
+        if cmd.starts_with(&[0xFE, 0x0D, 0x02]) {
+            // Re-read the firmware, not the request: Vial can alter or reject a keycode.
+            self.tap_dance_revision.fetch_add(1, Ordering::Release);
+        }
+        reply
     }
 
     pub fn sync_all(&self) {
@@ -3503,140 +3520,14 @@ async fn keyboard_sync_check_v2(State(state): State<Arc<ApiState>>) -> impl Into
     }
 }
 
-/// Adopts the connected keyboard's existing v2 configuration (`modules_state.json`,
-/// `display_prefs.json`, `module_actions.json`, and active background media) onto this computer
-/// so plugging a configured keyboard into a second PC never wipes its setup!
+/// Copy this trusted keyboard's v2 setup to this host, whether or not sync reported a conflict.
+/// Unlike a shareable preset, this includes whatever settings (including secrets) were synced
+/// to the keyboard. Host identity, host executables and Vial EEPROM aren't copied. Nonfatal
+/// missing modules or media are reported in `warnings`.
 async fn keyboard_adopt_v2(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
-    let kb_state_path = state.v2.registry.state_path.clone();
-    let v2_dir = kb_state_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .to_path_buf();
-    let installed_dir = state.v2.registry.installed_dir.clone();
-    let existing_discovered: std::collections::HashSet<String> = state
-        .v2
-        .registry
-        .discover()
-        .keys()
-        .cloned()
-        .collect();
-    let media_dir = default_data_dir().join("media");
-    let local_marker_path = local_last_synced_path(&kb_state_path);
     let device = state.device.clone();
-
-    let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
-        let remote_state_bytes = device
-            .get_file("/home/root/keyglass/v2/modules_state.json")
-            .map_err(|e| format!("failed to read modules_state.json from keyboard: {e}"))?;
-        let mut adopted: keyglass_modules::ModulesStateFile =
-            serde_json::from_slice(&remote_state_bytes)
-                .map_err(|e| format!("invalid remote modules_state.json: {e}"))?;
-
-        let _ = std::fs::create_dir_all(&media_dir);
-        let mut adopted_media: Vec<String> = Vec::new();
-        let mut adopted_modules: Vec<String> = Vec::new();
-        // Pull any enabled optional modules that aren't already present on this computer!
-        for (mod_id, inst) in &adopted.modules {
-            if !inst.enabled || existing_discovered.contains(mod_id) {
-                continue;
-            }
-            if mod_id.is_empty()
-                || !mod_id
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-            {
-                continue;
-            }
-            let remote_toml = format!("/home/root/keyglass/v2/modules/{mod_id}/module.toml");
-            let Ok(toml_bytes) = device.get_file(&remote_toml) else {
-                continue;
-            };
-            let dst_dir = installed_dir.join(mod_id);
-            let _ = std::fs::create_dir_all(&dst_dir);
-            let _ = std::fs::write(dst_dir.join("module.toml"), &toml_bytes);
-            let Ok(manifest) = keyglass_modules::ModuleManifest::load_from_dir(&dst_dir) else {
-                let _ = std::fs::remove_dir_all(&dst_dir);
-                continue;
-            };
-            let mut rel_files: Vec<String> = Vec::new();
-            if let Some(ep) = &manifest.entrypoints.script {
-                rel_files.push(ep.clone());
-            }
-            if let Some(ep) = &manifest.entrypoints.shader {
-                rel_files.push(ep.clone());
-            }
-            if let Some(ep) = &manifest.entrypoints.host {
-                rel_files.push(ep.clone());
-            }
-            rel_files.push(".keyglass-source.json".into());
-            for rel in rel_files {
-                if !std::path::Path::new(&rel)
-                    .components()
-                    .all(|c| matches!(c, std::path::Component::Normal(_)))
-                {
-                    continue;
-                }
-                if let Ok(b) = device.get_file(&format!("/home/root/keyglass/v2/modules/{mod_id}/{rel}")) {
-                    let target = dst_dir.join(&rel);
-                    if let Some(p) = target.parent() {
-                        let _ = std::fs::create_dir_all(p);
-                    }
-                    let _ = std::fs::write(&target, b);
-                }
-            }
-            adopted_modules.push(mod_id.clone());
-        }
-        // Rewrite `/home/root/keyglass/media/<file>` paths cleanly to this computer's local media dir
-        // and pull missing media files from the keyboard!
-        for inst in adopted.modules.values_mut() {
-            for val in inst.config.values_mut() {
-                if let Some(s) = val.as_str() {
-                    if let Some(fname) = s.strip_prefix("/home/root/keyglass/media/") {
-                        let clean = std::path::Path::new(fname)
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or(fname);
-                        if !clean.is_empty() && !clean.contains("..") {
-                            let local_media = media_dir.join(clean);
-                            if !local_media.is_file() {
-                                if let Ok(bytes) = device.get_file(&format!("/home/root/keyglass/media/{clean}")) {
-                                    let _ = std::fs::write(&local_media, bytes);
-                                    adopted_media.push(clean.to_string());
-                                }
-                            }
-                            *val = Value::String(local_media.to_string_lossy().into_owned());
-                        }
-                    }
-                }
-            }
-        }
-
-        let _ = std::fs::create_dir_all(&v2_dir);
-        let txt = serde_json::to_string_pretty(&adopted).map_err(|e| e.to_string())?;
-        std::fs::write(&kb_state_path, txt).map_err(|e| e.to_string())?;
-
-        // Adopt display prefs (parallax, power, layer names) and module actions if present on keyboard
-        for fname in ["display_prefs.json", "module_actions.json", "top_bar_attachments.json"] {
-            if let Ok(bytes) = device.get_file(&format!("/home/root/keyglass/v2/{fname}")) {
-                if serde_json::from_slice::<Value>(&bytes).is_ok() {
-                    let _ = std::fs::write(v2_dir.join(fname), bytes);
-                }
-            }
-        }
-        if let Some(meta) = read_device_sync_meta(&*device) {
-            if let Ok(mtxt) = serde_json::to_string_pretty(&meta) {
-                let _ = std::fs::write(&local_marker_path, mtxt);
-            }
-        }
-        let enabled_count = adopted.modules.values().filter(|m| m.enabled).count();
-        Ok(json!({
-            "ok": true,
-            "enabled_modules": enabled_count,
-            "adopted_modules": adopted_modules,
-            "downloaded_media": adopted_media,
-        }))
-    })
-    .await;
+    let v2 = state.v2.clone();
+    let res = tokio::task::spawn_blocking(move || adopt::from_keyboard(&v2, &*device)).await;
 
     match res {
         Ok(Ok(summary)) => {
@@ -3651,6 +3542,11 @@ async fn keyboard_adopt_v2(State(state): State<Arc<ApiState>>) -> impl IntoRespo
             if let Some(ln) = prefs.get("layer_names") {
                 let _ = state.v2.broker.publish("keyboard/layer_names", ln.clone(), PublishOptions::retained());
             }
+            let _ = state.v2.broker.publish(
+                "keyboard/attachments",
+                build_attachments_bus_payload(prefs.get("attachments")),
+                PublishOptions::retained(),
+            );
             (StatusCode::OK, Json(summary))
         }
         Ok(Err(e)) => err_resp(StatusCode::BAD_GATEWAY, e),
@@ -4278,7 +4174,7 @@ struct VialXferBody {
 
 async fn vial_status_api(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
     let s = Arc::clone(&state);
-    match tokio::task::spawn_blocking(move || s.v2.vial_relay.status()).await {
+    match tokio::task::spawn_blocking(move || s.device.vial_status()).await {
         Ok(st) => (StatusCode::OK, Json(json!(st))),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -4297,7 +4193,7 @@ async fn vial_xfer_api(
     let mut cmd = [0u8; VIAL_RAW_EPSIZE];
     cmd[..body.data.len()].copy_from_slice(&body.data);
     let s = Arc::clone(&state);
-    match tokio::task::spawn_blocking(move || s.v2.vial_relay.xfer(&cmd)).await {
+    match tokio::task::spawn_blocking(move || s.v2.vial_passthrough(&*s.device, &cmd)).await {
         Ok(Ok(reply)) => (StatusCode::OK, Json(json!({ "data": reply.to_vec() }))),
         Ok(Err(e)) => err_resp(StatusCode::BAD_GATEWAY, e),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -5656,6 +5552,10 @@ mod sync_tests {
     use keyglass_modules::{ModuleInstanceState, ModuleRegistry};
 
     struct FakeKeyboardDevice {
+        session: Mutex<crate::api::state::FirmwareSession>,
+        layers: Mutex<Vec<Option<u8>>>,
+        gamepads: Mutex<Vec<u8>>,
+        dance: Mutex<[u8; 10]>,
         files: Mutex<BTreeMap<String, Vec<u8>>>,
         put_calls: Mutex<Vec<String>>,
         rollback_state_on_readback: bool,
@@ -5664,6 +5564,10 @@ mod sync_tests {
     impl FakeKeyboardDevice {
         fn new() -> Self {
             Self {
+                session: Mutex::default(),
+                layers: Mutex::default(),
+                gamepads: Mutex::default(),
+                dance: Mutex::default(),
                 files: Mutex::new(BTreeMap::new()),
                 put_calls: Mutex::new(Vec::new()),
                 rollback_state_on_readback: false,
@@ -5674,6 +5578,34 @@ mod sync_tests {
     impl DeviceSink for FakeKeyboardDevice {
         fn is_connected(&self) -> (bool, bool) {
             (true, true)
+        }
+        fn attachment(&self) -> (bool, Option<crate::api::state::FirmwareSession>) {
+            (true, Some(*self.session.lock().unwrap()))
+        }
+        fn set_layer_override(&self, layer: Option<u8>) -> Result<(), String> {
+            self.layers.lock().unwrap().push(layer);
+            Ok(())
+        }
+        fn set_gamepad_config(
+            &self,
+            mode: u8,
+            _: u16,
+            _: u16,
+            _: u8,
+            _: bool,
+        ) -> Result<(), String> {
+            self.gamepads.lock().unwrap().push(mode);
+            Ok(())
+        }
+        fn vial_xfer(&self, cmd: &[u8; 32]) -> Result<[u8; 32], String> {
+            let mut reply = [0; 32];
+            match cmd[..4] {
+                [0xfe, 13, 0, _] => reply[0] = 1,
+                [0xfe, 13, 1, 0] => reply[1..11].copy_from_slice(&*self.dance.lock().unwrap()),
+                [0xfe, 13, 2, 0] => self.dance.lock().unwrap().copy_from_slice(&cmd[4..14]),
+                _ => return Err("unsupported Vial command".into()),
+            }
+            Ok(reply)
         }
         fn versions(&self) -> serde_json::Value {
             json!({})
@@ -5715,6 +5647,138 @@ mod sync_tests {
         fn stat_file(&self, path: &str) -> Result<bool, String> {
             Ok(self.files.lock().unwrap().contains_key(path))
         }
+    }
+
+    #[test]
+    fn a_new_usb_address_or_bridge_session_reasserts_the_same_settings_and_reads_the_dances() {
+        let tmp = std::env::temp_dir().join(ApiState::generate_csprng_token().unwrap());
+        let v2 = V2State::new(Some(tmp.clone()), None);
+        let kb = FakeKeyboardDevice::new();
+        for (topic, payload) in [
+            ("keyboard/layer_override", json!({"layer":0})),
+            ("gamepad/config", json!({"mode":"hid"})),
+        ] {
+            v2.broker
+                .publish(topic, payload, PublishOptions::retained())
+                .unwrap();
+        }
+        let mut sync = crate::api::worker::FirmwareSync::default();
+        let mut tick = || sync.reconcile(&v2, &kb, kb.attachment().1);
+        let snapshot = || {
+            v2.broker
+                .get_retained("keyboard/tap_dances")
+                .unwrap()
+                .payload
+        };
+        tick();
+        tick();
+        assert_eq!(*kb.layers.lock().unwrap(), [Some(0)]);
+        assert_eq!(*kb.gamepads.lock().unwrap(), [1]);
+        assert_eq!(snapshot()["count"], 1);
+        assert_eq!(snapshot()["entries"][0]["on_hold"], 0);
+
+        let mut set = [0; 32];
+        set[..14].copy_from_slice(&[
+            0xfe, 13, 2, 0, 0x14, 0x7e, 0x64, 0x52, 0x2c, 0, 0x29, 0, 0xfa, 0,
+        ]);
+        v2.vial_passthrough(&kb, &set).unwrap();
+        tick();
+        assert_eq!(
+            snapshot(),
+            json!({"count":1,"entries":[{"index":0,"on_tap":0x7e14,"on_hold":0x5264,"on_double_tap":44,"on_tap_hold":41,"tapping_term_ms":250}]})
+        );
+
+        // Another host changed the same keyboard between polls; neither connection ever sampled false.
+        kb.session.lock().unwrap().usb_address = (1, 17);
+        *kb.dance.lock().unwrap() = [0; 10];
+        tick();
+        assert_eq!(snapshot()["entries"][0]["on_hold"], 0);
+        kb.session.lock().unwrap().bridge_session += 1;
+        tick();
+        tick();
+        assert_eq!(*kb.layers.lock().unwrap(), [Some(0); 3]);
+        assert_eq!(*kb.gamepads.lock().unwrap(), [1; 3]);
+        drop(v2);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn adopting_a_setup_from_another_os_keeps_module_ids_slots_and_local_file_settings() {
+        let tmp = std::env::temp_dir().join(ApiState::generate_csprng_token().unwrap());
+        let v2 = V2State::new(Some(tmp.clone()), None);
+        let identity = v2.load_host_identity().host_id;
+        let kb = FakeKeyboardDevice::new();
+        let put = |name: &str, bytes: &[u8]| {
+            kb.put_file(&format!("/home/root/keyglass/{name}"), bytes)
+                .unwrap()
+        };
+        let state = json!({"modules":{"travel-demo_2":{"enabled":true,"slot":2,"config":{
+            "photo": r"D:\Pictures\clouds.png", "video":"rain.mp4", "token":"private-fixture"
+        }}}});
+        put(
+            "v2/modules_state.json",
+            &serde_json::to_vec(&state).unwrap(),
+        );
+        put(
+            "v2/modules/travel-demo_2/module.toml",
+            br#"
+id = "travel-demo_2"
+name = "Travel display"
+version = "1"
+category = "widget"
+[[settings]]
+key = "photo"
+kind = "file"
+label = "Photo"
+[[settings]]
+key = "video"
+kind = "file"
+label = "Video"
+[[settings]]
+key = "token"
+kind = "string"
+label = "Token"
+secret = true
+[[actions]]
+id = "play"
+label = "Play"
+topic = "travel/play"
+"#,
+        );
+        put("media/clouds.png", b"photo bytes");
+        put("media/rain.mp4", b"video bytes");
+        put(
+            "v2/profiles.json",
+            br#"{"profiles":[{"id":"windows","name":"Windows","qmk_layer":1}]}"#,
+        );
+        put("v2/module_actions.json", br#"{"slots":{"23":"travel-demo_2.play"},"entries":{"23":{"action_id":"travel-demo_2.play","module_id":"travel-demo_2","name":"play","short_name":"play","title":"Play"}}}"#);
+        let summary = adopt::from_keyboard(&v2, &kb).unwrap();
+        assert_eq!(summary["warnings"], json!([]));
+        assert_eq!(summary["adopted_modules"], json!(["travel-demo_2"]));
+        v2.sync_all_with_reason("adopt", None);
+        let local = &v2.registry.load_state().modules["travel-demo_2"];
+        assert_eq!(local.slot, Some(2));
+        assert_eq!(local.config["token"], "private-fixture"); // Copy setup, not a shareable preset.
+        for (key, name, bytes) in [
+            ("photo", "clouds.png", b"photo bytes"),
+            ("video", "rain.mp4", b"video bytes"),
+        ] {
+            let expected = tmp.join("media").join(name);
+            assert_eq!(local.config[key], json!(expected));
+            assert_eq!(std::fs::read(expected).unwrap(), bytes);
+        }
+        assert!(v2
+            .load_profiles()
+            .profiles
+            .iter()
+            .any(|p| p.id == "windows" && p.qmk_layer == Some(1)));
+        assert_eq!(v2.load_host_identity().host_id, identity);
+        assert_eq!(
+            v2.broker.get_retained("system/actions").unwrap().payload["slots"]["23"]["active"],
+            true
+        );
+        drop(v2);
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     #[test]

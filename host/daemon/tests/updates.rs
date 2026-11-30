@@ -1541,10 +1541,11 @@ async fn a_keyboard_with_a_newer_data_format_is_read_only_for_that_area() {
     let k = keys();
     let site = tmp.join("site");
     std::fs::create_dir_all(&site).unwrap();
-    let mut display = compat().interface_set(Component::Display);
-    display
-        .provides
-        .insert("config".into(), vec!["1.1".parse().unwrap()]);
+    let registry = compat();
+    let mut display = registry.interface_set(Component::Display);
+    let mut next = registry.interfaces["config"].version;
+    next.minor += 1;
+    display.provides.insert("config".into(), vec![next]);
     let mut releases = baseline(&k, &site);
     releases.push(release(
         &k,
@@ -2775,9 +2776,11 @@ async fn custom_keyglass_build_stays_writable_and_local_folder_installs_unsigned
     publish(&k, &site, baseline(&k, &site), None);
 
     // Keyboard runs a custom/dev Keyglass bridge not listed in the signed release index.
+    let major = compat().components[&Component::Bridge].version.major;
+    let custom_bridge = format!("keyglass-bridge {major}.0.2-dev2");
     let kb = MockKeyboard::new([
         ("firmware", "keyglass-firmware 1.0.0"),
-        ("bridge", "keyglass-bridge 1.0.2-dev2"),
+        ("bridge", &custom_bridge),
         ("display", "keyglass-display 1.0.0"),
     ]);
     let d = daemon(

@@ -99,24 +99,24 @@ impl KeyboardUsbClient {
         Ok(Self { ctx })
     }
 
-    pub fn probe_attached(&self) -> (bool, bool) {
+    pub fn probe_attached(&self) -> (bool, Option<(u8, u8)>) {
         let Ok(devs) = self.ctx.devices() else {
-            return (false, false);
+            return (false, None);
         };
         let mut has_bridge = false;
-        let mut has_firmware = false;
+        let mut firmware = None;
         for d in devs.iter() {
             if let Ok(desc) = d.device_descriptor() {
                 if desc.vendor_id() == KEYBOARD_VID {
                     if desc.product_id() == BRIDGE_TARGET.pid {
                         has_bridge = true;
                     } else if desc.product_id() == FIRMWARE_TARGET.pid {
-                        has_firmware = true;
+                        firmware.get_or_insert((d.bus_number(), d.address()));
                     }
                 }
             }
         }
-        (has_bridge, has_firmware)
+        (has_bridge, firmware)
     }
 
     pub fn transact(
@@ -396,7 +396,7 @@ impl KeyboardUsbClient {
         Ok(())
     }
 
-    /// `SET_LAYER_OVERRIDE` (0x75): switches QMK's default layer for App Linking (`Some(0..7)`),
+    /// `SET_LAYER_OVERRIDE` (0x75): switches QMK's default layer for App Linking (`Some(0..=15)`),
     /// or restores the active profile's default layer (`None` -> `0xFF`).
     pub fn set_layer_override(&self, layer: Option<u8>) -> Result<(), UsbError> {
         let byte = layer.unwrap_or(0xFF);
