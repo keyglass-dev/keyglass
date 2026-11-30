@@ -369,6 +369,8 @@ impl V2UsbMux {
             // the update confirmation job verifies `attempt`, `trial-<id>`, and bridge version
             // before disarming rollback!
             self.run_session(Arc::new(handle));
+            // Releases the cross-process USB lock on Unix; on Windows the guard is empty.
+            #[allow(clippy::drop_non_drop)]
             drop(_usb_lock);
             self.connected.store(false, Ordering::Release);
             {

@@ -1328,26 +1328,10 @@ impl WaylandGpuPresenter {
                 self.tex_ov_uv = t[1];
                 for tex in t {
                     (self.gl.gl_bind_texture)(GL_TEXTURE_2D, tex);
-                    (self.gl.gl_tex_parameteri)(
-                        GL_TEXTURE_2D,
-                        GL_TEXTURE_MIN_FILTER,
-                        GL_LINEAR as i32,
-                    );
-                    (self.gl.gl_tex_parameteri)(
-                        GL_TEXTURE_2D,
-                        GL_TEXTURE_MAG_FILTER,
-                        GL_LINEAR as i32,
-                    );
-                    (self.gl.gl_tex_parameteri)(
-                        GL_TEXTURE_2D,
-                        GL_TEXTURE_WRAP_S,
-                        GL_CLAMP_TO_EDGE as i32,
-                    );
-                    (self.gl.gl_tex_parameteri)(
-                        GL_TEXTURE_2D,
-                        GL_TEXTURE_WRAP_T,
-                        GL_CLAMP_TO_EDGE as i32,
-                    );
+                    (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                    (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                    (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                 }
             }
             (self.gl.gl_active_texture)(GL_TEXTURE0);
@@ -1855,10 +1839,10 @@ impl WaylandGpuPresenter {
         (self.gl.gl_gen_framebuffers)(2, self.v2_ping_fbo.as_mut_ptr());
         for i in 0..2 {
             (self.gl.gl_bind_texture)(GL_TEXTURE_2D, self.v2_ping_tex[i]);
-            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR as i32);
-            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR as i32);
-            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE as i32);
-            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE as i32);
+            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             (self.gl.gl_tex_image_2d)(
                 GL_TEXTURE_2D,
                 0,
