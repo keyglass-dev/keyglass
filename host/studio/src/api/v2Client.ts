@@ -541,6 +541,8 @@ export const v2Client = {
       enabled_modules: number;
       adopted_modules?: string[];
       downloaded_media: string[];
+      /** Nonfatal problems, e.g. a module or media file the keyboard's setup uses that couldn't be copied. */
+      warnings?: string[];
     }>("POST", "/v2/keyboard/adopt", {}),
   renderPreviewFrame: (steps = 2, step_ms = 16.667, width = 960, height = 540, overlay_only = false) =>
     v2Call<PreviewFrameResponse>("POST", "/v2/preview/frame", { steps, step_ms, width, height, overlay_only }),

@@ -1,7 +1,7 @@
 import type React from "react";
 import { useEffect, useState } from "react";
 import { type V2ModuleRecord, v2Client } from "../api/v2Client";
-import { type ActionSlotInfo, decodeQmkKeycode } from "../api/vialProtocol";
+import { type ActionSlotInfo, decodeQmkKeycode, type TapDanceEntry } from "../api/vialProtocol";
 import { KeyboardSurface, type SurfaceKeyGeom } from "./KeyboardSurface";
 
 interface ResolvedKey {
@@ -25,30 +25,31 @@ interface HomeViewProps {
   previewTick: number;
 }
 
-export const HomeView: React.FC<HomeViewProps> = ({
-  keys,
-  modules,
-  onOpenModule,
-  onOpenStore,
-  previewTick,
-}) => {
+export const HomeView: React.FC<HomeViewProps> = ({ keys, modules, onOpenModule, onOpenStore, previewTick }) => {
   const [selectedKey, setSelectedKey] = useState<number | null>(null);
   const [topBarSelected, setTopBarSelected] = useState(false);
   const [resolved, setResolved] = useState<ResolvedKey[]>([]);
   const [activeLayer, setActiveLayer] = useState(0);
   const [actionsBySlot, setActionsBySlot] = useState<Record<number, ActionSlotInfo>>({});
   const [claimsByKey, setClaimsByKey] = useState<Record<number, ProviderClaim[]>>({});
+  const [tapDances, setTapDances] = useState<TapDanceEntry[]>([]);
 
   useEffect(() => {
     let alive = true;
     const load = async () => {
       try {
-        const [rkRes, actRes, provRes] = await Promise.all([
+        const [rkRes, actRes, provRes, tdRes] = await Promise.all([
           v2Client.getBusRetained("keyboard/resolved_keys"),
           v2Client.getBusRetained("system/actions"),
           v2Client.getBusRetained("keys/providers/#"),
+          v2Client.getBusRetained("keyboard/tap_dances").catch(() => ({ messages: [] })),
         ]);
         if (!alive) return;
+        // keyboard/tap_dances: { count, entries: [{ index, on_tap, on_hold, on_double_tap, on_tap_hold, tapping_term_ms }] }
+        const td = tdRes.messages[0]?.payload as { entries?: Array<TapDanceEntry & { index: number }> } | undefined;
+        const tdList: TapDanceEntry[] = [];
+        for (const e of td?.entries ?? []) if (typeof e.index === "number") tdList[e.index] = e;
+        setTapDances(tdList);
         const rk = rkRes.messages[0]?.payload as { active_layer?: number; keys?: ResolvedKey[] } | undefined;
         if (typeof rk?.active_layer === "number") setActiveLayer(rk.active_layer);
         if (Array.isArray(rk?.keys)) setResolved(rk.keys);
@@ -105,7 +106,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const bgModules = enabledModules.filter((m) => m.manifest.category === "background");
 
   const selResolved = selectedKey != null ? resolved[selectedKey] : undefined;
-  const selDecoded = selResolved ? decodeQmkKeycode(selResolved.keycode, actionsBySlot) : null;
+  const selDecoded = selResolved ? decodeQmkKeycode(selResolved.keycode, actionsBySlot, { tapDances }) : null;
   const selClaims = selectedKey != null ? (claimsByKey[selectedKey] ?? []) : [];
   const selWin = selClaims[0];
 
@@ -161,11 +162,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     : " — Click Edit to inspect or remap in QMK"}
                 </div>
               </div>
-              <button
-                type="button"
-                className="kg-btn-ghost"
-                onClick={() => onOpenModule("keys-keymap", selectedKey)}
-              >
+              <button type="button" className="kg-btn-ghost" onClick={() => onOpenModule("keys-keymap", selectedKey)}>
                 Edit
               </button>
             </div>
@@ -183,11 +180,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     : "The keymap's legend. Open Custom Legends to hide, relabel or light it up."}
                 </div>
               </div>
-              <button
-                type="button"
-                className="kg-btn-ghost"
-                onClick={() => onOpenModule("keys-custom", selectedKey)}
-              >
+              <button type="button" className="kg-btn-ghost" onClick={() => onOpenModule("keys-custom", selectedKey)}>
                 Custom Legends
               </button>
             </div>
@@ -203,11 +196,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     : "No widgets placed in the top display strip"}
                 </div>
               </div>
-              <button
-                type="button"
-                className="kg-btn-ghost"
-                onClick={() => onOpenModule("dock-top-bar")}
-              >
+              <button type="button" className="kg-btn-ghost" onClick={() => onOpenModule("dock-top-bar")}>
                 Arrange
               </button>
             </div>

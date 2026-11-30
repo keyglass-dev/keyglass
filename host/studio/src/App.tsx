@@ -4,6 +4,7 @@ import type { DaemonClient } from "./api/daemonClient";
 import { createDaemonClient } from "./api/daemonClient";
 import { type ActiveProfileState, type V2ModuleRecord, v2Client } from "./api/v2Client";
 import { ActuationPanel } from "./components/ActuationPanel";
+import { CopyFromKeyboardDialog } from "./components/CopyFromKeyboardDialog";
 import { DevicePanel } from "./components/DevicePanel";
 import { HomeView } from "./components/HomeView";
 import { KeycapsTab } from "./components/KeycapsTab";
@@ -224,6 +225,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
     bgMedia?: string | null;
   } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [confirmCopyFromKeyboard, setConfirmCopyFromKeyboard] = useState(false);
   const [previewTick, setPreviewTick] = useState(0);
   const [activeProfile, setActiveProfile] = useState<ActiveProfileState | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -451,13 +453,17 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
       ]
         .filter(Boolean)
         .join(", ");
+      const warnings = adopted.warnings ?? [];
       setToastMsg(
-        `Copied keyboard setup onto this computer (${adopted.enabled_modules} active${extras ? ` · downloaded ${extras}` : ""}).`,
+        `Copied keyboard setup onto this computer (${adopted.enabled_modules} active${extras ? ` · downloaded ${extras}` : ""}).${
+          warnings.length > 0 ? ` Not copied: ${warnings.join("; ")}` : ""
+        }`,
       );
     } catch (err) {
       setToastMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setSyncing(false);
+      setConfirmCopyFromKeyboard(false);
     }
   };
 
@@ -719,6 +725,18 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
           </button>
           <button
             type="button"
+            className="kg-nav-item"
+            disabled={syncing}
+            title="Replace this computer's setup with the one on the keyboard (asks first)"
+            onClick={() => setConfirmCopyFromKeyboard(true)}
+          >
+            <span className="kg-nav-glyph" aria-hidden="true">
+              ⤓
+            </span>
+            <span className="kg-nav-label">Copy from Keyboard</span>
+          </button>
+          <button
+            type="button"
             className={`kg-nav-item ${view.kind === "actuation" ? "is-active" : ""}`}
             onClick={() => setView({ kind: "actuation" })}
           >
@@ -891,6 +909,13 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
           </div>
         )}
       </main>
+
+      <CopyFromKeyboardDialog
+        open={confirmCopyFromKeyboard}
+        busy={syncing}
+        onConfirm={() => void handleAdoptFromKeyboard()}
+        onCancel={() => setConfirmCopyFromKeyboard(false)}
+      />
 
       {/* Multi-Computer Sync Conflict Modal (3 unmistakable explicit buttons — zero OK/Cancel guessing!) */}
       {syncConflict && (

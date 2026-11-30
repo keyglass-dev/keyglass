@@ -28,6 +28,11 @@ const MODULE: V2ModuleRecord = {
 };
 const ENDPOINT = "/v2/modules/wow-key-faces/binding-layout";
 
+/** The importer's own requests (the module page also polls unrelated status topics). */
+function layoutCalls(fetch: { mock: { calls: unknown[][] } }) {
+  return fetch.mock.calls.filter(([url]) => url === ENDPOINT) as Array<[string, RequestInit]>;
+}
+
 function moduleView(mod: V2ModuleRecord) {
   return <ModuleView mod={mod} keys={[]} onUpdated={async () => {}} onOpenKeymap={() => {}} />;
 }
@@ -49,7 +54,7 @@ it("offers the binding importer only for modules that opt in", async () => {
   vi.stubGlobal("fetch", fetch);
   const { rerender } = render(moduleView({ ...MODULE, manifest: { ...MODULE.manifest, ui: undefined } }));
   expect(screen.queryByRole("region", { name: "Import bindings" })).toBeNull();
-  expect(fetch).not.toHaveBeenCalled();
+  expect(layoutCalls(fetch)).toHaveLength(0);
 
   rerender(moduleView(MODULE));
   expect(screen.getByRole("region", { name: "Import bindings" })).toBeTruthy();
@@ -94,13 +99,12 @@ it("waits for Import, shows what was saved, and keeps it when a replacement fail
   const contents = "Example Myslot export containing Éclair\r\n";
   chooseExport("mage.txt", contents);
   expect(screen.getByText("Selected: mage.txt")).toBeTruthy();
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(layoutCalls(fetch)).toHaveLength(1);
   fireEvent.click(importButton);
   expect(importButton.disabled).toBe(true);
   expect(screen.getByRole("status").textContent).toBe("Importing…");
   await screen.findByText("Imported mage.txt on this computer.");
-  expect(fetch).toHaveBeenLastCalledWith(
-    ENDPOINT,
+  expect(layoutCalls(fetch).at(-1)?.[1]).toEqual(
     expect.objectContaining({ method: "POST", body: JSON.stringify({ contents }) }),
   );
   expect(screen.getByText("Sync to Keyboard")).toBeTruthy();
@@ -123,5 +127,5 @@ it("waits for Import, shows what was saved, and keeps it when a replacement fail
   fireEvent.click(importButton);
   await screen.findByText(/The export is larger than 512 KiB/);
   expect(screen.getByText("Frostbolt")).toBeTruthy();
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual([ENDPOINT, ENDPOINT, ENDPOINT]);
+  expect(layoutCalls(fetch)).toHaveLength(3);
 });

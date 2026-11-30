@@ -1,25 +1,29 @@
 import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type ActiveProfileState, type ProfileEntry, v2Client } from "../api/v2Client";
+import { type ProfileEntry, v2Client } from "../api/v2Client";
 import {
-  ANALOG_GAMEPAD_KEYS,
   type ActionSlotInfo,
   decodeQmkKeycode,
   domCodeToHid,
-  encodeLayerOp,
-  encodeLayerTap,
-  encodeModifiedKey,
-  encodeModTap,
-  encodeTapDance,
-  HOLD_MOD_OPTIONS,
-  KEY_PICKER_GROUPS,
-  LAYER_OP_OPTIONS,
+  hexKeycode,
+  isLayerTap,
+  KC_TRNS,
+  layerOpOf,
   MATRIX_COLS,
   MATRIX_ROWS,
+  type TapDanceEntry,
+  tapDanceIndex,
   vialReadAllLayers,
   vialSetKeycode,
 } from "../api/vialProtocol";
 import { KeyboardSurface, type SurfaceKeyGeom } from "./KeyboardSurface";
+import { ActionPicker, type PickerCategory } from "./keymap/ActionPicker";
+import { fallThrough, useLiveLayer } from "./keymap/liveLayer";
+import { TapDanceEditor } from "./keymap/TapDanceEditor";
+import { TapHoldEditor } from "./keymap/TapHoldEditor";
+import { TappingSettingsPanel } from "./keymap/TappingSettingsPanel";
+import { QSID_TAPPING_TERM, tapHoldBehaviorFor, useTappingSettings } from "./keymap/tappingSettings";
+import { useTapDances } from "./keymap/useTapDances";
 
 interface QmkKeymapViewProps {
   keys: SurfaceKeyGeom[];
@@ -28,35 +32,78 @@ interface QmkKeymapViewProps {
   onOpenProfile?: (profileId: string) => void;
 }
 
-type EditorMode = "key" | "combo" | "hold_tap" | "layer" | "action" | "gamepad";
+type EditorMode = "key" | "shortcut" | "hold_tap" | "tap_dance" | "layer" | "action" | "gamepad";
 
-const LAYER_NAMES = Array.from({ length: 16 }, (_, i) => (i === 0 ? "Base" : `Layer ${i}`));
+const EDITOR_MODES: Array<[EditorMode, string]> = [
+  ["key", "Key"],
+  ["shortcut", "Shortcut"],
+  ["hold_tap", "Tap / Hold"],
+  ["tap_dance", "Tap Dance"],
+  ["layer", "Layer"],
+  ["action", "Module Action"],
+  ["gamepad", "Gamepad"],
+];
+
+const PICKER_MODES: Partial<Record<EditorMode, PickerCategory>> = {
+  key: "key",
+  shortcut: "shortcut",
+  layer: "layer",
+  action: "action",
+  gamepad: "gamepad",
+};
+
+/** The editor a keycode opens in. */
+function modeForKeycode(kc: number, tapDances: TapDanceEntry[]): EditorMode {
+  if (kc >= 0x2000 && kc <= 0x4fff) return "hold_tap";
+  const td = tapDanceIndex(kc);
+  if (td != null) {
+    const e = tapDances[td];
+    return e && (e.on_double_tap || e.on_tap_hold) ? "tap_dance" : "hold_tap";
+  }
+  if (layerOpOf(kc)) return "layer";
+  if (kc >= 0x7e27 && kc <= 0x7e3f) return "gamepad";
+  if (kc >= 0x7e00 && kc <= 0x7fff && kc !== 0x7e5f) return "action";
+  if (kc >= 0x0100 && kc <= 0x1fff) return "shortcut";
+  return "key";
+}
+
+const defaultLayerName = (i: number) => (i === 0 ? "Base" : `Layer ${i}`);
 
 /** Standard ANSI A..Z letter positions (row, col, HID keycode) for 1-click "Fill Plain QWERTY". */
 const PLAIN_QWERTY_LETTERS: Array<[number, number, number]> = [
   // Row 2: Q..P
-  [2, 1, 0x14], [2, 2, 0x1a], [2, 3, 0x08], [2, 4, 0x15], [2, 5, 0x17],
-  [2, 6, 0x1c], [2, 7, 0x18], [2, 8, 0x0c], [2, 9, 0x12], [2, 10, 0x13],
+  [2, 1, 0x14],
+  [2, 2, 0x1a],
+  [2, 3, 0x08],
+  [2, 4, 0x15],
+  [2, 5, 0x17],
+  [2, 6, 0x1c],
+  [2, 7, 0x18],
+  [2, 8, 0x0c],
+  [2, 9, 0x12],
+  [2, 10, 0x13],
   // Row 3: A..L + ;
-  [3, 1, 0x04], [3, 2, 0x16], [3, 3, 0x07], [3, 4, 0x09], [3, 5, 0x0a],
-  [3, 6, 0x0b], [3, 7, 0x0d], [3, 8, 0x0e], [3, 9, 0x0f], [3, 10, 0x33],
+  [3, 1, 0x04],
+  [3, 2, 0x16],
+  [3, 3, 0x07],
+  [3, 4, 0x09],
+  [3, 5, 0x0a],
+  [3, 6, 0x0b],
+  [3, 7, 0x0d],
+  [3, 8, 0x0e],
+  [3, 9, 0x0f],
+  [3, 10, 0x33],
   // Row 4: Z..M
-  [4, 1, 0x1d], [4, 2, 0x1b], [4, 3, 0x06], [4, 4, 0x19], [4, 5, 0x05],
-  [4, 6, 0x11], [4, 7, 0x10],
+  [4, 1, 0x1d],
+  [4, 2, 0x1b],
+  [4, 3, 0x06],
+  [4, 4, 0x19],
+  [4, 5, 0x05],
+  [4, 6, 0x11],
+  [4, 7, 0x10],
 ];
 
-const TAP_KEY_CHOICES = KEY_PICKER_GROUPS.filter(
-  (g) => g.group !== "Special" && g.group !== "Media & System",
-)
-  .flatMap((g) => g.keys)
-  .filter((k) => k.code <= 0xff);
-
-export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
-  keys,
-  initialKey,
-  onSynced,
-  onOpenProfile,
-}) => {
+export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, onSynced, onOpenProfile }) => {
   const [connected, setConnected] = useState<boolean | null>(null);
   const [layerCount, setLayerCount] = useState<number>(8);
   const [keymaps, setKeymaps] = useState<number[][][]>([]);
@@ -71,7 +118,6 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
   const [moduleSlots, setModuleSlots] = useState<{ total: number; used: number } | null>(null);
   const [profiles, setProfiles] = useState<ProfileEntry[]>([]);
   const [manualProfileId, setManualProfileId] = useState<string | null>(null);
-  const [activeProfile, setActiveProfile] = useState<ActiveProfileState | null>(null);
   const [layerNames, setLayerNames] = useState<Record<string, string>>({});
   const [layerNameDraft, setLayerNameDraft] = useState<string>("");
   const [badgeEnabled, setBadgeEnabled] = useState<boolean>(false);
@@ -79,30 +125,26 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
   const [badgePos, setBadgePos] = useState<{ x: number; y: number }>({ x: 0.9, y: 0.06 });
   const [draggingBadge, setDraggingBadge] = useState<boolean>(false);
   const surfaceBoxRef = useRef<HTMLDivElement | null>(null);
-  const [search, setSearch] = useState("");
   const [capturing, setCapturing] = useState(false);
   const [fillingQwerty, setFillingQwerty] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [syncingActions, setSyncingActions] = useState(false);
+  const [showTapping, setShowTapping] = useState(false);
+  const [tapDanceFocus, setTapDanceFocus] = useState<number | null>(null);
 
-  // Mod+Key combo composer state (e.g. Cmd+C, Ctrl+Shift+Cmd+4)
-  const [comboMods, setComboMods] = useState<{ ctrl: boolean; shift: boolean; opt: boolean; cmd: boolean }>({
-    ctrl: false,
-    shift: false,
-    opt: false,
-    cmd: true,
-  });
-  const [comboBaseHid, setComboBaseHid] = useState<number>(0x06); // C
-
-  // Tap/Hold composer state (MT / LT)
-  const [htType, setHtType] = useState<"mt" | "lt">("lt");
-  const [htTapHid, setHtTapHid] = useState<number>(0x2c); // Space
-  const [htHoldMod, setHtHoldMod] = useState<number>(0x01); // LCtrl
-  const [htHoldLayer, setHtHoldLayer] = useState<number>(1); // Fn
-
-  // Layer switch composer state (MO / TG / DF / OSL / TT)
-  const [layerOpBase, setLayerOpBase] = useState<number>(0x5220); // MO
-  const [layerTarget, setLayerTarget] = useState<number>(1);
+  const tapping = useTappingSettings(connected);
+  const tapDances = useTapDances(connected);
+  const live = useLiveLayer();
+  // Open on the layer the keyboard is using, until the person picks a layer themselves.
+  const layerChosenByUser = useRef(false);
+  const chooseLayer = useCallback((idx: number) => {
+    layerChosenByUser.current = true;
+    setActiveLayer(idx);
+  }, []);
+  useEffect(() => {
+    if (layerChosenByUser.current || live.top == null || keymaps.length === 0) return;
+    if (live.top < keymaps.length) setActiveLayer(live.top);
+  }, [live.top, keymaps.length]);
 
   useEffect(() => {
     if (initialKey != null) setSelectedKey(initialKey);
@@ -118,7 +160,6 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
       const kmMod = modsRes.modules.find((m) => m.id === "keys-keymap") ?? null;
       setProfiles(res.profiles ?? []);
       setManualProfileId(res.manual_profile_id ?? null);
-      setActiveProfile(res.active ?? null);
       setLayerNames(lnRes.layer_names ?? {});
       if (kmMod?.state?.config && !draggingBadge) {
         const cfg = kmMod.state.config;
@@ -149,7 +190,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
       if (custom && custom.trim().length > 0) return custom.trim();
       const linked = profiles.filter((p) => p.enabled && p.qmk_layer === idx);
       if (linked.length > 0) return linked.map((p) => p.name).join(" / ");
-      return LAYER_NAMES[idx] ?? `Layer ${idx}`;
+      return defaultLayerName(idx);
     },
     [layerNames, profiles],
   );
@@ -294,85 +335,79 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
     void loadFromKeyboard();
   }, [loadActions, loadFromKeyboard]);
 
-  const selGeom = useMemo(
-    () => keys.find((k) => k.index === selectedKey) ?? keys[0],
-    [keys, selectedKey],
-  );
+  const selGeom = useMemo(() => keys.find((k) => k.index === selectedKey) ?? keys[0], [keys, selectedKey]);
 
   const currentKeycode = useMemo(() => {
     if (!selGeom) return 0;
     return keymaps[activeLayer]?.[selGeom.row]?.[selGeom.col] ?? 0;
   }, [keymaps, activeLayer, selGeom]);
 
+  const decodeCtx = useMemo(() => ({ tapDances: tapDances.state.entries }), [tapDances.state.entries]);
+
   const currentDecoded = useMemo(
-    () => decodeQmkKeycode(currentKeycode, actionsBySlot),
-    [currentKeycode, actionsBySlot],
+    () => decodeQmkKeycode(currentKeycode, actionsBySlot, decodeCtx),
+    [currentKeycode, actionsBySlot, decodeCtx],
   );
 
-  // Pre-populate Hold/Tap, Layer, or Combo composers when clicking an existing key of that type
+  /** Active layers for working out what transparent keys fall through to (base 0 when unknown). */
+  const liveActive = live.active.length > 0 ? live.active : [0];
+
+  // Open the editor that fits a key's binding when another key (or layer) is selected — not when
+  // the person just changed this key, so they stay where they are.
+  const autoModeFor = useRef<string | null>(null);
   useEffect(() => {
-    if (currentKeycode >= 0x2000 && currentKeycode <= 0x3fff) {
-      setHtType("mt");
-      setHtHoldMod((currentKeycode >> 8) & 0x1f);
-      setHtTapHid(currentKeycode & 0xff);
-      setEditorMode("hold_tap");
-    } else if (currentKeycode >= 0x4000 && currentKeycode <= 0x4fff) {
-      setHtType("lt");
-      setHtHoldLayer((currentKeycode >> 8) & 0x0f);
-      setHtTapHid(currentKeycode & 0xff);
-      setEditorMode("hold_tap");
-    } else if (currentKeycode >= 0x5220 && currentKeycode <= 0x52ff) {
-      setLayerOpBase(currentKeycode & 0xffe0);
-      setLayerTarget(currentKeycode & 0x1f);
-      setEditorMode("layer");
-    } else if (currentKeycode >= 0x7e27 && currentKeycode <= 0x7e3f) {
-      setEditorMode("gamepad");
-    } else if (currentKeycode >= 0x7e00 && currentKeycode <= 0x7fff && currentKeycode !== 0x7e5f) {
-      setEditorMode("action");
-    } else if (currentKeycode >= 0x0100 && currentKeycode <= 0x1fff) {
-      const m = (currentKeycode >> 8) & 0x1f;
-      setComboMods({
-        ctrl: Boolean(m & 1),
-        shift: Boolean(m & 2),
-        opt: Boolean(m & 4),
-        cmd: Boolean(m & 8),
+    if (keymaps.length === 0) return;
+    const at = `${activeLayer}:${selectedKey}`;
+    if (autoModeFor.current === at) return;
+    autoModeFor.current = at;
+    setEditorMode(modeForKeycode(currentKeycode, tapDances.state.entries));
+    setTapDanceFocus(null);
+  }, [activeLayer, selectedKey, keymaps.length, currentKeycode, tapDances.state.entries]);
+
+  /** Writes a keycode to a key on the layer being edited; throws when the keyboard can't take it. */
+  const writeKeycode = useCallback(
+    async (kc: number, targetGeom: SurfaceKeyGeom, labelHint?: string) => {
+      if (!connected) throw new Error("Connect your keyboard via USB to write live QMK bindings.");
+      await vialSetKeycode(activeLayer, targetGeom.row, targetGeom.col, kc);
+      setKeymaps((prev) => {
+        const next = prev.map((lyr) => lyr.map((row) => [...row]));
+        if (next[activeLayer]?.[targetGeom.row]) {
+          next[activeLayer][targetGeom.row][targetGeom.col] = kc;
+        }
+        return next;
       });
-      setComboBaseHid(currentKeycode & 0xff);
-      setEditorMode("combo");
-    }
-  }, [selectedKey, activeLayer, currentKeycode]);
+      const dec = decodeQmkKeycode(kc, actionsBySlot, decodeCtx);
+      setStatusNote(
+        `Saved Key ${targetGeom.index} (L${activeLayer} · ${layerDisplayName(activeLayer)}) → ${labelHint || dec.label} (${hexKeycode(kc)})`,
+      );
+      onSynced?.();
+    },
+    [connected, activeLayer, actionsBySlot, decodeCtx, layerDisplayName, onSynced],
+  );
 
   const assignKeycode = useCallback(
     async (kc: number, labelHint?: string, targetKeyIndex?: number) => {
-      const targetGeom =
-        targetKeyIndex != null ? keys.find((k) => k.index === targetKeyIndex) ?? selGeom : selGeom;
+      const targetGeom = targetKeyIndex != null ? (keys.find((k) => k.index === targetKeyIndex) ?? selGeom) : selGeom;
       if (!targetGeom) return;
       if (targetKeyIndex != null) {
         setSelectedKey(targetKeyIndex);
       }
-      if (!connected) {
-        setStatusNote("Connect your keyboard via USB to write live QMK bindings.");
-        return;
-      }
       try {
-        await vialSetKeycode(activeLayer, targetGeom.row, targetGeom.col, kc);
-        setKeymaps((prev) => {
-          const next = prev.map((lyr) => lyr.map((row) => [...row]));
-          if (next[activeLayer]?.[targetGeom.row]) {
-            next[activeLayer][targetGeom.row][targetGeom.col] = kc;
-          }
-          return next;
-        });
-        const dec = decodeQmkKeycode(kc, actionsBySlot);
-        setStatusNote(
-          `Saved Key ${targetGeom.index} (${LAYER_NAMES[activeLayer] ?? `L${activeLayer}`}) → ${labelHint || dec.label} (0x${kc.toString(16).toUpperCase().padStart(4, "0")})`,
-        );
-        onSynced?.();
+        await writeKeycode(kc, targetGeom, labelHint);
       } catch (err) {
         setStatusNote(err instanceof Error ? err.message : String(err));
       }
     },
-    [keys, selGeom, connected, activeLayer, actionsBySlot, onSynced],
+    [keys, selGeom, writeKeycode],
+  );
+
+  /** For the tap/hold and tap-dance editors, which report failures themselves. */
+  const assignToSelected = useCallback(
+    async (kc: number, labelHint?: string) => {
+      if (!selGeom) throw new Error("Select a key first.");
+      await writeKeycode(kc, selGeom, labelHint);
+    },
+    [selGeom, writeKeycode],
   );
 
   const makeDragProps = (kc: number, label: string) => ({
@@ -437,55 +472,35 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
     }
   };
 
-  const actionList = useMemo(() => {
-    return Object.values(actionsBySlot)
-      // Built-in (0..13) and module actions (14..38, 64..511 except 95); 39..63 are gamepad codes.
-      .filter((a) => a.slot < 39 || (a.slot >= 64 && a.slot <= 511 && a.slot !== 95))
-      .sort((a, b) => a.slot - b.slot);
-  }, [actionsBySlot]);
-
-  const filteredGroups = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return KEY_PICKER_GROUPS;
-    const base = KEY_PICKER_GROUPS.map((g) => ({
-      ...g,
-      keys: g.keys.filter((k) => k.label.toLowerCase().includes(q)),
-    })).filter((g) => g.keys.length > 0);
-
-    // Oryx-style unified search: typing "prusa", "layer", "stick", "pomo", etc. surfaces ALL categories!
-    const layerHits = Array.from({ length: Math.min(layerCount, 16) }, (_, i) => ({
-      code: encodeLayerOp(0x5220, i),
-      label: `Hold L${i} (${layerDisplayName(i)})`,
-    })).filter((k) => k.label.toLowerCase().includes(q));
-    if (layerHits.length > 0) base.push({ group: "Layers (Hold MO)", keys: layerHits });
-
-    const actHits = actionList
-      .map((a) => ({ code: a.keycode, label: a.label || a.short_label || a.action_id }))
-      .filter((k) => k.label.toLowerCase().includes(q));
-    if (actHits.length > 0) base.push({ group: "Module Actions", keys: actHits });
-
-    const gpHits = ANALOG_GAMEPAD_KEYS.filter(
-      (g) => g.name.toLowerCase().includes(q) || g.label.toLowerCase().includes(q),
-    ).map((g) => ({ code: g.code, label: `${g.label} · ${g.name}` }));
-    if (gpHits.length > 0) base.push({ group: "Analog Gamepad", keys: gpHits });
-
-    return base;
-  }, [search, layerCount, actionList]);
-
-  // If the selected key points to another layer (MO/TG/DF/OSL/TT or LT), offer Oryx's 1-click jump!
+  // If the selected key points to another layer (layer switch, LT, or a tap dance that holds one), offer a jump.
   const linkedLayerTarget = useMemo(() => {
-    if (currentKeycode >= 0x4000 && currentKeycode <= 0x4fff) return (currentKeycode >> 8) & 0x0f;
-    if (currentKeycode >= 0x5220 && currentKeycode <= 0x52ff) return currentKeycode & 0x1f;
-    return null;
-  }, [currentKeycode]);
+    if (isLayerTap(currentKeycode)) return (currentKeycode >> 8) & 0x0f;
+    const op = layerOpOf(currentKeycode);
+    if (op) return op.layer;
+    const td = tapDanceIndex(currentKeycode);
+    const holdOp = td != null ? layerOpOf(tapDances.state.entries[td]?.on_hold ?? 0) : null;
+    return holdOp ? holdOp.layer : null;
+  }, [currentKeycode, tapDances.state.entries]);
 
-  const tapKeyLabel = TAP_KEY_CHOICES.find((k) => k.code === htTapHid)?.label ?? "Key";
-  const holdModLabel = HOLD_MOD_OPTIONS.find((m) => m.bit === htHoldMod)?.label ?? "Mod";
-  const comboMask =
-    (comboMods.ctrl ? 1 : 0) |
-    (comboMods.shift ? 2 : 0) |
-    (comboMods.opt ? 4 : 0) |
-    (comboMods.cmd ? 8 : 0);
+  const reloadEverything = () => {
+    void loadFromKeyboard();
+    void tapDances.reload();
+    void tapping.reload();
+  };
+
+  const shownLayers = Math.max(1, layerCount);
+  const layerIds = Array.from({ length: shownLayers }, (_, i) => i);
+  const tdIndex = tapDanceIndex(currentKeycode);
+  const behavior = tapHoldBehaviorFor(
+    currentKeycode,
+    tapping.state,
+    tdIndex != null ? tapDances.state.entries[tdIndex]?.tapping_term_ms : undefined,
+  );
+  const currentFallThrough =
+    currentKeycode === KC_TRNS && selGeom
+      ? fallThrough(keymaps, activeLayer, selGeom.row, selGeom.col, liveActive)
+      : null;
+  const pickerCategory = PICKER_MODES[editorMode];
 
   return (
     <div className="kg-module-page">
@@ -507,7 +522,15 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
           >
             {syncingActions ? "Syncing…" : "Sync Module Actions"}
           </button>
-          <button type="button" className="kg-btn-ghost" onClick={() => void loadFromKeyboard()}>
+          <button
+            type="button"
+            className={showTapping ? "kg-btn-primary" : "kg-btn-ghost"}
+            aria-expanded={showTapping}
+            onClick={() => setShowTapping((v) => !v)}
+          >
+            Tap &amp; Hold Settings
+          </button>
+          <button type="button" className="kg-btn-ghost" onClick={reloadEverything}>
             Reload from Keyboard
           </button>
         </div>
@@ -515,10 +538,18 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
 
       {/* Layer Switcher Pills (up to 16 layers with custom names & live Profile links!) */}
       <div className="kg-layer-pills" role="tablist" aria-label="QMK Layers">
-        {Array.from({ length: Math.min(layerCount, 16) }, (_, idx) => {
+        {layerIds.map((idx) => {
           const linkedProfs = profilesByLayer[idx] ?? [];
-          const isLiveDefault = activeProfile?.qmk_layer === idx || (activeProfile?.qmk_layer == null && idx === 0);
+          const isBase = live.base === idx;
+          const isLive = live.top === idx;
           const lbl = layerDisplayName(idx);
+          const liveWords = isLive
+            ? isBase
+              ? "The keyboard is using this layer now (base layer)"
+              : "The keyboard is using this layer now"
+            : isBase
+              ? "Base layer the keyboard is using under the active layer"
+              : null;
           return (
             <button
               key={idx}
@@ -526,21 +557,25 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
               role="tab"
               aria-selected={activeLayer === idx}
               className={`kg-layer-pill ${activeLayer === idx ? "is-active" : ""}`}
-              onClick={() => setActiveLayer(idx)}
-              title={
-                linkedProfs.length > 0
-                  ? `Layer ${idx} (${lbl}) — Activated by profile: ${linkedProfs.map((p) => p.name).join(", ")}`
-                  : `Layer ${idx} (${lbl})`
-              }
+              onClick={() => chooseLayer(idx)}
+              title={[
+                `Layer ${idx} (${lbl})`,
+                linkedProfs.length > 0 ? `Activated by profile: ${linkedProfs.map((p) => p.name).join(", ")}` : null,
+                liveWords,
+              ]
+                .filter(Boolean)
+                .join(" — ")}
             >
-              {isLiveDefault && (
+              {(isLive || isBase) && (
                 <span
-                  className="kg-conn-dot is-on"
+                  className={`kg-conn-dot ${isLive ? "is-on" : ""}`}
                   style={{ display: "inline-block", marginRight: 6, verticalAlign: "middle" }}
-                  title="Active default layer on this computer"
+                  aria-hidden="true"
                 />
               )}
               L{idx} · {lbl}
+              {isLive && <span className="kg-layer-live">{isBase ? "in use" : "active"}</span>}
+              {!isLive && isBase && <span className="kg-layer-live">base</span>}
             </button>
           );
         })}
@@ -559,10 +594,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
       </div>
 
       {/* Layer Controls Strip: Rename Layer + Assign Profile Default Layer + Draggable On-Keyboard Layer Badge */}
-      <div
-        className="kg-calm-card kg-calm-row"
-        style={{ padding: "8px 14px", flexWrap: "wrap", gap: 10 }}
-      >
+      <div className="kg-calm-card kg-calm-row" style={{ padding: "8px 14px", flexWrap: "wrap", gap: 10 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span className="kg-muted" style={{ fontSize: 11 }}>
             Layer {activeLayer} name:
@@ -582,7 +614,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
                 (e.target as HTMLInputElement).blur();
               }
             }}
-            placeholder={LAYER_NAMES[activeLayer] ?? `Layer ${activeLayer}`}
+            placeholder={defaultLayerName(activeLayer)}
             style={{ width: 132, padding: "4px 8px", fontSize: 12 }}
           />
           <span className="kg-muted" style={{ fontSize: 11, marginLeft: 4 }}>
@@ -703,15 +735,18 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
           }}
           onDropOnKey={handleDropOnKey}
           topBarSummary={
-            badgeEnabled
-              ? `Editing L${activeLayer} (${layerDisplayName(activeLayer)}) — Drag the glowing Layer Badge pill anywhere on the keyboard`
-              : `Editing L${activeLayer} (${layerDisplayName(activeLayer)}) — Click a key, double-click & type to quick-bind, or drag any binding below`
+            live.top != null && live.top !== activeLayer
+              ? `Editing L${activeLayer} (${layerDisplayName(activeLayer)}) — the keyboard is using L${live.top} (${layerDisplayName(live.top)}) right now`
+              : badgeEnabled
+                ? `Editing L${activeLayer} (${layerDisplayName(activeLayer)}) — Drag the glowing Layer Badge pill anywhere on the keyboard`
+                : `Editing L${activeLayer} (${layerDisplayName(activeLayer)}) — Click a key, double-click & type to quick-bind, or drag any binding below`
           }
           overlayChildren={
             badgeEnabled ? (
               <div
                 role="slider"
                 aria-label="Draggable Layer Badge Position"
+                aria-valuenow={Math.round(badgePos.x * 100)}
                 aria-valuetext={`${Math.round(badgePos.x * 100)}%, ${Math.round(badgePos.y * 100)}%`}
                 tabIndex={0}
                 onPointerDown={(e) => {
@@ -753,9 +788,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
                   borderRadius: 999,
                   background: "rgba(10, 14, 24, 0.88)",
                   border: "1.5px solid rgba(92, 225, 255, 0.8)",
-                  boxShadow: draggingBadge
-                    ? "0 0 20px rgba(92, 225, 255, 0.55)"
-                    : "0 4px 14px rgba(0, 0, 0, 0.55)",
+                  boxShadow: draggingBadge ? "0 0 20px rgba(92, 225, 255, 0.55)" : "0 4px 14px rgba(0, 0, 0, 0.55)",
                   color: "#eef6ff",
                   fontSize: 12,
                   fontWeight: 600,
@@ -792,12 +825,25 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
               };
             }
             const kc = keymaps[activeLayer]?.[k.row]?.[k.col] ?? 0;
-            const dec = decodeQmkKeycode(kc, actionsBySlot);
+            const hex = hexKeycode(kc);
+            if (kc === KC_TRNS) {
+              // Show what a transparent key falls through to, muted, with the layer it comes from.
+              const ft = fallThrough(keymaps, activeLayer, k.row, k.col, liveActive);
+              const below = decodeQmkKeycode(ft.keycode, actionsBySlot, decodeCtx);
+              return {
+                label: ft.keycode === KC_TRNS ? "▽" : below.label,
+                sub: `▽ L${ft.layer}`,
+                color: "#64748b",
+                muted: true,
+                title: `Key ${k.index} (R${k.row} C${k.col}) · Transparent — falls through to L${ft.layer}: ${below.detail ?? below.label} (${hex})`,
+              };
+            }
+            const dec = decodeQmkKeycode(kc, actionsBySlot, decodeCtx);
             return {
               label: dec.label,
               sub: dec.sub,
-              color: dec.accent || (dec.kind === "trns" ? "#64748b" : "#eef4ff"),
-              muted: dec.kind === "trns" || dec.kind === "none",
+              color: dec.accent || "#eef4ff",
+              muted: dec.kind === "none",
               dotColor:
                 dec.kind === "gamepad"
                   ? "#58f29c"
@@ -806,70 +852,106 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
                     : dec.kind === "layer" || dec.kind === "hold_tap"
                       ? "#a78bfa"
                       : undefined,
-              title: `Key ${k.index} (R${k.row} C${k.col}) · ${dec.label} (0x${kc.toString(16).toUpperCase().padStart(4, "0")}) — Double-click to quick-bind`,
+              title: `Key ${k.index} (R${k.row} C${k.col}) · ${dec.detail ?? dec.label} (${hex}) — Double-click to quick-bind`,
             };
           }}
         />
       </div>
 
+      {showTapping && (
+        <div className="kg-calm-card" style={{ padding: "14px 18px" }}>
+          <TappingSettingsPanel state={tapping.state} onSet={tapping.set} onReload={() => void tapping.reload()} />
+        </div>
+      )}
+
       {/* Focused Single-Key Binding Strip */}
       <div className="kg-keymap-strip">
         <div className="kg-strip-top">
-          <div className="kg-strip-id">
+          <div className="kg-strip-id" style={{ flexWrap: "wrap" }}>
             <strong>Key {selectedKey}</strong>
             {selGeom && (
               <span className="kg-muted">
                 (R{selGeom.row} C{selGeom.col})
               </span>
             )}
-            <span className="kg-pill-accent">{LAYER_NAMES[activeLayer] ?? `L${activeLayer}`}</span>
+            <span className="kg-pill-accent">
+              L{activeLayer} · {layerDisplayName(activeLayer)}
+            </span>
             <span className="kg-muted">
               Bound to:{" "}
-              <strong style={{ color: currentDecoded.accent || "#eef4ff" }}>{currentDecoded.label}</strong>
-              {currentDecoded.sub ? ` (${currentDecoded.sub})` : ""}{" "}
-              <code style={{ opacity: 0.65 }}>
-                0x{currentKeycode.toString(16).toUpperCase().padStart(4, "0")}
-              </code>
+              <strong style={{ color: currentDecoded.accent || "#eef4ff" }}>
+                {currentDecoded.detail ?? currentDecoded.label}
+              </strong>{" "}
+              <code style={{ opacity: 0.65 }}>{hexKeycode(currentKeycode)}</code>
             </span>
-            {linkedLayerTarget != null && linkedLayerTarget !== activeLayer && (
+            {currentFallThrough && (
+              <span className="kg-muted">
+                → falls through to L{currentFallThrough.layer}:{" "}
+                <strong>
+                  {decodeQmkKeycode(currentFallThrough.keycode, actionsBySlot, decodeCtx).detail ??
+                    decodeQmkKeycode(currentFallThrough.keycode, actionsBySlot, decodeCtx).label}
+                </strong>
+              </span>
+            )}
+            {activeLayer > 0 && currentKeycode !== KC_TRNS && (
               <button
                 type="button"
                 className="kg-btn-ghost"
-                onClick={() => setActiveLayer(linkedLayerTarget)}
+                style={{ padding: "3px 9px", fontSize: 11 }}
+                title="Transparent keys use whatever the layer below has here"
+                onClick={() => void assignKeycode(KC_TRNS, "Transparent")}
               >
-                Edit {LAYER_NAMES[linkedLayerTarget] ?? `L${linkedLayerTarget}`} →
+                ▽ Make transparent
+              </button>
+            )}
+            {linkedLayerTarget != null && linkedLayerTarget !== activeLayer && linkedLayerTarget < shownLayers && (
+              <button type="button" className="kg-btn-ghost" onClick={() => chooseLayer(linkedLayerTarget)}>
+                Edit L{linkedLayerTarget} · {layerDisplayName(linkedLayerTarget)} →
               </button>
             )}
           </div>
-
-          <div className="kg-segmented" role="tablist">
-            {(
-              [
-                ["key", "Basic Key"],
-                ["combo", "Mod + Key"],
-                ["hold_tap", "Tap / Hold"],
-                ["layer", "Layer Switch"],
-                ["action", "Module Action"],
-                ["gamepad", "Analog Gamepad"],
-              ] as Array<[EditorMode, string]>
-            ).map(([m, lbl]) => (
-              <button
-                key={m}
-                type="button"
-                className={`kg-seg-btn ${editorMode === m ? "is-active" : ""}`}
-                onClick={() => setEditorMode(m)}
-              >
-                {lbl}
+          {behavior && (
+            <div className="kg-muted" style={{ width: "100%" }}>
+              {behavior}{" "}
+              <button type="button" className="kg-link-btn" onClick={() => setShowTapping(true)}>
+                Tap &amp; hold settings
               </button>
-            ))}
+            </div>
+          )}
+
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap" }}>
+            <span className="kg-mode-label" id="kg-keymap-mode-label">
+              Set this key to:
+            </span>
+            <div className="kg-segmented" role="tablist" aria-labelledby="kg-keymap-mode-label">
+              {EDITOR_MODES.map(([m, lbl]) => (
+                <button
+                  key={m}
+                  type="button"
+                  role="tab"
+                  aria-selected={editorMode === m}
+                  className={`kg-seg-btn ${editorMode === m ? "is-active" : ""}`}
+                  onClick={() => setEditorMode(m)}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
         <div className="kg-strip-body">
-          {/* 1. Basic Key */}
-          {editorMode === "key" && (
-            <div className="kg-picker-wrap">
-              <div className="kg-picker-toolbar">
+          {pickerCategory && (
+            <ActionPicker
+              label="Key binding"
+              value={currentKeycode}
+              category={pickerCategory}
+              onPick={(kc, lbl) => void assignKeycode(kc, lbl)}
+              actionsBySlot={actionsBySlot}
+              layerCount={shownLayers}
+              layerName={layerDisplayName}
+              chipProps={makeDragProps}
+              toolbarExtra={
                 <button
                   type="button"
                   className={capturing ? "kg-btn-primary" : "kg-btn-ghost"}
@@ -877,253 +959,12 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
                 >
                   {capturing ? "Press any key now…" : "⌨ Press Key to Bind"}
                 </button>
-                <input
-                  type="text"
-                  className="kg-search-inline"
-                  placeholder="Search keys (e.g. Esc, F13, Enter, Vol, Del, Trans)…"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </div>
-              <div className="kg-key-groups">
-                {filteredGroups.map((g) => (
-                  <div key={g.group} className="kg-key-group">
-                    <span className="kg-group-label">{g.group}</span>
-                    <div className="kg-chip-grid">
-                      {g.keys.map((k) => (
-                        <button
-                          key={k.code}
-                          type="button"
-                          className={`kg-kc-chip ${currentKeycode === k.code ? "is-selected" : ""}`}
-                          {...makeDragProps(k.code, k.label)}
-                          onClick={() => void assignKeycode(k.code, k.label)}
-                        >
-                          {k.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+              }
+            />
           )}
 
-          {/* 2. Modified Shortcut Key (e.g. Cmd+C, Ctrl+Shift+Cmd+4, Shift+Symbol) */}
-          {editorMode === "combo" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div className="kg-muted">
-                Emit a key combined with modifiers in one press (e.g. <strong>⌃⇧⌘4</strong> screenshot,{" "}
-                <strong>⌘C</strong> copy, or <strong>⇧Tab</strong>).
-              </div>
-              <div className="kg-inline-form">
-                <div style={{ display: "flex", gap: 12, alignItems: "center", paddingBottom: 6 }}>
-                  {(
-                    [
-                      ["ctrl", "⌃ Ctrl"],
-                      ["shift", "⇧ Shift"],
-                      ["opt", "⌥ Opt"],
-                      ["cmd", "⌘ Cmd"],
-                    ] as Array<[keyof typeof comboMods, string]>
-                  ).map(([k, lbl]) => (
-                    <label key={k} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13 }}>
-                      <input
-                        type="checkbox"
-                        checked={comboMods[k]}
-                        onChange={(e) => setComboMods((p) => ({ ...p, [k]: e.target.checked }))}
-                      />
-                      {lbl}
-                    </label>
-                  ))}
-                </div>
-                <label className="kg-field-inline">
-                  <span>Key</span>
-                  <select value={comboBaseHid} onChange={(e) => setComboBaseHid(Number(e.target.value))}>
-                    {TAP_KEY_CHOICES.map((k) => (
-                      <option key={k.code} value={k.code}>
-                        {k.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  type="button"
-                  className="kg-btn-primary"
-                  disabled={comboMask === 0}
-                  {...(comboMask !== 0 ? makeDragProps(encodeModifiedKey(comboMask, comboBaseHid), "Mod+Key") : {})}
-                  onClick={() => void assignKeycode(encodeModifiedKey(comboMask, comboBaseHid))}
-                >
-                  Assign (or Drag) Mod + Key
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* 3. Tap / Hold (Mod-Tap & Layer-Tap) + Tap Dance */}
-          {editorMode === "hold_tap" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div className="kg-inline-form">
-                <label className="kg-field-inline">
-                  <span>When TAPPED, send key:</span>
-                  <select value={htTapHid} onChange={(e) => setHtTapHid(Number(e.target.value))}>
-                    {TAP_KEY_CHOICES.map((k) => (
-                      <option key={k.code} value={k.code}>
-                        {k.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="kg-field-inline">
-                  <span>When HELD, act as:</span>
-                  <select value={htType} onChange={(e) => setHtType(e.target.value as "mt" | "lt")}>
-                    <option value="lt">Hold a Layer (Layer-Tap)</option>
-                    <option value="mt">Hold a Modifier (Mod-Tap)</option>
-                  </select>
-                </label>
-
-                {htType === "mt" ? (
-                  <label className="kg-field-inline">
-                    <span>Held Modifier</span>
-                    <select value={htHoldMod} onChange={(e) => setHtHoldMod(Number(e.target.value))}>
-                      {HOLD_MOD_OPTIONS.map((m) => (
-                        <option key={m.bit} value={m.bit}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ) : (
-                  <label className="kg-field-inline">
-                    <span>Held Layer</span>
-                    <select value={htHoldLayer} onChange={(e) => setHtHoldLayer(Number(e.target.value))}>
-                      {Array.from({ length: Math.min(layerCount, 16) }, (_, i) => (
-                        <option key={i} value={i}>
-                          L{i} · {layerDisplayName(i)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-
-                <button
-                  type="button"
-                  className="kg-btn-primary"
-                  {...makeDragProps(
-                    htType === "mt" ? encodeModTap(htHoldMod, htTapHid) : encodeLayerTap(htHoldLayer, htTapHid),
-                    `${tapKeyLabel}/${htType === "mt" ? holdModLabel : `L${htHoldLayer}`}`,
-                  )}
-                  onClick={() =>
-                    void assignKeycode(
-                      htType === "mt" ? encodeModTap(htHoldMod, htTapHid) : encodeLayerTap(htHoldLayer, htTapHid),
-                    )
-                  }
-                >
-                  Assign (or Drag) Tap / Hold
-                </button>
-              </div>
-              <div className="kg-muted" style={{ fontSize: 12 }}>
-                Preview: Tap quickly → sends <strong>{tapKeyLabel}</strong> · Hold down → activates{" "}
-                <strong>
-                  {htType === "mt" ? holdModLabel : `L${htHoldLayer} (${LAYER_NAMES[htHoldLayer] ?? `Layer ${htHoldLayer}`})`}
-                </strong>
-              </div>
-              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", paddingTop: 4 }}>
-                <span className="kg-group-label" style={{ marginRight: 6 }}>
-                  Tap Dance Slots:
-                </span>
-                {[0, 1, 2, 3, 4, 5, 6, 7].map((td) => (
-                  <button
-                    key={td}
-                    type="button"
-                    className={`kg-kc-chip ${currentKeycode === encodeTapDance(td) ? "is-selected" : ""}`}
-                    {...makeDragProps(encodeTapDance(td), `TD(${td})`)}
-                    onClick={() => void assignKeycode(encodeTapDance(td), `TD(${td})`)}
-                  >
-                    TD({td})
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* 4. Layer Switch (MO / TG / DF / OSL / TT) */}
-          {editorMode === "layer" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div className="kg-chip-grid">
-                {LAYER_OP_OPTIONS.map((op) => (
-                  <button
-                    key={op.base}
-                    type="button"
-                    className={`kg-kc-chip kg-kc-wide ${layerOpBase === op.base ? "is-selected" : ""}`}
-                    onClick={() => setLayerOpBase(op.base)}
-                  >
-                    <span>{op.name}</span>
-                    <small className="kg-muted">{op.desc}</small>
-                  </button>
-                ))}
-              </div>
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                <span className="kg-muted">Click a target layer (or drag it onto any key above):</span>
-                {Array.from({ length: Math.min(layerCount, 16) }, (_, i) => {
-                  const kc = encodeLayerOp(layerOpBase, i);
-                  return (
-                    <button
-                      key={i}
-                      type="button"
-                      className={`kg-kc-chip ${currentKeycode === kc ? "is-selected" : ""}`}
-                      {...makeDragProps(kc, `L${i}`)}
-                      onClick={() => {
-                        setLayerTarget(i);
-                        void assignKeycode(kc);
-                      }}
-                    >
-                      L{i} · {layerDisplayName(i)}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="kg-muted" style={{ fontSize: 11 }}>
-                Tip: Switch the active layer pills above to edit what keys live on{" "}
-                <strong>L{layerTarget} ({LAYER_NAMES[layerTarget] ?? `Layer ${layerTarget}`})</strong>!
-              </div>
-            </div>
-          )}
-
-          {/* 5. Module Actions */}
           {editorMode === "action" && (
-            <div className="kg-picker-wrap">
-              <div className="kg-chip-grid">
-                {actionList.map((a) => {
-                  const lbl = a.label || a.short_label || a.action_id;
-                  const modName =
-                    a.module_id === "keyglass"
-                      ? "Built-in"
-                      : a.module_id === "streamdeck-bridge"
-                      ? "Stream Deck"
-                      : a.module_id === "widget-prusa-connect"
-                        ? "Prusa Printer"
-                        : a.module_id === "profiles"
-                          ? "Profiles"
-                          : a.module_id === "ui-osd-toast"
-                            ? "Notifications"
-                            : a.module_id || "Built-in";
-                  return (
-                    <button
-                      key={a.slot}
-                      type="button"
-                      className={`kg-kc-chip kg-kc-wide ${currentKeycode === a.keycode ? "is-selected" : ""}`}
-                      style={{ borderColor: a.accent ? `${a.accent}66` : undefined }}
-                      {...makeDragProps(a.keycode, lbl)}
-                      onClick={() => void assignKeycode(a.keycode, lbl)}
-                    >
-                      <span>{lbl}</span>
-                      <small className="kg-muted">
-                        {modName} · {a.mode ?? "tap"}
-                      </small>
-                    </button>
-                  );
-                })}
-              </div>
+            <>
               {moduleSlots && (
                 <div className="kg-muted" style={{ fontSize: 11, marginTop: 8 }}>
                   Module action slots: {moduleSlots.used} of {moduleSlots.total} in use.
@@ -1142,31 +983,51 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
                     .join(", ")}
                 </div>
               )}
+            </>
+          )}
+
+          {editorMode === "gamepad" && (
+            <div className="kg-muted" style={{ marginTop: 8, fontSize: 12 }}>
+              Bind any Hall-effect key to an analog stick, trigger, or button — enable Classic HID / XInput in the{" "}
+              <strong>Analog Gamepad</strong> module to stream at 1000 Hz.
             </div>
           )}
 
-          {/* 6. Analog Gamepad */}
-          {editorMode === "gamepad" && (
-            <div className="kg-picker-wrap">
-              <div className="kg-muted" style={{ marginBottom: 8, fontSize: 12 }}>
-                Bind any Hall-effect key to an analog stick, trigger, or button — enable Classic HID / XInput in the{" "}
-                <strong>Analog Gamepad</strong> module to stream at 1000 Hz.
-              </div>
-              <div className="kg-chip-grid">
-                {ANALOG_GAMEPAD_KEYS.map((g) => (
-                  <button
-                    key={g.code}
-                    type="button"
-                    className={`kg-kc-chip kg-kc-wide ${currentKeycode === g.code ? "is-selected" : ""}`}
-                    {...makeDragProps(g.code, g.name)}
-                    onClick={() => void assignKeycode(g.code, g.name)}
-                  >
-                    <span style={{ color: "#58f29c" }}>{g.label}</span>
-                    <small className="kg-muted">{g.name}</small>
-                  </button>
-                ))}
-              </div>
-            </div>
+          {editorMode === "hold_tap" && selGeom && (
+            <TapHoldEditor
+              keycode={currentKeycode}
+              here={{ layer: activeLayer, row: selGeom.row, col: selGeom.col }}
+              keymaps={keymaps}
+              tapDances={tapDances.state.status === "ready" ? tapDances.state.entries : null}
+              tapping={tapping.state}
+              actionsBySlot={actionsBySlot}
+              layerCount={shownLayers}
+              layerName={layerDisplayName}
+              onAssign={assignToSelected}
+              onSaveTapDance={tapDances.save}
+              onOpenTapDance={(i) => {
+                setTapDanceFocus(i);
+                setEditorMode("tap_dance");
+              }}
+              onOpenSettings={() => setShowTapping(true)}
+            />
+          )}
+
+          {editorMode === "tap_dance" && (
+            <TapDanceEditor
+              tapDances={tapDances.state}
+              currentKeycode={currentKeycode}
+              keyName={`Key ${selectedKey}`}
+              keymaps={keymaps}
+              actionsBySlot={actionsBySlot}
+              layerCount={shownLayers}
+              layerName={layerDisplayName}
+              defaultTermMs={tapping.state.values[QSID_TAPPING_TERM]}
+              focusIndex={tapDanceFocus}
+              onSave={tapDances.save}
+              onAssign={assignToSelected}
+              onReload={() => void tapDances.reload()}
+            />
           )}
         </div>
 
