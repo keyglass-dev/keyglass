@@ -28,8 +28,8 @@ const VISCOSITY: f32 = 0.06;
 const HEIGHT_DECAY: f32 = 0.9995;
 const GRAD_ENCODE_MAX: f32 = 0.18;
 // Top-left light direction in Y-down screen space (equivalent to (-0.7071, +0.7071) in Y-up WebGL).
-const LIGHT_X: f32 = -0.70710678;
-const LIGHT_Y: f32 = -0.70710678;
+const LIGHT_X: f32 = -std::f32::consts::FRAC_1_SQRT_2;
+const LIGHT_Y: f32 = -std::f32::consts::FRAC_1_SQRT_2;
 const FACING_GAIN: f32 = 22.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -121,8 +121,10 @@ impl WaveField2D {
             let inv_rad = 1.0 / rad;
             let x0 = (((drop.x_px - rad) / sx).floor() as isize).clamp(0, w as isize - 1) as usize;
             let x1 = (((drop.x_px + rad) / sx).ceil() as isize).clamp(0, w as isize - 1) as usize;
-            let y0 = (((drop.y_px - rad) / sy).floor() as isize).clamp(0, h_dim as isize - 1) as usize;
-            let y1 = (((drop.y_px + rad) / sy).ceil() as isize).clamp(0, h_dim as isize - 1) as usize;
+            let y0 =
+                (((drop.y_px - rad) / sy).floor() as isize).clamp(0, h_dim as isize - 1) as usize;
+            let y1 =
+                (((drop.y_px + rad) / sy).ceil() as isize).clamp(0, h_dim as isize - 1) as usize;
 
             for y in y0..=y1 {
                 let py = (y as f32 + 0.5) * sy;
@@ -197,7 +199,8 @@ impl WaveField2D {
         }
 
         let damp = params.damping.clamp(0.92, 0.996);
-        self.accum_sec = (self.accum_sec + dt_sec.clamp(0.0, 0.1)).min(STEP_DT * MAX_STEPS_PER_FRAME as f32);
+        self.accum_sec =
+            (self.accum_sec + dt_sec.clamp(0.0, 0.1)).min(STEP_DT * MAX_STEPS_PER_FRAME as f32);
 
         let mut steps = 0usize;
         while self.accum_sec >= STEP_DT && steps < MAX_STEPS_PER_FRAME {

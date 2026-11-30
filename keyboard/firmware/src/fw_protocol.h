@@ -75,7 +75,8 @@ enum fw_uart_msg_type {
 #define FW_UART_ANALOG_MAX_ENTRIES 32U
 #define FW_UART_MSG_ANALOG_HDR_LEN 10U
 #define FW_UART_MSG_ANALOG_ENT_LEN 5U
-#define FW_UART_MSG_ANALOG_MAX_LEN (FW_UART_MSG_ANALOG_HDR_LEN + FW_UART_ANALOG_MAX_ENTRIES * FW_UART_MSG_ANALOG_ENT_LEN)
+#define FW_UART_MSG_ANALOG_MAX_LEN                                                                                     \
+    (FW_UART_MSG_ANALOG_HDR_LEN + FW_UART_ANALOG_MAX_ENTRIES * FW_UART_MSG_ANALOG_ENT_LEN)
 
 /* Bridge -> firmware UART response byte 2 flags */
 #define FW_UART_FLAG_QC_MODE     0x01U

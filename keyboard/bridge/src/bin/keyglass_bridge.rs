@@ -194,7 +194,9 @@ fn drain_ep0_events(ep0: RawFd, tx_q: &mut FfsTxQueue, rx: &mut BridgeRxState) -
 }
 
 #[cfg(not(target_os = "linux"))]
-fn drain_ep0_events(_ep0: RawFd, _tx_q: &mut FfsTxQueue, _rx: &mut BridgeRxState) {}
+fn drain_ep0_events(_ep0: RawFd, _tx_q: &mut FfsTxQueue, _rx: &mut BridgeRxState) -> bool {
+    false
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -446,7 +448,8 @@ fn main() {
             None
         };
         let v2_client_fds = v2_mux.client_fds();
-        let mut v2_client_poll_indices: Vec<(usize, RawFd)> = Vec::with_capacity(v2_client_fds.len());
+        let mut v2_client_poll_indices: Vec<(usize, RawFd)> =
+            Vec::with_capacity(v2_client_fds.len());
         for cfd in v2_client_fds {
             let idx = pfds.len();
             pfds.push(libc::pollfd {
@@ -560,9 +563,7 @@ fn main() {
         }
 
         if let Some(i) = ep0_idx {
-            if (pfds[i].revents & libc::POLLIN) != 0
-                && drain_ep0_events(ep0, &mut tx_q, &mut rx)
-            {
+            if (pfds[i].revents & libc::POLLIN) != 0 && drain_ep0_events(ep0, &mut tx_q, &mut rx) {
                 v2_mux.on_usb_disconnect();
             }
         }

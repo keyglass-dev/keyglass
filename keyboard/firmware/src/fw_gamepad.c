@@ -165,32 +165,108 @@ void fw_gamepad_evaluate(const fw_gamepad_config_t *cfg, const uint16_t *flux_um
         bool down = (key_pressed && key_pressed[k] != 0U) || q15 >= 16384U;
 
         switch (kc) {
-            case FW_GP_LS_UP:    if (q15 > ls_up) ls_up = q15; break;
-            case FW_GP_LS_DOWN:  if (q15 > ls_dn) ls_dn = q15; break;
-            case FW_GP_LS_LEFT:  if (q15 > ls_lt) ls_lt = q15; break;
-            case FW_GP_LS_RIGHT: if (q15 > ls_rt) ls_rt = q15; break;
-            case FW_GP_RS_UP:    if (q15 > rs_up) rs_up = q15; break;
-            case FW_GP_RS_DOWN:  if (q15 > rs_dn) rs_dn = q15; break;
-            case FW_GP_RS_LEFT:  if (q15 > rs_lt) rs_lt = q15; break;
-            case FW_GP_RS_RIGHT: if (q15 > rs_rt) rs_rt = q15; break;
-            case FW_GP_LT:       if (q15 > trig_l) trig_l = q15; break;
-            case FW_GP_RT:       if (q15 > trig_r) trig_r = q15; break;
-            case FW_GP_A:        if (down) buttons |= (1U << 0); break;
-            case FW_GP_B:        if (down) buttons |= (1U << 1); break;
-            case FW_GP_X:        if (down) buttons |= (1U << 2); break;
-            case FW_GP_Y:        if (down) buttons |= (1U << 3); break;
-            case FW_GP_LB:       if (down) buttons |= (1U << 4); break;
-            case FW_GP_RB:       if (down) buttons |= (1U << 5); break;
-            case FW_GP_L3:       if (down) buttons |= (1U << 6); break;
-            case FW_GP_R3:       if (down) buttons |= (1U << 7); break;
-            case FW_GP_START:    if (down) buttons |= (1U << 8); break;
-            case FW_GP_BACK:     if (down) buttons |= (1U << 9); break;
-            case FW_GP_GUIDE:    if (down) buttons |= (1U << 10); break;
-            case FW_GP_DPAD_UP:    if (down) d_up = true; break;
-            case FW_GP_DPAD_DOWN:  if (down) d_dn = true; break;
-            case FW_GP_DPAD_LEFT:  if (down) d_lt = true; break;
-            case FW_GP_DPAD_RIGHT: if (down) d_rt = true; break;
-            default: break;
+            case FW_GP_LS_UP:
+                if (q15 > ls_up)
+                    ls_up = q15;
+                break;
+            case FW_GP_LS_DOWN:
+                if (q15 > ls_dn)
+                    ls_dn = q15;
+                break;
+            case FW_GP_LS_LEFT:
+                if (q15 > ls_lt)
+                    ls_lt = q15;
+                break;
+            case FW_GP_LS_RIGHT:
+                if (q15 > ls_rt)
+                    ls_rt = q15;
+                break;
+            case FW_GP_RS_UP:
+                if (q15 > rs_up)
+                    rs_up = q15;
+                break;
+            case FW_GP_RS_DOWN:
+                if (q15 > rs_dn)
+                    rs_dn = q15;
+                break;
+            case FW_GP_RS_LEFT:
+                if (q15 > rs_lt)
+                    rs_lt = q15;
+                break;
+            case FW_GP_RS_RIGHT:
+                if (q15 > rs_rt)
+                    rs_rt = q15;
+                break;
+            case FW_GP_LT:
+                if (q15 > trig_l)
+                    trig_l = q15;
+                break;
+            case FW_GP_RT:
+                if (q15 > trig_r)
+                    trig_r = q15;
+                break;
+            case FW_GP_A:
+                if (down)
+                    buttons |= (1U << 0);
+                break;
+            case FW_GP_B:
+                if (down)
+                    buttons |= (1U << 1);
+                break;
+            case FW_GP_X:
+                if (down)
+                    buttons |= (1U << 2);
+                break;
+            case FW_GP_Y:
+                if (down)
+                    buttons |= (1U << 3);
+                break;
+            case FW_GP_LB:
+                if (down)
+                    buttons |= (1U << 4);
+                break;
+            case FW_GP_RB:
+                if (down)
+                    buttons |= (1U << 5);
+                break;
+            case FW_GP_L3:
+                if (down)
+                    buttons |= (1U << 6);
+                break;
+            case FW_GP_R3:
+                if (down)
+                    buttons |= (1U << 7);
+                break;
+            case FW_GP_START:
+                if (down)
+                    buttons |= (1U << 8);
+                break;
+            case FW_GP_BACK:
+                if (down)
+                    buttons |= (1U << 9);
+                break;
+            case FW_GP_GUIDE:
+                if (down)
+                    buttons |= (1U << 10);
+                break;
+            case FW_GP_DPAD_UP:
+                if (down)
+                    d_up = true;
+                break;
+            case FW_GP_DPAD_DOWN:
+                if (down)
+                    d_dn = true;
+                break;
+            case FW_GP_DPAD_LEFT:
+                if (down)
+                    d_lt = true;
+                break;
+            case FW_GP_DPAD_RIGHT:
+                if (down)
+                    d_rt = true;
+                break;
+            default:
+                break;
         }
     }
 

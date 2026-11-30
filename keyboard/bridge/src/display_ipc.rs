@@ -222,7 +222,8 @@ impl DisplayIpc {
                         if let Some(frame) = val.get("frame") {
                             // Forward to any OTHER local IPC clients (never echo back to sender!),
                             // and enqueue for host polling over USB (`CMD_POLL_BUS_FRAMES`).
-                            let out_line = format!("{{\"type\":\"bus_frame\",\"frame\":{frame}}}\n");
+                            let out_line =
+                                format!("{{\"type\":\"bus_frame\",\"frame\":{frame}}}\n");
                             let bytes = out_line.as_bytes();
                             let mut c_idx = 0;
                             while c_idx < self.clients.len() {
@@ -334,9 +335,7 @@ fn format_live_data_line(message: &[u8]) -> Option<String> {
             if !value.is_object() {
                 return None;
             }
-            Some(format!(
-                "{{\"type\":\"bus_frame\",\"frame\":{value}}}\n"
-            ))
+            Some(format!("{{\"type\":\"bus_frame\",\"frame\":{value}}}\n"))
         }
         _ => None,
     }
@@ -428,7 +427,11 @@ pub fn format_uart_json(state: &FirmwareUartState, msg_type: u8) -> String {
             if i > 0 {
                 out.push(',');
             }
-            let _ = write!(&mut out, "[{},{},{}]", s.key_index, s.depth_um, s.velocity_um_s);
+            let _ = write!(
+                &mut out,
+                "[{},{},{}]",
+                s.key_index, s.depth_um, s.velocity_um_s
+            );
         }
         out.push_str("]}\n");
         return out;

@@ -96,7 +96,9 @@ static bool g_vial_uid_custom = false;
 /* ---- Timer ---- */
 
 void timer_init(void) {}
-void timer_clear(void) { g_fw_qmk_now_ms = 0U; }
+void timer_clear(void) {
+    g_fw_qmk_now_ms = 0U;
+}
 
 uint16_t timer_read(void) {
     return (uint16_t)(g_fw_qmk_now_ms & 0xFFFFU);
@@ -173,8 +175,8 @@ uint16_t eeprom_read_word(const uint16_t *addr) {
 
 uint32_t eeprom_read_dword(const uint32_t *addr) {
     uintptr_t off = (uintptr_t)addr;
-    return (uint32_t)ee_read_u8(off) | ((uint32_t)ee_read_u8(off + 1U) << 8) |
-           ((uint32_t)ee_read_u8(off + 2U) << 16) | ((uint32_t)ee_read_u8(off + 3U) << 24);
+    return (uint32_t)ee_read_u8(off) | ((uint32_t)ee_read_u8(off + 1U) << 8) | ((uint32_t)ee_read_u8(off + 2U) << 16) |
+           ((uint32_t)ee_read_u8(off + 3U) << 24);
 }
 
 void eeprom_read_block(void *buf, const void *addr, size_t len) {
@@ -207,10 +209,18 @@ void eeprom_write_block(const void *buf, void *addr, size_t len) {
     }
 }
 
-void eeprom_update_byte(uint8_t *addr, uint8_t value) { eeprom_write_byte(addr, value); }
-void eeprom_update_word(uint16_t *addr, uint16_t value) { eeprom_write_word(addr, value); }
-void eeprom_update_dword(uint32_t *addr, uint32_t value) { eeprom_write_dword(addr, value); }
-void eeprom_update_block(const void *buf, void *addr, size_t len) { eeprom_write_block(buf, addr, len); }
+void eeprom_update_byte(uint8_t *addr, uint8_t value) {
+    eeprom_write_byte(addr, value);
+}
+void eeprom_update_word(uint16_t *addr, uint16_t value) {
+    eeprom_write_word(addr, value);
+}
+void eeprom_update_dword(uint32_t *addr, uint32_t value) {
+    eeprom_write_dword(addr, value);
+}
+void eeprom_update_block(const void *buf, void *addr, size_t len) {
+    eeprom_write_block(buf, addr, len);
+}
 
 /* ---- Matrix ---- */
 
@@ -218,14 +228,28 @@ void fw_qmk_matrix_set(const matrix_row_t rows[MATRIX_ROWS]) {
     memcpy(g_matrix, rows, sizeof(g_matrix));
 }
 
-uint8_t matrix_rows(void) { return MATRIX_ROWS; }
-uint8_t matrix_cols(void) { return MATRIX_COLS; }
+uint8_t matrix_rows(void) {
+    return MATRIX_ROWS;
+}
+uint8_t matrix_cols(void) {
+    return MATRIX_COLS;
+}
 void matrix_setup(void) {}
-void matrix_init(void) { memset(g_matrix, 0, sizeof(g_matrix)); }
-uint8_t matrix_scan(void) { return 1; }
-bool matrix_can_read(void) { return true; }
-matrix_row_t matrix_get_row(uint8_t row) { return (row < MATRIX_ROWS) ? g_matrix[row] : 0U; }
-bool matrix_is_on(uint8_t row, uint8_t col) { return (matrix_get_row(row) & ((matrix_row_t)1U << col)) != 0U; }
+void matrix_init(void) {
+    memset(g_matrix, 0, sizeof(g_matrix));
+}
+uint8_t matrix_scan(void) {
+    return 1;
+}
+bool matrix_can_read(void) {
+    return true;
+}
+matrix_row_t matrix_get_row(uint8_t row) {
+    return (row < MATRIX_ROWS) ? g_matrix[row] : 0U;
+}
+bool matrix_is_on(uint8_t row, uint8_t col) {
+    return (matrix_get_row(row) & ((matrix_row_t)1U << col)) != 0U;
+}
 void matrix_print(void) {}
 void matrix_power_up(void) {}
 void matrix_power_down(void) {}

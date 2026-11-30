@@ -16,8 +16,8 @@ pub use geometry::{
 pub use mirror::{BrokerMirror, PeerBusFrame};
 pub use mux::{
     decode_media_payload, encode_media_payload, BulkRpcRequest, BulkRpcResponse, MediaCodec,
-    MuxChannel, MuxDecoder, MuxFrame, FLAG_KEYFRAME, FLAG_STREAM_CLOSE, MUX_HEADER_LEN,
-    MUX_MAGIC, V2_UPGRADE_ACK, V2_UPGRADE_MAGIC,
+    MuxChannel, MuxDecoder, MuxFrame, FLAG_KEYFRAME, FLAG_STREAM_CLOSE, MUX_HEADER_LEN, MUX_MAGIC,
+    V2_UPGRADE_ACK, V2_UPGRADE_MAGIC,
 };
 pub use schema::{
     topics, AnalogKeyFrame, AnalogKeySample, FluxActionEvent, HostConnectionState, KeyEvent,

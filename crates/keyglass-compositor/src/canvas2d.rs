@@ -210,16 +210,7 @@ impl Canvas2D {
             let div_x = ((a.x + a.w) + b.x) * 0.5;
             let y0 = a.y + 18.0;
             let h = (a.h - 36.0).max(20.0);
-            self.fill_round_rect(
-                div_x,
-                y0,
-                1.2,
-                h,
-                0.0,
-                [1.0, 1.0, 1.0, 0.16],
-                0.0,
-                [0.0; 4],
-            );
+            self.fill_round_rect(div_x, y0, 1.2, h, 0.0, [1.0, 1.0, 1.0, 0.16], 0.0, [0.0; 4]);
         }
     }
 
@@ -377,7 +368,8 @@ impl Canvas2D {
                 }
                 let fx = px as f32 + 0.5;
                 let dx = (fx - cx).abs() - hx;
-                let d = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - r;
+                let d =
+                    (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - r;
                 if do_fill {
                     let cov = (0.5 - d).clamp(0.0, 1.0);
                     if cov > 0.0 {
@@ -438,7 +430,8 @@ impl Canvas2D {
         if rx <= 0.5 || ry <= 0.5 || color[3] <= 0.001 {
             return;
         }
-        let (x0, y0, x1, y1) = self.bounds(cx - rx - 2.0, cy - ry - 2.0, cx + rx + 2.0, cy + ry + 2.0);
+        let (x0, y0, x1, y1) =
+            self.bounds(cx - rx - 2.0, cy - ry - 2.0, cx + rx + 2.0, cy + ry + 2.0);
         let inv_rx = 1.0 / rx;
         let inv_ry = 1.0 / ry;
         let min_r = rx.min(ry);
@@ -462,8 +455,12 @@ impl Canvas2D {
         }
         let half = width * 0.5;
         let pad = half + 2.0;
-        let (bx0, by0, bx1, by1) =
-            self.bounds(x1.min(x2) - pad, y1.min(y2) - pad, x1.max(x2) + pad, y1.max(y2) + pad);
+        let (bx0, by0, bx1, by1) = self.bounds(
+            x1.min(x2) - pad,
+            y1.min(y2) - pad,
+            x1.max(x2) + pad,
+            y1.max(y2) + pad,
+        );
         let vx = x2 - x1;
         let vy = y2 - y1;
         let len2 = (vx * vx + vy * vy).max(1e-5);
@@ -512,13 +509,26 @@ impl Canvas2D {
     }
 
     /// Anti-aliased filled sector, swept clockwise from `start_deg` to `end_deg`.
-    fn draw_pie(&mut self, cx: f32, cy: f32, r: f32, start_deg: f32, end_deg: f32, color: [f32; 4]) {
+    fn draw_pie(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        r: f32,
+        start_deg: f32,
+        end_deg: f32,
+        color: [f32; 4],
+    ) {
         let sweep = (end_deg - start_deg).clamp(-360.0, 360.0);
         if sweep.abs() < 0.1 || r <= 0.5 || color[3] <= 0.001 {
             return;
         }
-        let (start, sweep) = if sweep < 0.0 { (start_deg + sweep, -sweep) } else { (start_deg, sweep) };
-        let (bx0, by0, bx1, by1) = self.bounds(cx - r - 2.0, cy - r - 2.0, cx + r + 2.0, cy + r + 2.0);
+        let (start, sweep) = if sweep < 0.0 {
+            (start_deg + sweep, -sweep)
+        } else {
+            (start_deg, sweep)
+        };
+        let (bx0, by0, bx1, by1) =
+            self.bounds(cx - r - 2.0, cy - r - 2.0, cx + r + 2.0, cy + r + 2.0);
         let (s_cos, s_sin) = (start.to_radians().cos(), start.to_radians().sin());
         let end = start + sweep;
         let (e_cos, e_sin) = (end.to_radians().cos(), end.to_radians().sin());
@@ -538,10 +548,18 @@ impl Canvas2D {
                     // Distance (px) to each straight edge, measured only along that edge's ray.
                     let edge = |c: f32, s: f32| {
                         let along = dx * c + dy * s;
-                        if along <= 0.0 { dist } else { (dx * s - dy * c).abs() }
+                        if along <= 0.0 {
+                            dist
+                        } else {
+                            (dx * s - dy * c).abs()
+                        }
                     };
                     let d_edge = edge(s_cos, s_sin).min(edge(e_cos, e_sin));
-                    let cov_a = if a <= sweep { (0.5 + d_edge).clamp(0.0, 1.0) } else { (0.5 - d_edge).clamp(0.0, 1.0) };
+                    let cov_a = if a <= sweep {
+                        (0.5 + d_edge).clamp(0.0, 1.0)
+                    } else {
+                        (0.5 - d_edge).clamp(0.0, 1.0)
+                    };
                     cov_r * cov_a
                 };
                 if cov > 0.0 {
@@ -576,7 +594,11 @@ impl Canvas2D {
         }
         let total_w: f32 = text
             .chars()
-            .filter_map(|ch| self.glyph_cache.get(&(ch, size_key)).map(|(m, _)| m.advance_width))
+            .filter_map(|ch| {
+                self.glyph_cache
+                    .get(&(ch, size_key))
+                    .map(|(m, _)| m.advance_width)
+            })
             .sum();
         let start_x = match align {
             TextAlign::Left => x,
@@ -599,7 +621,9 @@ impl Canvas2D {
             let m = *m;
             let gx = (pen_x + m.xmin as f32).round() as i32;
             let gy = (baseline_y - m.height as f32 - m.ymin as f32).round() as i32;
-            let (clip_x0, clip_y0, clip_x1, clip_y1) = self.clip.unwrap_or((0, 0, self.width as i32, self.height as i32));
+            let (clip_x0, clip_y0, clip_x1, clip_y1) =
+                self.clip
+                    .unwrap_or((0, 0, self.width as i32, self.height as i32));
             let row_start = (clip_y0 - gy).max(0) as usize;
             let row_end = (clip_y1 - gy).min(m.height as i32).max(0) as usize;
             let col_start = (clip_x0 - gx).max(0) as usize;
@@ -695,8 +719,8 @@ impl Canvas2D {
 /// Default ANSI 84-key legends for clean preview readability when no custom keymap labels are given.
 pub const DEFAULT_ANSI_LABELS: &[&str] = &[
     // Row 0 (16)
-    "ESC", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "PRT", "INS", "DEL",
-    // Row 1 (15)
+    "ESC", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "PRT", "INS",
+    "DEL", // Row 1 (15)
     "`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "BKSP", "HOME",
     // Row 2 (15)
     "TAB", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "[", "]", "\\", "END",

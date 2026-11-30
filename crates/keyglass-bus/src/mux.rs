@@ -128,7 +128,8 @@ impl MuxDecoder {
             };
             let flags = self.buf[3];
             let stream_id = u16::from_le_bytes([self.buf[4], self.buf[5]]);
-            let len = u32::from_le_bytes([self.buf[6], self.buf[7], self.buf[8], self.buf[9]]) as usize;
+            let len =
+                u32::from_le_bytes([self.buf[6], self.buf[7], self.buf[8], self.buf[9]]) as usize;
             if len > MUX_MAX_PAYLOAD {
                 self.buf.drain(..2);
                 continue;
@@ -200,20 +201,41 @@ pub fn decode_media_payload(payload: &[u8]) -> Option<(MediaCodec, &str, &[u8])>
 pub enum BulkRpcRequest {
     GetVersions,
     GetSocStats,
-    StatFile { path: String },
-    DeleteFile { path: String },
-    ListFiles { dir: String },
-    GetFile { path: String },
+    StatFile {
+        path: String,
+    },
+    DeleteFile {
+        path: String,
+    },
+    ListFiles {
+        dir: String,
+    },
+    GetFile {
+        path: String,
+    },
     GetFileChunk {
         path: String,
         offset: u64,
         max_bytes: usize,
     },
-    PutFileStart { path: String, total_len: usize },
-    PutFileChunk { offset: usize, data_b64: String },
-    PutFileFinish { path: String },
-    SetClock { utc_sec: i64, timezone: String },
-    SideloadIpk { remote_path: String },
+    PutFileStart {
+        path: String,
+        total_len: usize,
+    },
+    PutFileChunk {
+        offset: usize,
+        data_b64: String,
+    },
+    PutFileFinish {
+        path: String,
+    },
+    SetClock {
+        utc_sec: i64,
+        timezone: String,
+    },
+    SideloadIpk {
+        remote_path: String,
+    },
 }
 
 /// Priority-2 Bulk RPC responses carried on `CH_BULK_RSP`.

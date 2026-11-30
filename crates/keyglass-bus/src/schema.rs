@@ -81,7 +81,13 @@ pub struct AnalogKeySample {
 }
 
 impl AnalogKeySample {
-    pub fn from_raw(key_index: u16, depth_um: u16, velocity_um_s: i32, x_px: f32, y_px: f32) -> Self {
+    pub fn from_raw(
+        key_index: u16,
+        depth_um: u16,
+        velocity_um_s: i32,
+        x_px: f32,
+        y_px: f32,
+    ) -> Self {
         let clamped_depth = depth_um.min(MAX_TRAVEL_UM);
         let depth_norm = clamped_depth as f32 / MAX_TRAVEL_UM as f32;
         let velocity_norm = (velocity_um_s as f32 / 18_000.0).clamp(-1.0, 1.0);

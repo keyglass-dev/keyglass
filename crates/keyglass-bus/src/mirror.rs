@@ -102,7 +102,8 @@ impl BrokerMirror {
         let remote_node = remote_node.into();
         let peer_origin_prefix = format!("peer:{remote_node}");
         let sid_seq = NEXT_SID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let session_id = (crate::broker::now_unix_ms() << 16) ^ sid_seq ^ (std::process::id() as u64);
+        let session_id =
+            (crate::broker::now_unix_ms() << 16) ^ sid_seq ^ (std::process::id() as u64);
         let local_sub = broker
             .subscribe(
                 "#",
@@ -252,7 +253,9 @@ impl BrokerMirror {
             return None;
         }
         if let Some(ref orig) = msg.origin {
-            if orig == &self.peer_origin_prefix || orig.starts_with(&format!("{}:", self.peer_origin_prefix)) {
+            if orig == &self.peer_origin_prefix
+                || orig.starts_with(&format!("{}:", self.peer_origin_prefix))
+            {
                 return None;
             }
         }

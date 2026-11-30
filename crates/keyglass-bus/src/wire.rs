@@ -103,11 +103,7 @@ pub fn apply_remote_frame(
                 ttl_ms: message
                     .expires_at_ms
                     .map(|exp| exp.saturating_sub(message.timestamp_ms)),
-                origin: Some(
-                    message
-                        .origin
-                        .unwrap_or_else(|| remote_origin.to_string()),
-                ),
+                origin: Some(message.origin.unwrap_or_else(|| remote_origin.to_string())),
                 timestamp_ms: Some(message.timestamp_ms),
             };
             broker

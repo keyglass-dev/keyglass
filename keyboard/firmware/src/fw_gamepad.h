@@ -19,43 +19,43 @@
 #define FW_GP_KEYCODE_COUNT 25U
 
 enum fw_gamepad_keycode {
-    FW_GP_LS_UP      = 0x7E27U,
-    FW_GP_LS_DOWN    = 0x7E28U,
-    FW_GP_LS_LEFT    = 0x7E29U,
-    FW_GP_LS_RIGHT   = 0x7E2AU,
-    FW_GP_RS_UP      = 0x7E2BU,
-    FW_GP_RS_DOWN    = 0x7E2CU,
-    FW_GP_RS_LEFT    = 0x7E2DU,
-    FW_GP_RS_RIGHT   = 0x7E2EU,
-    FW_GP_LT         = 0x7E2FU,
-    FW_GP_RT         = 0x7E30U,
-    FW_GP_A          = 0x7E31U,
-    FW_GP_B          = 0x7E32U,
-    FW_GP_X          = 0x7E33U,
-    FW_GP_Y          = 0x7E34U,
-    FW_GP_LB         = 0x7E35U,
-    FW_GP_RB         = 0x7E36U,
-    FW_GP_L3         = 0x7E37U,
-    FW_GP_R3         = 0x7E38U,
-    FW_GP_DPAD_UP    = 0x7E39U,
-    FW_GP_DPAD_DOWN  = 0x7E3AU,
-    FW_GP_DPAD_LEFT  = 0x7E3BU,
+    FW_GP_LS_UP = 0x7E27U,
+    FW_GP_LS_DOWN = 0x7E28U,
+    FW_GP_LS_LEFT = 0x7E29U,
+    FW_GP_LS_RIGHT = 0x7E2AU,
+    FW_GP_RS_UP = 0x7E2BU,
+    FW_GP_RS_DOWN = 0x7E2CU,
+    FW_GP_RS_LEFT = 0x7E2DU,
+    FW_GP_RS_RIGHT = 0x7E2EU,
+    FW_GP_LT = 0x7E2FU,
+    FW_GP_RT = 0x7E30U,
+    FW_GP_A = 0x7E31U,
+    FW_GP_B = 0x7E32U,
+    FW_GP_X = 0x7E33U,
+    FW_GP_Y = 0x7E34U,
+    FW_GP_LB = 0x7E35U,
+    FW_GP_RB = 0x7E36U,
+    FW_GP_L3 = 0x7E37U,
+    FW_GP_R3 = 0x7E38U,
+    FW_GP_DPAD_UP = 0x7E39U,
+    FW_GP_DPAD_DOWN = 0x7E3AU,
+    FW_GP_DPAD_LEFT = 0x7E3BU,
     FW_GP_DPAD_RIGHT = 0x7E3CU,
-    FW_GP_START      = 0x7E3DU,
-    FW_GP_BACK       = 0x7E3EU,
-    FW_GP_GUIDE      = 0x7E3FU,
+    FW_GP_START = 0x7E3DU,
+    FW_GP_BACK = 0x7E3EU,
+    FW_GP_GUIDE = 0x7E3FU,
 };
 
 enum fw_gamepad_mode {
-    FW_GP_MODE_OFF    = 0U, /* No gamepad USB interface enumerated */
-    FW_GP_MODE_HID    = 1U, /* Classic USB HID Gamepad (macOS / Linux / Steam native) */
+    FW_GP_MODE_OFF = 0U,    /* No gamepad USB interface enumerated */
+    FW_GP_MODE_HID = 1U,    /* Classic USB HID Gamepad (macOS / Linux / Steam native) */
     FW_GP_MODE_XINPUT = 2U, /* Reserved for Phase 2 XInput (enumerates HID for now) */
 };
 
 enum fw_gamepad_curve {
-    FW_GP_CURVE_LINEAR    = 0U,
-    FW_GP_CURVE_SCURVE    = 1U, /* Smooth S-curve: 3t^2 - 2t^3 */
-    FW_GP_CURVE_SNAPPY    = 2U, /* Fast response: 1 - (1 - t)^2 */
+    FW_GP_CURVE_LINEAR = 0U,
+    FW_GP_CURVE_SCURVE = 1U,    /* Smooth S-curve: 3t^2 - 2t^3 */
+    FW_GP_CURVE_SNAPPY = 2U,    /* Fast response: 1 - (1 - t)^2 */
     FW_GP_CURVE_PRECISION = 3U, /* Fine center control: t^2 */
 };
 

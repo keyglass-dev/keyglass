@@ -153,8 +153,8 @@ impl V2BridgeMux {
     pub fn init_socket(&mut self) -> Result<(), String> {
         self.close_socket();
         let _ = std::fs::remove_file(V2_MUX_SOCK_PATH);
-        let listener =
-            UnixListener::bind(V2_MUX_SOCK_PATH).map_err(|e| format!("bind {V2_MUX_SOCK_PATH}: {e}"))?;
+        let listener = UnixListener::bind(V2_MUX_SOCK_PATH)
+            .map_err(|e| format!("bind {V2_MUX_SOCK_PATH}: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         self.listener = Some(listener);
         Ok(())
@@ -306,10 +306,8 @@ impl V2BridgeMux {
             return;
         }
         for frame in frames {
-            if frame.channel == MuxChannel::Bus {
-                if self.tx_bus.len() < 256 {
-                    self.tx_bus.push_back(frame.encode());
-                }
+            if frame.channel == MuxChannel::Bus && self.tx_bus.len() < 256 {
+                self.tx_bus.push_back(frame.encode());
             }
         }
     }
@@ -353,7 +351,10 @@ impl V2BridgeMux {
                 }
             }
             BulkRpcRequest::GetSocStats => {
-                for p in ["/tmp/keyglass_soc_stats.json", "/run/keyglass_soc_stats.json"] {
+                for p in [
+                    "/tmp/keyglass_soc_stats.json",
+                    "/run/keyglass_soc_stats.json",
+                ] {
                     if let Ok(text) = std::fs::read_to_string(p) {
                         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
                             return BulkRpcResponse::Ok { data: val };
@@ -422,7 +423,11 @@ impl V2BridgeMux {
                 };
                 let meta = match std::fs::metadata(&p) {
                     Ok(m) => m,
-                    Err(e) => return BulkRpcResponse::Err { message: e.to_string() },
+                    Err(e) => {
+                        return BulkRpcResponse::Err {
+                            message: e.to_string(),
+                        }
+                    }
                 };
                 let total_len = meta.len();
                 if total_len > V2_MAX_FILE_BYTES {
@@ -444,15 +449,25 @@ impl V2BridgeMux {
                 let want = max_bytes.clamp(1, 512 * 1024);
                 let mut f = match std::fs::File::open(&p) {
                     Ok(f) => f,
-                    Err(e) => return BulkRpcResponse::Err { message: e.to_string() },
+                    Err(e) => {
+                        return BulkRpcResponse::Err {
+                            message: e.to_string(),
+                        }
+                    }
                 };
                 if let Err(e) = f.seek(SeekFrom::Start(offset)) {
-                    return BulkRpcResponse::Err { message: e.to_string() };
+                    return BulkRpcResponse::Err {
+                        message: e.to_string(),
+                    };
                 }
                 let mut buf = vec![0u8; want];
                 let n = match f.read(&mut buf) {
                     Ok(n) => n,
-                    Err(e) => return BulkRpcResponse::Err { message: e.to_string() },
+                    Err(e) => {
+                        return BulkRpcResponse::Err {
+                            message: e.to_string(),
+                        }
+                    }
                 };
                 buf.truncate(n);
                 let eof = offset.saturating_add(n as u64) >= total_len || n == 0;

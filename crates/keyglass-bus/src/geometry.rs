@@ -126,16 +126,14 @@ pub struct KeySdfSample {
     pub nearest_key_index: u16,
 }
 
-fn push_row_mm(
-    keys: &mut Vec<KeyGeometry>,
-    row: u8,
-    widths_mm: &[f32],
-    y_px: f32,
-    key_h_px: f32,
-) {
+fn push_row_mm(keys: &mut Vec<KeyGeometry>, row: u8, widths_mm: &[f32], y_px: f32, key_h_px: f32) {
     let n = widths_mm.len();
-    let row_w_mm: f32 =
-        widths_mm.iter().sum::<f32>() + if n > 0 { (n - 1) as f32 * KEY_GAP_MM } else { 0.0 };
+    let row_w_mm: f32 = widths_mm.iter().sum::<f32>()
+        + if n > 0 {
+            (n - 1) as f32 * KEY_GAP_MM
+        } else {
+            0.0
+        };
     let mut x_mm = (DISPLAY_WIDTH_MM - row_w_mm) * 0.5;
     let corner_radius_px = 1.6 * PX_PER_MM;
 
@@ -175,7 +173,14 @@ fn push_row_mm(
 impl KeyboardGeometry {
     pub fn build(layout: FrameLayout) -> Self {
         let key_h_px = KEY_HEIGHT_MM * PX_PER_MM;
-        let row_gaps_below_mm = [F_ROW_GAP_MM, KEY_GAP_MM, KEY_GAP_MM, KEY_GAP_MM, KEY_GAP_MM, BOTTOM_MARGIN_MM];
+        let row_gaps_below_mm = [
+            F_ROW_GAP_MM,
+            KEY_GAP_MM,
+            KEY_GAP_MM,
+            KEY_GAP_MM,
+            KEY_GAP_MM,
+            BOTTOM_MARGIN_MM,
+        ];
 
         let mut row_y_px = [0.0_f32; 6];
         let mut y_bottom_mm = DISPLAY_HEIGHT_PX as f32 / PX_PER_MM;
@@ -372,7 +377,9 @@ impl KeyboardGeometry {
         let mut best_dist = f32::INFINITY;
         let mut best_key = 0u16;
         for k in &self.keys {
-            let d = k.effective_visual_rect().signed_distance_rounded(px, py, k.corner_radius_px);
+            let d = k
+                .effective_visual_rect()
+                .signed_distance_rounded(px, py, k.corner_radius_px);
             if d < best_dist {
                 best_dist = d;
                 best_key = k.key_index;
@@ -403,7 +410,9 @@ impl KeyboardGeometry {
     fn raw_min_sdf(&self, px: f32, py: f32) -> f32 {
         let mut best = f32::INFINITY;
         for k in &self.keys {
-            let d = k.effective_visual_rect().signed_distance_rounded(px, py, k.corner_radius_px);
+            let d = k
+                .effective_visual_rect()
+                .signed_distance_rounded(px, py, k.corner_radius_px);
             if d < best {
                 best = d;
             }

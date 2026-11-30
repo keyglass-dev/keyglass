@@ -269,9 +269,10 @@ static int on_platform_saved(uint32_t code, void *ctx) {
 
 static void on_uart_frame(const uint8_t *payload, size_t len, void *ctx) {
     (void)ctx;
-    if (len != 4 || (payload[0] != FW_UART_MSG_UPDATE && payload[0] != FW_UART_MSG_QC_SENSORS &&
-                     payload[0] != FW_UART_MSG_ANALOG) || payload[1] > 1 ||
-        payload[2] > (FW_UART_FLAG_QC_MODE | FW_UART_FLAG_ANALOG_MODE) || payload[3] > 1)
+    if (len != 4 ||
+        (payload[0] != FW_UART_MSG_UPDATE && payload[0] != FW_UART_MSG_QC_SENSORS &&
+         payload[0] != FW_UART_MSG_ANALOG) ||
+        payload[1] > 1 || payload[2] > (FW_UART_FLAG_QC_MODE | FW_UART_FLAG_ANALOG_MODE) || payload[3] > 1)
         return;
     if (payload[1] == 0) {
         g_bridge_ack_expires_us = time_us_64() + 3ULL * BRIDGE_HEARTBEAT_MS * 1000;
@@ -783,8 +784,7 @@ int main(void) {
             g_last_hid = *tx_hid;
             fw_hid_scheduler_step(&hid_sched, tx_hid, kbd_ep_ready, tud_hid_n_ready(1), rp2040_send_kbd,
                                   rp2040_send_consumer, rp2040_send_of_func, NULL);
-            if (qmk_has_pending_hid && hid_sched.initialized &&
-                hid_sched.last_modifiers == qmk_cur_hid.modifiers &&
+            if (qmk_has_pending_hid && hid_sched.initialized && hid_sched.last_modifiers == qmk_cur_hid.modifiers &&
                 hid_sched.last_consumer_usage == qmk_cur_hid.consumer_usage &&
                 memcmp(hid_sched.last_nkro_bitmap, qmk_cur_hid.nkro_bitmap, sizeof(qmk_cur_hid.nkro_bitmap)) == 0) {
                 qmk_has_pending_hid = false;

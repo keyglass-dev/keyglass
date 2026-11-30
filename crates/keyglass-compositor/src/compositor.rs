@@ -190,8 +190,8 @@ impl Compositor {
             &wgpu::DeviceDescriptor {
                 label: Some("keyglass-compositor"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_defaults()
-                    .using_resolution(adapter.limits()),
+                required_limits:
+                    wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
                 memory_hints: wgpu::MemoryHints::Performance,
             },
             None,
@@ -316,11 +316,7 @@ impl Compositor {
         });
         let custom_stage_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("custom-stage-bgl"),
-            entries: &[
-                uniform_entry(0),
-                tex_entry(1, true),
-                sampler_entry(2),
-            ],
+            entries: &[uniform_entry(0), tex_entry(1, true), sampler_entry(2)],
         });
         let custom_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("custom-bg"),
@@ -343,10 +339,7 @@ impl Compositor {
         // Blit pipelines (opaque & alpha-blended)
         let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("blit-bgl"),
-            entries: &[
-                tex_entry(0, true),
-                sampler_entry(1),
-            ],
+            entries: &[tex_entry(0, true), sampler_entry(1)],
         });
         let blit_pipeline = build_fs_pipeline(
             &device,
@@ -370,11 +363,7 @@ impl Compositor {
         // NV12 hardware video pipeline
         let nv12_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("nv12-bgl"),
-            entries: &[
-                tex_entry(0, true),
-                tex_entry(1, true),
-                sampler_entry(2),
-            ],
+            entries: &[tex_entry(0, true), tex_entry(1, true), sampler_entry(2)],
         });
         let nv12_pipeline = build_fs_pipeline(
             &device,
@@ -672,12 +661,17 @@ impl Compositor {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             path.hash(&mut h);
-            let thumb = std::env::temp_dir().join(format!("keyglass_vid_poster_{:016x}.jpg", h.finish()));
+            let thumb =
+                std::env::temp_dir().join(format!("keyglass_vid_poster_{:016x}.jpg", h.finish()));
             if !thumb.is_file() {
-                let ff = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "ffmpeg"]
-                    .into_iter()
-                    .find(|c| *c == "ffmpeg" || Path::new(c).is_file())
-                    .unwrap_or("ffmpeg");
+                let ff = [
+                    "/opt/homebrew/bin/ffmpeg",
+                    "/usr/local/bin/ffmpeg",
+                    "ffmpeg",
+                ]
+                .into_iter()
+                .find(|c| *c == "ffmpeg" || Path::new(c).is_file())
+                .unwrap_or("ffmpeg");
                 let _ = std::process::Command::new(ff)
                     .args([
                         "-hide_banner",
@@ -708,7 +702,9 @@ impl Compositor {
             Path::new(path).to_path_buf()
         };
 
-        let mtime = std::fs::metadata(&resolved_path).ok().and_then(|m| m.modified().ok());
+        let mtime = std::fs::metadata(&resolved_path)
+            .ok()
+            .and_then(|m| m.modified().ok());
         if self
             .bg_rgba_tex
             .as_ref()
@@ -791,7 +787,9 @@ impl Compositor {
         alpha_blend: bool,
     ) -> Option<&CachedCustomPipeline> {
         let key = (shader_path.to_string(), alpha_blend);
-        let mtime = std::fs::metadata(shader_path).ok().and_then(|m| m.modified().ok());
+        let mtime = std::fs::metadata(shader_path)
+            .ok()
+            .and_then(|m| m.modified().ok());
         let needs_build = match self.custom_pipelines.get(&key) {
             None => true,
             Some(c) => c.mtime != mtime,
@@ -830,24 +828,28 @@ impl Compositor {
             };
 
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let fs_vert = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("custom-vs"),
-                source: wgpu::ShaderSource::Wgsl(FS_TRIANGLE_VERT.into()),
-            });
+            let fs_vert = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("custom-vs"),
+                    source: wgpu::ShaderSource::Wgsl(FS_TRIANGLE_VERT.into()),
+                });
             let fs_mod = if is_glsl {
-                self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some(shader_path),
-                    source: wgpu::ShaderSource::Glsl {
-                        shader: wrapped_source.into(),
-                        stage: wgpu::naga::ShaderStage::Fragment,
-                        defines: Default::default(),
-                    },
-                })
+                self.device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some(shader_path),
+                        source: wgpu::ShaderSource::Glsl {
+                            shader: wrapped_source.into(),
+                            stage: wgpu::naga::ShaderStage::Fragment,
+                            defines: Default::default(),
+                        },
+                    })
             } else {
-                self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some(shader_path),
-                    source: wgpu::ShaderSource::Wgsl(wrapped_source.into()),
-                })
+                self.device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some(shader_path),
+                        source: wgpu::ShaderSource::Wgsl(wrapped_source.into()),
+                    })
             };
             let entry = if is_glsl { "main" } else { "fs_main" };
             let bgl = if uses_scene_tex {
@@ -910,7 +912,11 @@ impl Compositor {
         self.custom_pipelines.get(&key)
     }
 
-    fn make_custom_pass_uniform_buf(&self, scene: &FrameScene, params: [[f32; 4]; 4]) -> wgpu::Buffer {
+    fn make_custom_pass_uniform_buf(
+        &self,
+        scene: &FrameScene,
+        params: [[f32; 4]; 4],
+    ) -> wgpu::Buffer {
         let u = CustomShaderUniforms {
             resolution: [self.width as f32, self.height as f32],
             time: scene.time_sec,
@@ -936,7 +942,8 @@ impl Compositor {
         for sp in &scene.particle_spawns {
             self.particles.spawn(sp, &self.sdf_grid);
         }
-        self.particles.step(scene.dt_sec.max(0.001), &self.sdf_grid, &self.geometry);
+        self.particles
+            .step(scene.dt_sec.max(0.001), &self.sdf_grid, &self.geometry);
         let physics_ms = t_phys.elapsed().as_secs_f32() * 1000.0;
 
         // Prepare background media if requested (clear stale image if no media active).
@@ -968,15 +975,19 @@ impl Compositor {
                 .map(|s| s.params)
                 .unwrap_or([[0.0; 4]; 4]),
         };
-        self.queue
-            .write_buffer(&self.custom_uniform_buf, 0, bytemuck::bytes_of(&bg_uniforms));
+        self.queue.write_buffer(
+            &self.custom_uniform_buf,
+            0,
+            bytemuck::bytes_of(&bg_uniforms),
+        );
 
         // Step single-crest analytical 3D outgoing ripples & upload 384x216 normal/height map
         if scene.distortion_enabled {
             for imp in &scene.wave_impulses {
                 self.wave.apply_impulse(imp);
             }
-            self.wave.step_dt(scene.dt_sec.max(0.001), &scene.wave_params);
+            self.wave
+                .step_dt(scene.dt_sec.max(0.001), &scene.wave_params);
             self.queue.write_texture(
                 wgpu::ImageCopyTexture {
                     texture: &self.wave_tex,
@@ -1053,11 +1064,8 @@ impl Compositor {
         self.queue
             .write_buffer(&self.glow_screen_buf, 0, bytemuck::bytes_of(&screen_u));
         if !instances.is_empty() {
-            self.queue.write_buffer(
-                &self.glow_instance_buf,
-                0,
-                bytemuck::cast_slice(&instances),
-            );
+            self.queue
+                .write_buffer(&self.glow_instance_buf, 0, bytemuck::cast_slice(&instances));
         }
 
         // Rasterize 2D overlay stages (reusing cached under_key_draws when `keys-renderer` calls `ctx:keep_layer()`!)
@@ -1066,7 +1074,8 @@ impl Compositor {
             self.cached_under_key_draws = scene.under_key_draws.clone();
         }
         self.canvas.clear();
-        let active_under = if scene.keep_under_key_layer && !self.cached_under_key_draws.is_empty() {
+        let active_under = if scene.keep_under_key_layer && !self.cached_under_key_draws.is_empty()
+        {
             &self.cached_under_key_draws
         } else {
             &scene.under_key_draws
@@ -1192,7 +1201,9 @@ impl Compositor {
         if !has_media_bg {
             for s in &scene.background_shaders {
                 let key = (s.shader_path.clone(), false);
-                let Some(cached) = self.custom_pipelines.get(&key) else { continue };
+                let Some(cached) = self.custom_pipelines.get(&key) else {
+                    continue;
+                };
                 let u_buf = self.make_custom_pass_uniform_buf(scene, s.params);
                 let (src_view, dst_view) = if cur_is_alt {
                     (&self.scene_alt_view, &self.scene_bg_view)
@@ -1204,18 +1215,28 @@ impl Compositor {
                         label: Some("custom-bg-stage"),
                         layout: &self.custom_stage_bgl,
                         entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src_view) },
-                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.linear_sampler) },
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: u_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(src_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+                            },
                         ],
                     })
                 } else {
                     self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("custom-bg-legacy"),
                         layout: &self.custom_bgl,
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
-                        ],
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: u_buf.as_entire_binding(),
+                        }],
                     })
                 };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1240,7 +1261,9 @@ impl Compositor {
         // Stage 1b: Execute ALL custom module `distortion` shaders in sequence (ping-ponging live video/bg!)
         for s in &scene.distortion_shaders {
             let key = (s.shader_path.clone(), false);
-            let Some(cached) = self.custom_pipelines.get(&key) else { continue };
+            let Some(cached) = self.custom_pipelines.get(&key) else {
+                continue;
+            };
             let u_buf = self.make_custom_pass_uniform_buf(scene, s.params);
             let (src_view, dst_view) = if cur_is_alt {
                 (&self.scene_alt_view, &self.scene_bg_view)
@@ -1252,18 +1275,28 @@ impl Compositor {
                     label: Some("custom-dist-stage"),
                     layout: &self.custom_stage_bgl,
                     entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src_view) },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.linear_sampler) },
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: u_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(src_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+                        },
                     ],
                 })
             } else {
                 self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("custom-dist-legacy"),
                     layout: &self.custom_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
-                    ],
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: u_buf.as_entire_binding(),
+                    }],
                 })
             };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1331,25 +1364,37 @@ impl Compositor {
         let mut under_key_binds: Vec<((String, bool), wgpu::BindGroup)> = Vec::new();
         for s in &scene.under_key_shaders {
             let key = (s.shader_path.clone(), true);
-            let Some(cached) = self.custom_pipelines.get(&key) else { continue };
+            let Some(cached) = self.custom_pipelines.get(&key) else {
+                continue;
+            };
             let u_buf = self.make_custom_pass_uniform_buf(scene, s.params);
             let bg = if cached.uses_scene_tex {
                 self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("custom-under-stage"),
                     layout: &self.custom_stage_bgl,
                     entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(final_scene_view) },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.linear_sampler) },
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: u_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(final_scene_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+                        },
                     ],
                 })
             } else {
                 self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("custom-under-legacy"),
                     layout: &self.custom_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
-                    ],
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: u_buf.as_entire_binding(),
+                    }],
                 })
             };
             under_key_binds.push((key, bg));
@@ -1478,7 +1523,8 @@ impl Compositor {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
         }
-        img.save(path).map_err(|e| format!("save png {}: {e}", path.display()))
+        img.save(path)
+            .map_err(|e| format!("save png {}: {e}", path.display()))
     }
 }
 

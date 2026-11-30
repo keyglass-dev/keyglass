@@ -33,22 +33,23 @@
 #define FW_QMK_DYNAMIC_VIAL_DEF
 
 /* Default 8-byte Vial UID (low 4 bytes get mixed with dynamic vial.json hash when overridden). */
-#define VIAL_KEYBOARD_UID {0x4F, 0x46, 0x4C, 0x58, 0x00, 0x00, 0x00, 0x01}
+#define VIAL_KEYBOARD_UID                                                                                              \
+    { 0x4F, 0x46, 0x4C, 0x58, 0x00, 0x00, 0x00, 0x01 }
 
 /* EEPROM budget: 8 KiB flat buffer backed by per-layout LittleFS files. */
 #define EEPROM_CUSTOM
-#define EEPROM_SIZE                   8192
-#define DYNAMIC_KEYMAP_LAYER_COUNT    16
-#define DYNAMIC_KEYMAP_MACRO_COUNT    32
-#define VIAL_TAP_DANCE_ENTRIES        32
-#define VIAL_COMBO_ENTRIES            32
-#define VIAL_KEY_OVERRIDE_ENTRIES     32
-#define VIAL_ALT_REPEAT_KEY_ENTRIES   16
+#define EEPROM_SIZE                 8192
+#define DYNAMIC_KEYMAP_LAYER_COUNT  16
+#define DYNAMIC_KEYMAP_MACRO_COUNT  32
+#define VIAL_TAP_DANCE_ENTRIES      32
+#define VIAL_COMBO_ENTRIES          32
+#define VIAL_KEY_OVERRIDE_ENTRIES   32
+#define VIAL_ALT_REPEAT_KEY_ENTRIES 16
 
-#define RAW_EPSIZE       32
-#define VIAL_RAW_EPSIZE  32
-#define KEYBOARD_EPSIZE  8
-#define SHARED_EPSIZE    32
+#define RAW_EPSIZE      32
+#define VIAL_RAW_EPSIZE 32
+#define KEYBOARD_EPSIZE 8
+#define SHARED_EPSIZE   32
 
 /* Standard USB VID/PID (matches fw_protocol.h) */
 #define VENDOR_ID  0x3761
@@ -63,9 +64,9 @@
 
 /* Tapping / home-row mod defaults (runtime-tunable via QMK Settings in Vial) */
 #define TAP_CODE_DELAY 0
-#define TAPPING_TERM 200
+#define TAPPING_TERM   200
 #define QUICK_TAP_TERM 120
-#define FLOW_TAP_TERM 150
+#define FLOW_TAP_TERM  150
 #define PERMISSIVE_HOLD
 #define TAPPING_TERM_PER_KEY
 #define QUICK_TAP_TERM_PER_KEY

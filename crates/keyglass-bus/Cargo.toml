@@ -1,6 +1,7 @@
 [package]
 name = "keyglass-bus"
 version = "2.0.0-beta.2"
+publish = false
 edition.workspace = true
 description = "Keyglass v2 hierarchical pub/sub bus, shared semantic contracts, and physical keyboard geometry"
 license.workspace = true

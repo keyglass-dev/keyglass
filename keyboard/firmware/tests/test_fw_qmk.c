@@ -259,9 +259,10 @@ static void test_flux_custom_action_no_os_keystroke(test_qmk_ctx_t *t) {
 
 static void test_qk_user_module_actions_forward_their_slot(test_qmk_ctx_t *t) {
     /* Every QK_USER code except the Globe key is a module action: slot = keycode - 0x7E00. */
-    static const uint16_t codes[] = { 0x7E40U, 0x7E5EU, 0x7E60U, 0x7FFFU };
+    static const uint16_t codes[] = {0x7E40U, 0x7E5EU, 0x7E60U, 0x7FFFU};
     for (unsigned i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
-        vial_set_keycode(0U, 0U, 14U, codes[i], 2000U); /* same write time as the test before: keeps EEPROM debounce timing unchanged */
+        vial_set_keycode(0U, 0U, 14U, codes[i],
+                         2000U); /* same write time as the test before: keeps EEPROM debounce timing unchanged */
         uint8_t pressed[96] = {0};
         fw_hid_report_t hid;
         uint32_t before = t->flux_event_count;
@@ -468,8 +469,8 @@ static void test_one_time_legacy_keymap_upgrade_migration(test_qmk_ctx_t *t) {
     wr32_le(sec + 2 * 4, A);
     wr32_le(sec + 3 * 4, 0U);
     wr32_le(sec + 4 * 4, 0U);
-    wr32_le(sec + 5 * 4, 0U);      /* kc off = 0 */
-    wr32_le(sec + 6 * 4, L * K);   /* act off */
+    wr32_le(sec + 5 * 4, 0U);    /* kc off = 0 */
+    wr32_le(sec + 6 * 4, L * K); /* act off */
     uint8_t *kcs = sec + 7 * 4;
     for (uint32_t i = 0; i < L * K; i++)
         wr32_le(kcs + i * 4, (i < K) ? 0xF0000000U : 0x50000000U);

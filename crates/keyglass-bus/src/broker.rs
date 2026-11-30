@@ -291,7 +291,11 @@ impl Broker {
         opts: SubscribeOptions,
     ) -> Result<Subscription, TopicError> {
         let pat = TopicPattern::parse(pattern)?;
-        let cap = if opts.capacity == 0 { 512 } else { opts.capacity };
+        let cap = if opts.capacity == 0 {
+            512
+        } else {
+            opts.capacity
+        };
         let now = now_unix_ms();
 
         let sub = {
@@ -451,7 +455,9 @@ impl Broker {
             }
             let opts = PublishOptions {
                 retain: true,
-                ttl_ms: msg.expires_at_ms.map(|e| e.saturating_sub(msg.timestamp_ms)),
+                ttl_ms: msg
+                    .expires_at_ms
+                    .map(|e| e.saturating_sub(msg.timestamp_ms)),
                 origin: msg.origin.clone(),
                 timestamp_ms: Some(msg.timestamp_ms),
             };

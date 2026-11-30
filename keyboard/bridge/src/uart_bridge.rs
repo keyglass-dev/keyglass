@@ -288,18 +288,16 @@ impl UartBridge {
         if self.tx_fd < 0 {
             return 0;
         }
-        let flags = (if self.qc_mode { FW_UART_FLAG_QC_MODE } else { 0 })
-            | (if self.analog_mode {
-                FW_UART_FLAG_ANALOG_MODE
-            } else {
-                0
-            });
-        let resp = [
-            msg_type,
-            err,
-            flags,
-            u8::from(self.stress_test_enabled),
-        ];
+        let flags = (if self.qc_mode {
+            FW_UART_FLAG_QC_MODE
+        } else {
+            0
+        }) | (if self.analog_mode {
+            FW_UART_FLAG_ANALOG_MODE
+        } else {
+            0
+        });
+        let resp = [msg_type, err, flags, u8::from(self.stress_test_enabled)];
         let Ok(wire) = simple_hdlc_encode(&resp) else {
             return -1;
         };

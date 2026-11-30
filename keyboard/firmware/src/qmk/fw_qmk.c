@@ -65,8 +65,8 @@ static void apply_layout_default_overrides(uint8_t layout_id) {
             KC_CAPS, KC_A, KC_S, KC_D, KC_F, KC_G, KC_H, KC_J, KC_K, KC_L, KC_SCLN, KC_QUOT, KC_NUHS, KC_ENT, KC_PGUP,
         };
         static const uint16_t iso_r4[15] = {
-            KC_LSFT, KC_NUBS, KC_Z, KC_X, KC_C, KC_V, KC_B, KC_N, KC_M, KC_COMM, KC_DOT, KC_SLSH, KC_RSFT, KC_UP,
-            KC_PGDN,
+            KC_LSFT, KC_NUBS, KC_Z,   KC_X,    KC_C,    KC_V,  KC_B,    KC_N,
+            KC_M,    KC_COMM, KC_DOT, KC_SLSH, KC_RSFT, KC_UP, KC_PGDN,
         };
         dynamic_keymap_set_keycode(0, 2, 13, KC_ENT);
         for (uint8_t c = 0U; c < 15U; c++) {
@@ -77,19 +77,19 @@ static void apply_layout_default_overrides(uint8_t layout_id) {
         /* JIS (90 keys): row 1 inserts INT3 (Yen) before Backspace; row 3 inserts NUHS; row 4 inserts INT1 (Ro);
          * row 5 has 13 keys (Muhenkan left of Space, Henkan + Kana right of Space). */
         static const uint16_t jis_r1[16] = {
-            KC_GRV, KC_1, KC_2, KC_3, KC_4, KC_5, KC_6, KC_7, KC_8, KC_9, KC_0, KC_MINS, KC_EQL, KC_INT3, KC_BSPC,
-            KC_HOME,
+            KC_GRV, KC_1, KC_2, KC_3,    KC_4,   KC_5,    KC_6,    KC_7,
+            KC_8,   KC_9, KC_0, KC_MINS, KC_EQL, KC_INT3, KC_BSPC, KC_HOME,
         };
         static const uint16_t jis_r3[15] = {
             KC_CAPS, KC_A, KC_S, KC_D, KC_F, KC_G, KC_H, KC_J, KC_K, KC_L, KC_SCLN, KC_QUOT, KC_NUHS, KC_ENT, KC_PGUP,
         };
         static const uint16_t jis_r4[15] = {
-            KC_LSFT, KC_Z, KC_X, KC_C, KC_V, KC_B, KC_N, KC_M, KC_COMM, KC_DOT, KC_SLSH, KC_INT1, KC_RSFT, KC_UP,
-            KC_PGDN,
+            KC_LSFT, KC_Z,   KC_X,    KC_C,    KC_V,    KC_B,  KC_N,    KC_M,
+            KC_COMM, KC_DOT, KC_SLSH, KC_INT1, KC_RSFT, KC_UP, KC_PGDN,
         };
         static const uint16_t jis_r5[13] = {
-            KC_LCTL, KC_LGUI, KC_LALT, QK_USER_31, KC_INT5, KC_SPC, KC_INT4, KC_INT2, KC_RALT, MO(1), KC_LEFT, KC_DOWN,
-            KC_RGHT,
+            KC_LCTL, KC_LGUI, KC_LALT, QK_USER_31, KC_INT5, KC_SPC,  KC_INT4,
+            KC_INT2, KC_RALT, MO(1),   KC_LEFT,    KC_DOWN, KC_RGHT,
         };
         dynamic_keymap_set_keycode(0, 2, 13, KC_ENT);
         for (uint8_t c = 0U; c < 16U; c++)
@@ -137,31 +137,56 @@ static uint16_t translate_legacy_word(uint32_t w) {
     if (kind == 0x4U) {
         uint16_t usage = (uint16_t)(w & 0xFFFFU);
         switch (usage) {
-            case 0x006FU: return KC_BRIU;
-            case 0x0070U: return KC_BRID;
-            case 0x00B5U: return KC_MNXT;
-            case 0x00B6U: return KC_MPRV;
-            case 0x00B7U: return KC_MSTP;
-            case 0x00B8U: return KC_EJCT;
-            case 0x00CDU: return KC_MPLY;
-            case 0x00E2U: return KC_MUTE;
-            case 0x00E9U: return KC_VOLU;
-            case 0x00EAU: return KC_VOLD;
-            case 0x0183U: return KC_MSEL;
-            case 0x018AU: return KC_MAIL;
-            case 0x0192U: return KC_CALC;
-            case 0x0194U: return KC_MYCM;
-            case 0x0221U: return KC_WSCH;
-            case 0x0223U: return KC_WHOM;
-            case 0x0224U: return KC_WBAK;
-            case 0x0225U: return KC_WFWD;
-            case 0x0226U: return KC_WSTP;
-            case 0x0227U: return KC_WREF;
-            case 0x022AU: return KC_WFAV;
-            case 0x029DU: return QK_USER_31; /* OF_GLOBE */
-            case 0x029FU: return KC_MCTL;
-            case 0x02A0U: return KC_LPAD;
-            default: return KC_NO;
+            case 0x006FU:
+                return KC_BRIU;
+            case 0x0070U:
+                return KC_BRID;
+            case 0x00B5U:
+                return KC_MNXT;
+            case 0x00B6U:
+                return KC_MPRV;
+            case 0x00B7U:
+                return KC_MSTP;
+            case 0x00B8U:
+                return KC_EJCT;
+            case 0x00CDU:
+                return KC_MPLY;
+            case 0x00E2U:
+                return KC_MUTE;
+            case 0x00E9U:
+                return KC_VOLU;
+            case 0x00EAU:
+                return KC_VOLD;
+            case 0x0183U:
+                return KC_MSEL;
+            case 0x018AU:
+                return KC_MAIL;
+            case 0x0192U:
+                return KC_CALC;
+            case 0x0194U:
+                return KC_MYCM;
+            case 0x0221U:
+                return KC_WSCH;
+            case 0x0223U:
+                return KC_WHOM;
+            case 0x0224U:
+                return KC_WBAK;
+            case 0x0225U:
+                return KC_WFWD;
+            case 0x0226U:
+                return KC_WSTP;
+            case 0x0227U:
+                return KC_WREF;
+            case 0x022AU:
+                return KC_WFAV;
+            case 0x029DU:
+                return QK_USER_31; /* OF_GLOBE */
+            case 0x029FU:
+                return KC_MCTL;
+            case 0x02A0U:
+                return KC_LPAD;
+            default:
+                return KC_NO;
         }
     }
     if (kind == 0x5U) {
@@ -430,7 +455,7 @@ uint16_t fw_qmk_resolve_key(uint16_t key_idx, uint8_t *out_source_layer) {
     if (out_source_layer)
         *out_source_layer = src_layer;
 
-    /* Apply active Key Overrides when modifiers match (e.g. Shift+Bksp -> Del). */
+        /* Apply active Key Overrides when modifiers match (e.g. Shift+Bksp -> Del). */
 #ifdef KEY_OVERRIDE_ENABLE
     uint8_t active_mods = (uint8_t)(get_mods() | get_oneshot_mods());
     uint8_t eff_layer = get_highest_layer(layer_state | default_layer_state);

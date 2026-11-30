@@ -82,9 +82,17 @@ fn mux_framing_and_subscription_driven_broker_mirroring() {
     };
 
     // 1. Priority-multiplexed framing survives arbitrary byte-splitting & coalescing
-    let media_payload =
-        encode_media_payload(MediaCodec::H264AnnexB, "bg-stream", &[0, 0, 0, 1, 0x67, 0x42]);
-    let f1 = MuxFrame::new(MuxChannel::Bus, 0, 0, b"{\"type\":\"ping\",\"ts_ms\":1}".to_vec());
+    let media_payload = encode_media_payload(
+        MediaCodec::H264AnnexB,
+        "bg-stream",
+        &[0, 0, 0, 1, 0x67, 0x42],
+    );
+    let f1 = MuxFrame::new(
+        MuxChannel::Bus,
+        0,
+        0,
+        b"{\"type\":\"ping\",\"ts_ms\":1}".to_vec(),
+    );
     let f2 = MuxFrame::new(MuxChannel::Media, FLAG_KEYFRAME, 7, media_payload);
     let mut wire = Vec::new();
     wire.extend_from_slice(&f1.encode());
@@ -185,10 +193,18 @@ fn mux_framing_and_subscription_driven_broker_mirroring() {
         session_id: 999,
         patterns: vec!["#".into(), "input/#".into(), "input/keys/event".into()],
     });
-    kb.publish("input/keys/event", json!({"key_index": 60}), PublishOptions::default())
-        .unwrap();
-    kb.publish("input/keys/analog", json!({"depth_um": 1200}), PublishOptions::default())
-        .unwrap();
+    kb.publish(
+        "input/keys/event",
+        json!({"key_index": 60}),
+        PublishOptions::default(),
+    )
+    .unwrap();
+    kb.publish(
+        "input/keys/analog",
+        json!({"depth_um": 1200}),
+        PublishOptions::default(),
+    )
+    .unwrap();
     assert!(
         kb_mirror.drain_outgoing().is_empty(),
         "raw keystrokes and analog depths must NEVER be exported across BrokerMirror"
@@ -211,7 +227,9 @@ fn mux_framing_and_subscription_driven_broker_mirroring() {
     let host_replies = host_mirror.on_remote_frame(kb2_sub_f);
     // Must contain BOTH host's own Subscribe back AND the retained host/app/active replay!
     assert!(
-        host_replies.iter().any(|f| matches!(f, keyglass_bus::PeerBusFrame::Subscribe { .. })),
+        host_replies
+            .iter()
+            .any(|f| matches!(f, keyglass_bus::PeerBusFrame::Subscribe { .. })),
         "host must re-advertise its own subscriptions when a peer restarts with a new session_id"
     );
     let mut kb2_followups = Vec::new();
@@ -226,13 +244,19 @@ fn mux_framing_and_subscription_driven_broker_mirroring() {
     for f in kb2_followups {
         let more = host_mirror.on_remote_frame(f);
         assert!(
-            !more.iter().any(|x| matches!(x, keyglass_bus::PeerBusFrame::Subscribe { .. })),
+            !more
+                .iter()
+                .any(|x| matches!(x, keyglass_bus::PeerBusFrame::Subscribe { .. })),
             "Subscribe exchange must converge cleanly in 1 RTT without ping-pong"
         );
     }
     // Verify keyboard -> host direction is ALREADY restored after keyboard-only restart!
-    kb2.publish("modules/demo/event", json!({"restored": true}), PublishOptions::default())
-        .unwrap();
+    kb2.publish(
+        "modules/demo/event",
+        json!({"restored": true}),
+        PublishOptions::default(),
+    )
+    .unwrap();
     assert_eq!(
         kb2_mirror.drain_outgoing().len(),
         1,
