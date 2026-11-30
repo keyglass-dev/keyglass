@@ -574,6 +574,17 @@ local function draw_icon(ctx, icon, cx, cy, col, sc)
     ctx:round_rect(cx - 13 * s, cy - 4 * s, 26 * s, 12 * s, 3 * s, { 0, 0, 0, 0 }, 2.2 * s, b)
     ctx:round_rect(cx - 8 * s, cy - 12 * s, 16 * s, 8 * s, 1.5 * s, { 0, 0, 0, 0 }, 1.8 * s, col)
     ctx:round_rect(cx - 8 * s, cy + 4 * s, 16 * s, 9 * s, 1.5 * s, { 0.04, 0.06, 0.10, 0.7 }, 1.8 * s, b)
+  elseif icon == "lock" then
+    -- Closed shackle, solid body and contrasting keyhole; independent of font coverage.
+    ctx:arc(cx, cy - 7 * s, 6.5 * s, 180, 360, 2.8 * s, b)
+    for side = -1, 1, 2 do
+      local x = cx + side * 6.5 * s
+      ctx:line(x, cy - 7 * s, x, cy - 2 * s, 2.8 * s, b)
+    end
+    ctx:round_rect(cx - 11 * s, cy - 3 * s, 22 * s, 17 * s, 3 * s, b, 0, b)
+    local ink = { 0.04, 0.06, 0.10, col[4] }
+    ctx:circle(cx, cy + 3 * s, 2.5 * s, ink)
+    ctx:line(cx, cy + 4 * s, cx, cy + 9 * s, 2.3 * s, ink)
   elseif icon == "power" then
     ctx:arc(cx, cy + 1 * s, 10.5 * s, -55, 235, 2.6 * s, b)
     ctx:line(cx, cy - 13 * s, cx, cy - 1 * s, 2.8 * s, b)
@@ -940,6 +951,13 @@ local function draw_fx(ctx)
   end
 end
 
+-- Names and action labels can contain accented characters. Clip whole glyphs, not UTF-8
+-- bytes: an incomplete character cannot be passed back through ctx:text's string API.
+local function fit_label(text, limit)
+  if #text <= limit or utf8.len(text) <= limit then return text end
+  return text:sub(1, utf8.offset(text, limit) - 1) .. "."
+end
+
 -- One inset corner slot. `item` is text, or { text | icon | dot = true | dot = "on"/"off", color }.
 local function draw_corner(ctx, corner, item, rx, ry, r, col)
   if item == nil or item == false then return end
@@ -958,7 +976,7 @@ local function draw_corner(ctx, corner, item, rx, ry, r, col)
   elseif type(item.icon) == "string" and #item.icon > 0 then
     draw_icon(ctx, item.icon, cx, cy, { c[1], c[2], c[3], 0.95 }, 0.55)
   elseif item.text ~= nil and tostring(item.text) ~= "" then
-    local t = tostring(item.text)
+    local t = fit_label(tostring(item.text), 8)
     local align = right and "right" or "left"
     -- Text hangs from the slot like a superscript (or sits on it, at the bottom).
     local ty = bottom and (cy - 13) or (cy - 7)
@@ -1417,15 +1435,13 @@ function on_render(ctx, stage)
         if sp then
           local l1 = string.sub(label, 1, sp - 1)
           local l2 = string.sub(label, sp + 1)
-          if #l1 > 9 then l1 = string.sub(l1, 1, 8) .. "." end
-          if #l2 > 9 then l2 = string.sub(l2, 1, 8) .. "." end
+          l1, l2 = fit_label(l1, 9), fit_label(l2, 9)
           local lsz = 13
           local a = on_cd and 0.50 or 0.98
           draw_crisp_text(vx, vy - 15, l1, lsz, { col[1], col[2], col[3], a }, bold_leg)
           draw_crisp_text(vx, vy + 2,  l2, lsz, { col[1], col[2], col[3], a }, bold_leg)
         else
-          local ulen = (utf8 and utf8.len(label)) or #label
-          local disp = (ulen > 9 and #label > 12) and (string.sub(label, 1, 8) .. ".") or label
+          local disp = #label > 12 and fit_label(label, 9) or label
           local dlen = (utf8 and utf8.len(disp)) or #disp
           local lsz = (dlen <= 1) and 31 or ((dlen <= 2) and 27 or ((dlen <= 5) and 19 or 14))
           local ly = vy - lsz * 0.44

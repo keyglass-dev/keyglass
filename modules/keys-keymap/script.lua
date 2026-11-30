@@ -8,6 +8,7 @@ local resolved_keys = nil
 local host_platform = "macos"
 local active_profile = nil
 local layer_names = {}
+local tap_dances = {} -- zero-based Vial index -> keyboard/tap_dances entry
 local active_layer_bits = 1
 local default_layer_bits = 1
 local action_slots = {} -- numeric slot (0..95) -> system/actions entry
@@ -62,6 +63,16 @@ local function index_system_actions(payload)
     local s = tonumber(k) or (type(entry) == "table" and tonumber(entry.slot))
     if s and type(entry) == "table" then
       action_slots[math.floor(s)] = entry
+    end
+  end
+end
+
+local function index_tap_dances(payload)
+  tap_dances = {}
+  if type(payload) ~= "table" or type(payload.entries) ~= "table" then return end
+  for _, entry in ipairs(payload.entries) do
+    if type(entry) == "table" and math.type(entry.index) == "integer" then
+      tap_dances[entry.index] = entry
     end
   end
 end
@@ -136,7 +147,7 @@ local QK_KB_LABELS = {
   [6]  = { "Linux" },
   [7]  = { "macOS" },
   [8]  = { "Win" },
-  [9]  = { "Lock", nil, "power" },
+  [9]  = { "Lock", nil, "lock" },
   [10] = { "Pomo", nil, "play" },
   [11] = { "Reset", nil, "refresh" },
   [12] = { "Theme+", nil, "star" },
@@ -148,42 +159,40 @@ local MOD_ICONS = { [1] = "kbd_ctrl", [2] = "kbd_shift", [4] = "kbd_opt", [8] = 
 
 local function mod_short(m, os_name)
   local b = m & 0x0F
-  if b == 15 then return "Hyp" end
+  local gui = (os_name == "macos" and "Cmd") or (os_name == "linux" and "Sup") or "Win"
+  local alt = os_name == "macos" and "Opt" or "Alt"
+  if b == 1 then return "Ctrl" end
+  if b == 2 then return "Shift" end
+  if b == 4 then return alt end
+  if b == 8 then return gui end
   if b == 7 then return "Meh" end
-  if os_name == "windows" or os_name == "linux" then
-    if b == 1 then return "Ctrl" end
-    if b == 2 then return "Shift" end
-    if b == 4 then return "Alt" end
-    if b == 8 then return os_name == "linux" and "Sup" or "Win" end
-    return "Mod"
-  end
-  if b == 1 then return "⌃" end
-  if b == 2 then return "⇧" end
-  if b == 4 then return "⌥" end
-  if b == 8 then return "⌘" end
-  return "Mod"
+  if b == 15 then return "Hyp" end
+  local parts = {}
+  if (b & 1) ~= 0 then table.insert(parts, "C") end
+  if (b & 4) ~= 0 then table.insert(parts, alt:sub(1, 1)) end
+  if (b & 8) ~= 0 then table.insert(parts, gui) end
+  if (b & 2) ~= 0 then table.insert(parts, "Sh") end
+  return #parts > 0 and table.concat(parts, "+") or "Mod"
 end
 
-local function mod_prefix_str(m, os_name)
-  local b = m & 0x0F
-  if b == 15 then return "Hyp+" end
-  local s = ""
-  if os_name == "windows" or os_name == "linux" then
-    if (b & 1) ~= 0 then s = s .. "C+" end
-    if (b & 4) ~= 0 then s = s .. "A+" end
-    if (b & 8) ~= 0 then s = s .. (os_name == "linux" and "S+" or "W+") end
-    if (b & 2) ~= 0 then s = s .. "Sh+" end
-    return s
-  end
-  if (b & 1) ~= 0 then s = s .. "⌃" end
-  if (b & 4) ~= 0 then s = s .. "⌥" end
-  if (b & 8) ~= 0 then s = s .. "⌘" end
-  if (b & 2) ~= 0 then s = s .. "⇧" end
-  return s
+-- Names on a keycap (especially a hold marker) have much less room than a layer badge.
+local function short_layer_name(lyr)
+  local name = layer_names[tostring(lyr)]
+  if type(name) ~= "string" or name == "" then return nil end
+  if string.lower(name):match("^fn%W") then return "Fn" end
+  if utf8.len(name) <= 6 then return name end
 end
+
+-- Keycode blocks from Vial's quantum/keycodes.h. 0x52A0 is one-shot *mod*, not TT.
+local LAYER_OPS = {
+  [0x5200] = "TO", [0x5220] = "MO", [0x5240] = "DF", [0x5260] = "TG",
+  [0x5280] = "OSL", [0x52C0] = "TT", [0x52E0] = "PDF",
+}
+local ICON_ONLY_NAMES = { [0x2C] = "Space", [0x4F] = "Right", [0x50] = "Left", [0x51] = "Down", [0x52] = "Up" }
 
 local function rule_from_qmk_keycode(ki, kc, src_layer, lower_default, os_name)
-  if not kc or kc == 0 or kc == 1 then return nil end
+  kc = math.tointeger(kc)
+  if not kc or kc < 2 or kc > 0xFFFF then return nil end
 
   -- Standard letter A..Z (0x04..0x1D)
   if kc >= 0x04 and kc <= 0x1D then
@@ -238,15 +247,20 @@ local function rule_from_qmk_keycode(ki, kc, src_layer, lower_default, os_name)
     if os_name == "macos" and (mods & 0x0F) == 4 and base == 0x30 then return { key = ki, label = "‘", color = col } end
     -- Special Cmd+Ctrl+Shift+4 screenshot & OS Lock Screen shortcuts (Ctrl+Cmd+Q on macOS, Win+L on Windows)
     if os_name == "macos" and (mods & 0x0F) == 11 and base == 0x21 then return { key = ki, label = "Shot", icon = "cam", color = col } end
-    if os_name == "macos" and (mods & 0x0F) == 9 and base == 0x14 then return { key = ki, label = "Lock", icon = "power", color = col } end
-    if os_name == "windows" and (mods & 0x0F) == 8 and base == 0x0F then return { key = ki, label = "Lock", icon = "power", color = col } end
-    local pfx = mod_prefix_str(mods, os_name)
-    if base >= 0x04 and base <= 0x1D then
-      return { key = ki, label = pfx .. string.char(65 + (base - 0x04)), color = col }
+    if (os_name == "macos" and (mods & 0x0F) == 9 and base == 0x14) or
+       (os_name == "windows" and (mods & 0x0F) == 8 and base == 0x0F) then
+      return { key = ki, label = "Lock", icon = "lock", color = col }
     end
-    if base == 0x2B then return { key = ki, label = pfx .. "Tab", color = col } end
-    local hm = HID_MAP[base]
-    return { key = ki, label = pfx .. ((hm and #hm[1] > 0) and hm[1] or string.format("%X", base)), color = col }
+    -- The same chord can mean something else on another OS (Win+L is Cmd+L on a Mac).
+    -- Spell the actual binding using the cap font, which has no Apple modifier glyphs.
+    local key
+    if base >= 0x04 and base <= 0x1D then
+      key = string.char(65 + base - 0x04)
+    else
+      key = ICON_ONLY_NAMES[base] or (HID_MAP[base] and HID_MAP[base][1]) or string.format("%X", base)
+    end
+    local mod = mod_short(mods, os_name)
+    return { key = ki, label = mod .. ((#mod + #key > 9) and " " or "+") .. key, color = col }
   end
 
   -- MT(mod, kc): 0x2000..0x3FFF
@@ -269,35 +283,21 @@ local function rule_from_qmk_keycode(ki, kc, src_layer, lower_default, os_name)
     local tap = kc & 0xFF
     local lyr = (kc >> 8) & 0x0F
     local r = rule_from_qmk_keycode(ki, tap, src_layer, lower_default, os_name) or { key = ki, label = "Fn" }
-    r.sub = "L" .. tostring(lyr)
+    r.sub = short_layer_name(lyr) or ("L" .. lyr)
     return r
   end
 
-  -- MO(layer): 0x5220..0x523F
-  if kc >= 0x5220 and kc <= 0x523F then
+  local op = LAYER_OPS[kc & 0xFFE0]
+  if op then
     local lyr = kc & 0x1F
-    local custom = layer_names[tostring(lyr)]
-    local lbl = "L" .. tostring(lyr)
-    if type(custom) == "string" and #custom > 0 then
-      local low = string.lower(custom)
-      if string.sub(low, 1, 2) == "fn" then
-        lbl = "Fn"
-      elseif #custom <= 6 then
-        lbl = custom
-      end
-    elseif lyr == 1 then
-      lbl = "Fn"
+    local name = short_layer_name(lyr)
+    if op == "MO" then
+      local default_fn = lyr == 1 and not layer_names[tostring(lyr)]
+      return { key = ki, label = name or (default_fn and "Fn") or ("L" .. lyr), icon = "kbd_layer" }
     end
-    return { key = ki, label = lbl, icon = "kbd_layer" }
+    return { key = ki, label = op .. (name and (" " .. name) or lyr) }
   end
-  -- DF / TG / OSL / TT layer keys
-  if kc >= 0x5240 and kc <= 0x52FF then
-    local lyr = kc & 0x1F
-    local prefix = (kc < 0x5260) and "DF" or ((kc < 0x5280) and "TG" or ((kc < 0x52A0) and "OSL" or "TT"))
-    return { key = ki, label = prefix .. tostring(lyr) }
-  end
-  -- OSM(mod): 0x5500..0x55FF
-  if kc >= 0x5500 and kc <= 0x55FF then
+  if kc >= 0x52A0 and kc <= 0x52BF then
     return { key = ki, label = "OS " .. mod_short(kc & 0x1F, os_name) }
   end
   -- TD(idx): 0x5700..0x57FF (Tap Dance)
@@ -347,6 +347,33 @@ local function rule_from_qmk_keycode(ki, kc, src_layer, lower_default, os_name)
   return { key = ki, label = string.format("0x%X", kc) }
 end
 
+-- Decode each TD action just like a directly bound key, but do not recursively expand nested
+-- dances: they are programmable references (including possible cycles), not inline bindings.
+local function rule_from_binding(ki, kc, sl, lower_default, os_name)
+  local dance = kc >= 0x5700 and kc <= 0x57FF and tap_dances[kc - 0x5700]
+  if not dance then return rule_from_qmk_keycode(ki, kc, sl, lower_default, os_name) end
+
+  local tap = rule_from_qmk_keycode(ki, dance.on_tap, sl, lower_default, os_name)
+  local hold = rule_from_qmk_keycode(ki, dance.on_hold, sl, lower_default, os_name)
+  -- A hold-only dance has no tap legend; an empty/unknown slot keeps its identifiable TD index.
+  local r = tap or (hold and { key = ki }) or rule_from_qmk_keycode(ki, kc, sl, lower_default, os_name)
+  r.sub, r.corners = nil, nil
+  if hold then
+    if LAYER_OPS[dance.on_hold & 0xFFE0] then
+      local lyr = dance.on_hold & 0x1F
+      r.sub = short_layer_name(lyr) or ("L" .. lyr)
+    elseif hold.label and hold.label ~= "" then
+      -- A shared icon (e.g. brightness up/down) alone need not identify the action.
+      r.sub = hold.label
+    elseif hold.icon then
+      r.corners = { tr = { icon = hold.icon } }
+    else
+      r.sub = string.format("0x%X", dance.on_hold)
+    end
+  end
+  return r
+end
+
 local KC_LABELS = {
   KC_ESCAPE = { "Esc" }, KC_ESC = { "Esc" },
   KC_BACKSPACE = { "Bksp", nil, "kbd_bksp" }, KC_BSPC = { "Bksp", nil, "kbd_bksp" },
@@ -393,7 +420,7 @@ local function rule_from_legacy_action(ki, act, lower_default, os_name)
     return { key = ki, label = "Fn", icon = "kbd_layer" }
   end
   local kc = string.upper(tostring(act.keyCode or ""))
-  if kc == "" or kc == "KC_NO" or kc == "KC_TRANSPARENT" then return nil end
+  if kc == "" or kc == "KC_NO" or kc == "KC_TRANSPARENT" or kc == "KC_TRNS" then return nil end
   if kc == "KC_LEFT_ALT" or kc == "KC_RIGHT_ALT" or kc == "KC_LALT" or kc == "KC_RALT" then
     local m = os_mod_entry("alt", os_name)
     return { key = ki, label = m[1], shifted = m[2], icon = m[3] }
@@ -452,14 +479,16 @@ local function publish_keymap()
     return
   end
 
+  local has_keymap = false
   -- Priority 1: Live QMK/Vial `keyboard/resolved_keys` (instant updates on every layer & Vialite edit!)
   if type(resolved_keys) == "table" and type(resolved_keys.keys) == "table" and #resolved_keys.keys > 0 then
+    has_keymap = true
     for idx, entry in ipairs(resolved_keys.keys) do
       if type(entry) == "table" then
         local kc = tonumber(entry.keycode) or 0
         local sl = tonumber(entry.source_layer) or 0
         if should_show_key(kc, sl, vis) then
-          local r = rule_from_qmk_keycode(idx - 1, kc, sl, lower_default, os_name)
+          local r = rule_from_binding(idx - 1, kc, sl, lower_default, os_name)
           if r then table.insert(rules, r) end
         end
       end
@@ -468,6 +497,7 @@ local function publish_keymap()
     if vis ~= "layers_only" then
       local l0 = hw_keymap.layers[1]
       if l0 and type(l0.keyActions) == "table" and #l0.keyActions > 0 then
+        has_keymap = true
         for idx, act in ipairs(l0.keyActions) do
           local r = rule_from_legacy_action(idx - 1, act, lower_default, os_name)
           if r then
@@ -479,7 +509,7 @@ local function publish_keymap()
     end
   end
 
-  if #rules == 0 and vis == "all" then
+  if not has_keymap and vis == "all" then
     local gui_m = os_mod_entry("gui", os_name)
     local alt_m = os_mod_entry("alt", os_name)
     local mod_row = (os_name == "windows" or os_name == "linux") and {
@@ -553,6 +583,7 @@ function on_init()
   end
   local ap = bus.get("profiles/active")
   if type(ap) == "table" then active_profile = ap end
+  index_tap_dances(bus.get("keyboard/tap_dances"))
   local ln = bus.get("keyboard/layer_names")
   if type(ln) == "table" then layer_names = ln end
   local ks = bus.get("keyboard/state")
@@ -578,8 +609,11 @@ function on_event(topic, payload)
   elseif topic == "profiles/active" and type(payload) == "table" then
     active_profile = payload
     publish_keymap()
-  elseif topic == "keyboard/layer_names" and type(payload) == "table" then
-    layer_names = payload
+  elseif topic == "keyboard/tap_dances" then
+    index_tap_dances(payload)
+    publish_keymap()
+  elseif topic == "keyboard/layer_names" then
+    layer_names = type(payload) == "table" and payload or {}
     publish_keymap()
   elseif topic == "system/actions" and type(payload) == "table" then
     index_system_actions(payload)

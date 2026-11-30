@@ -1,10 +1,12 @@
 # Base Keymap Legends
 
-`v2.0.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.1.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![Base Keymap Legends preview](preview.png)
 
-Publishes base keycap legends with dynamic Shift case (a/A), shifted symbols (1/!), Caps Lock badge, and Fn layer media keys onto `keys/providers/keymap`
+Shows the binding the firmware actually resolved for each position, including through transparent layers. Letters and symbols follow Shift and Caps Lock. Lock-screen shortcuts show a padlock on the OS where they lock the screen (Ctrl+Cmd+Q on macOS, Win+L on Windows); on the other OS the face shows the actual chord instead.
+
+Tap dances show the single-tap action as their main legend. A small corner marker identifies the hold action. Layer targets use a short custom name when one fits, or the layer number otherwise. If the connected host hasn't supplied the `keyboard/tap_dances` table, the face shows the Vial slot (e.g. `TD0`) rather than guessing.
 
 ## Settings
 

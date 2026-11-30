@@ -1,6 +1,6 @@
 id = "keys-keymap"
 name = "Base Keymap Legends"
-version = "2.0.0"
+version = "2.1.0"
 description = "Publishes base keycap legends with dynamic Shift case (a/A), shifted symbols (1/!), Caps Lock badge, and Fn layer media keys onto `keys/providers/keymap`"
 author = "Keyglass"
 category = "effect"
@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/keys-keymap"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "Core Keyglass v2 built-in module."
+changelog = "v2.1.0: Tap dances show their tap face and hold target; OS lock chords use a padlock, and modifier legends use font-safe labels."
 
 maturity = "stable"
 
@@ -23,7 +23,7 @@ maturity = "stable"
 script = "script.lua"
 
 [channels]
-subscribes = ["keyboard/state", "keyboard/keymap", "keyboard/resolved_keys", "keyboard/layer_names", "system/actions", "host/connection", "profiles/active"]
+subscribes = ["keyboard/state", "keyboard/keymap", "keyboard/resolved_keys", "keyboard/tap_dances", "keyboard/layer_names", "system/actions", "host/connection", "profiles/active"]
 publishes = ["keys/providers/keymap", "keys/providers/keymap-caps", "keys/providers/keymap-bindings"]
 
 [[settings]]

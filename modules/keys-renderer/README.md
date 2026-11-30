@@ -1,10 +1,12 @@
 # Key Legends & Icons Renderer
 
-`v2.0.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.2.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![Key Legends & Icons Renderer preview](preview.png)
 
 Core modular key-face compositor: resolves all `keys/providers/#` claims (keymap, Shift case, v1 shortcuts, game ability decks) in one atomic zero-flash frame with full parallax alignment
+
+A provider can request the closed padlock with `icon = "lock"`; `power` remains a separate icon for power actions. Both are vector icons and do not rely on the keycap font.
 
 ## Settings
 
