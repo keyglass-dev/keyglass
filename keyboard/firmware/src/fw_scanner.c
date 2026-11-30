@@ -155,6 +155,7 @@ void fw_runtime_init(fw_runtime_t *rt) {
     }
     rt->active_layer_bitfield = 1U;
     rt->effective_layer_bitfield = 1U;
+    rt->layer_override = 0xFFU;
     rt->macro_hid_ready = 1U;
 }
 
@@ -428,13 +429,32 @@ int fw_runtime_set_active_profile(fw_runtime_t *rt, uint32_t profile_idx) {
     }
     rt->effective_layer_bitfield = rt->active_layer_bitfield ? rt->active_layer_bitfield : 1U;
     if (rt->qmk_enabled) {
-        uint8_t def_layer = 0U;
-        uint32_t mask = rt->active_layer_bitfield ? rt->active_layer_bitfield : 1U;
-        while (def_layer < 7U && ((mask >> def_layer) & 1U) == 0U) {
-            def_layer++;
-        }
-        fw_qmk_set_default_layer(def_layer);
+        fw_qmk_set_default_layer(fw_runtime_base_layer(rt));
     }
+    return 0;
+}
+
+uint8_t fw_runtime_base_layer(const fw_runtime_t *rt) {
+    if (!rt)
+        return 0U;
+    if (rt->layer_override < 16U)
+        return rt->layer_override;
+    uint8_t def_layer = 0U;
+    uint32_t mask = rt->active_layer_bitfield ? rt->active_layer_bitfield : 1U;
+    while (def_layer < 7U && ((mask >> def_layer) & 1U) == 0U) {
+        def_layer++;
+    }
+    return def_layer;
+}
+
+int fw_runtime_set_layer_override(fw_runtime_t *rt, uint8_t layer) {
+    if (!rt || (layer >= 16U && layer != 0xFFU))
+        return -1;
+    rt->layer_override = layer;
+    if (layer == 0xFFU)
+        return fw_runtime_set_active_profile(rt, rt->active_profile);
+    if (rt->qmk_enabled)
+        fw_qmk_set_default_layer(layer);
     return 0;
 }
 

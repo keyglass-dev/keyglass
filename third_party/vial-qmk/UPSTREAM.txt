@@ -1,2 +1,6 @@
 Upstream: https://github.com/vial-kb/vial-qmk (branch: vial)
 Commit: dd43959ae5c08d8a28d38a1acf7b04e86b14a344
+
+Keyglass modifications (earlier ones, such as the dynamic vial.json in quantum/vial.c, are in git history):
+- quantum/qmk_settings.{c,h} (2026-11-30): Keyglass QMK Settings qsid 28/29, per-type Layer-Tap /
+  Mod-Tap tap-hold styles stored in tapping_v2 bits 4-7 (see docs/protocol/usb.md).

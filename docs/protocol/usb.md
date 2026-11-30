@@ -1,6 +1,6 @@
 # USB command protocol
 
-Interfaces in `compat.toml`: `bridge-usb` 1.0 and `firmware-usb` 1.1.
+Interfaces in `compat.toml`: `bridge-usb` 2.0 and `firmware-usb` 1.3.
 
 The keyboard connects to the computer through an internal USB hub with two
 devices behind it: the **bridge**, a USB gadget run by the keyboard's
@@ -31,6 +31,7 @@ The firmware is a composite device. Besides the command interface it has:
 | 0 | HID, boot keyboard protocol | IN `0x83` | Report ID 1: NKRO keyboard (1 reserved byte + 256-bit usage bitmap `0x00..0xFF`), with 8-byte boot keyboard fallback on `SET_PROTOCOL(0)`. Report ID 2: consumer control (one 16-bit usage). Output report: lock LEDs. |
 | 2, 3 | CDC ACM | notification `0x81`, data `0x02` / `0x82` | Diagnostic log |
 | 4 | HID, vendor (`HID_ITF_PROTOCOL_NONE`) | IN `0x85` | Vendor page `0xFF00` Keyglass actions (4-byte LE 32-bit pressed-function mask, no Report ID) |
+| 5 | HID, vendor (`HID_ITF_PROTOCOL_NONE`) | OUT `0x06` / IN `0x86` | QMK/Vial raw HID, usage page `0xFF60` usage `0x61`, 32-byte reports, no Report ID; see [Vial raw HID](#vial-raw-hid-interface-5) |
 
 The firmware's serial number string is the RP2040's unique board ID.
 
@@ -70,6 +71,38 @@ keys (see [keymap-format.md](keymap-format.md)): bit `c` is 1 while
 `0x5000_0000 | c` is held. The report has room for 32 function codes; codes
 2 to 15 are assigned. The firmware queues every press and release, so a
 brief tap is still reported, in order.
+
+### Vial raw HID (interface 5)
+
+Interface 5 speaks the standard VIA/Vial raw HID protocol of the vendored
+`third_party/vial-qmk`, so Vial clients work unchanged. Keyglass adds two
+QMK Settings to it. They use the ordinary Vial QMK Settings commands
+(`0xFE 0x09` query, `0x0A` get, `0x0B` set, `0x0C` reset); clients detect
+them by finding their ids in the query list, and older firmware doesn't
+list them.
+
+| qsid | Setting | Value |
+|---|---|---|
+| 28 | Layer-Tap (`LT`) tap-hold style | `u8` style |
+| 29 | Mod-Tap (`MT`) tap-hold style | `u8` style |
+
+| Style | Name | Behavior |
+|---|---|---|
+| 0 | Global | Follow the global settings: permissive hold (qsid 22), hold on other key press (23), chordal hold (26). |
+| 1 | Hold on other key press | Pressing any other key while the tap-hold key is down makes it a hold. |
+| 2 | Home-row | Permissive hold plus chordal hold. A key on the same hand, by the keymap's handedness table, settles the tap-hold key as a tap, so rolls stay taps; tapping an opposite-hand key (or one the table marks as either hand) while holding it makes it a hold. |
+| 3 | Tap preferred | Only the tapping term (qsid 7) decides: released within it is a tap, held past it is a hold. |
+
+Styles 1 to 3 replace all three global settings for that key type, and
+the global ones still apply to style 0 and to every other tap-hold key
+(such as `TT` or `LM`). In every style a key held past the tapping term is
+a hold. Retro tapping (24), quick tap term (25) and Flow Tap term (27)
+stay global. Setting a value above 3 answers with a nonzero status byte
+and changes nothing. A reset (`0x0C`) sets both styles to 0.
+
+The firmware stores the styles in bits 4–5 (`LT`) and 6–7 (`MT`) of the
+existing `tapping_v2` settings byte. The size and layout of the stored
+QMK settings, and so the keymap stored after them, are unchanged.
 
 ## Framing
 
@@ -204,6 +237,7 @@ host confirms the update by deleting
 | 112 | `PRESS_REFINEMENT_STATUS` | none | 16-byte [refinement status](#optional-press-refinement-data) |
 | 113 | `PUT_PRESS_REFINEMENT` | complete press-refinement record | none |
 | 114 | `GET_PRESS_REFINEMENT` | none | complete validated press-refinement record |
+| 117 | `SET_LAYER_OVERRIDE` | `u8` layer 0–15, or `0xFF` to clear | none |
 
 The keymap blob and the profile settings are specified in
 [keymap-format.md](keymap-format.md).
@@ -218,6 +252,14 @@ The keymap blob and the profile settings are specified in
 - `SET_ACTIVE_PROFILE` selects the profile's actuation mode and default
   layers from the stored profile settings. It is not stored; the host sets
   it again after the keyboard restarts.
+- `SET_LAYER_OVERRIDE` makes the layer the keyboard's base (QMK default)
+  layer in place of the active profile's default layer; layers above it
+  still stack on top, and `KC_TRNS` on it falls through to layer 0. The
+  override stays in force across `SET_ACTIVE_PROFILE`, `FILE_FROM_HOST` and
+  profile cycling, which change only the profile's other settings, until
+  the host clears it with `0xFF`; then the profile's default layer applies
+  again. It is not stored, so the host sets it again after the keyboard
+  restarts. Other values are answered with NAK and change nothing.
 - `ENTER_BOOTLOADER` is acknowledged, and the RP2040 restarts into its USB
   boot ROM shortly after.
 - `ENTER_OS_BOOTLOADER` is acknowledged, and the firmware resets the

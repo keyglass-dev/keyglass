@@ -28,7 +28,6 @@ static volatile uint8_t g_usb_config_changed = 0;
 static fw_gamepad_config_t g_gamepad_cfg;
 static bool g_gamepad_cfg_dirty = false;
 static volatile uint8_t g_usb_gamepad_mounted = 0U;
-static uint8_t g_layer_override = 0xFFU; /* 0..7 = active App-Linking layer, 0xFF = profile default */
 static uint16_t g_gp_resolved_kc[FW_MAX_KEYS_PER_LAYOUT];
 static bool g_gp_resolved_valid = false;
 static bool g_force_resolved_dirty = false;
@@ -510,17 +509,8 @@ static int on_gamepad_config(const uint8_t *data, size_t len, void *ctx) {
 
 static int on_layer_override(uint8_t layer, void *ctx) {
     (void)ctx;
-    if (layer == 0xFFU) {
-        g_layer_override = 0xFFU;
-        (void)fw_runtime_set_active_profile(&g_rt, g_rt.active_profile);
-        g_gp_resolved_valid = false;
-        g_force_resolved_dirty = true;
-        return 0;
-    }
-    if (layer >= 16U)
+    if (fw_runtime_set_layer_override(&g_rt, layer) != 0)
         return -1;
-    g_layer_override = layer;
-    fw_qmk_set_default_layer(layer);
     g_gp_resolved_valid = false;
     g_force_resolved_dirty = true;
     return 0;
@@ -726,8 +716,8 @@ int main(void) {
             fw_qmk_set_layout(g_rt.keyframe_layout, scan_ms);
             (void)fw_qmk_seed_from_legacy_keymap(&g_rt, g_rt.keyframe_layout);
             /* Preserve active App-Linking layer override or profile default layer across hot-swaps. */
-            if (g_layer_override < 16U) {
-                fw_qmk_set_default_layer(g_layer_override);
+            if (g_rt.layer_override < 16U) {
+                fw_qmk_set_default_layer(g_rt.layer_override);
             } else {
                 (void)fw_runtime_set_active_profile(&g_rt, g_rt.active_profile);
             }

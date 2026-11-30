@@ -124,6 +124,7 @@ typedef struct fw_runtime {
     uint32_t language_code;
     uint32_t platform_code;
     uint32_t active_profile;
+    uint8_t layer_override; /* QMK base layer set by the host (FW_CMD_SET_LAYER_OVERRIDE), 0xFF = none */
 
     uint8_t macro_active;
     uint8_t macro_layout;
@@ -189,8 +190,18 @@ int fw_runtime_load_profile_settings(fw_runtime_t *rt, const uint8_t *xfer, size
 /* Serializes current PROFILE_SETTINGS_V1 data bytes (16B Header + entries) for FILE_TO_HOST. */
 int fw_runtime_export_profile_settings(const fw_runtime_t *rt, uint8_t *out, size_t cap, size_t *out_len);
 
-/* Applies active profile index (updating active_actuation_mode and active_layer_bitfield). */
+/* Applies active profile index (updating active_actuation_mode and active_layer_bitfield). The QMK base
+ * layer becomes the profile's default layer unless a host layer override is in force. */
 int fw_runtime_set_active_profile(fw_runtime_t *rt, uint32_t profile_idx);
+
+/* Host layer override: layer 0..15 becomes the QMK base layer in place of the active profile's default
+ * layer, and stays so across profile changes and profile-settings updates until the host sends 0xFF,
+ * which returns to the profile's default layer. Not stored: the host sets it again after a restart.
+ * Returns -1 (changing nothing) for any other value. */
+int fw_runtime_set_layer_override(fw_runtime_t *rt, uint8_t layer);
+
+/* The QMK base layer in force: the host layer override if set, else the active profile's default layer. */
+uint8_t fw_runtime_base_layer(const fw_runtime_t *rt);
 
 /* Handles a built-in Keyglass custom slot (0..13 -> fw_of_func_code 0x02..0x0F) fired by QMK. */
 void fw_runtime_handle_of_action(fw_runtime_t *rt, uint16_t slot, bool pressed);

@@ -9,7 +9,7 @@ CORE_SRCS = src/fw_calibration.c src/fw_classic_row.c src/fw_classic_neighbors.c
             src/fw_rapid.c src/fw_refine.c src/fw_refinement_record.c src/fw_rest.c src/fw_rest_runtime.c \
             src/fw_scanner.c src/fw_thermal.c src/fw_usb_cmd.c src/lfs_store.c
 TEST_SRCS = tests/test_fw_core.c tests/test_fw_rapid.c tests/test_fw_refine.c tests/test_fw_refinement.c \
-            tests/test_fw_rest.c tests/test_fw_thermal.c tests/test_fw_qmk.c
+            tests/test_fw_rest.c tests/test_fw_thermal.c tests/test_fw_qmk.c tests/test_fw_qmk_typing.c
 LFS_DIR ?= ../../third_party/littlefs
 QMK_DIR ?= ../../third_party/vial-qmk
 

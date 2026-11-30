@@ -165,6 +165,28 @@ extern qmk_settings_t QS;
 #define QS_tapping_chordal_hold_bit 3
 #define QS_tapping_chordal_hold (QS.tapping_v2 & (1 << QS_tapping_chordal_hold_bit))
 
+/* per-type tap-hold styles: 2-bit fields in tapping_v2 bits 4-5 (Layer-Tap) and 6-7 (Mod-Tap)
+   Keyglass extension: qsid 28 = LT style, qsid 29 = MT style */
+#define QS_tapping_lt_style_bit 4
+#define QS_tapping_lt_style ((QS.tapping_v2 >> QS_tapping_lt_style_bit) & 3)
+#define QS_tapping_mt_style_bit 6
+#define QS_tapping_mt_style ((QS.tapping_v2 >> QS_tapping_mt_style_bit) & 3)
+
+enum {
+    /* follow the global permissive hold / hold on other key press / chordal hold settings */
+    QS_TAP_HOLD_STYLE_GLOBAL = 0,
+    /* any other key pressed while the tap-hold key is down makes it a hold */
+    QS_TAP_HOLD_STYLE_HOLD_ON_OTHER_KEY_PRESS = 1,
+    /* permissive hold + chordal hold: same-hand rolls stay taps, opposite-hand taps make it a hold */
+    QS_TAP_HOLD_STYLE_HOME_ROW = 2,
+    /* only the tapping term decides */
+    QS_TAP_HOLD_STYLE_TAP_PREFERRED = 3,
+    QS_TAP_HOLD_STYLE_COUNT
+};
+
+/* tap-hold style that applies to a tap-hold keycode (QS_TAP_HOLD_STYLE_GLOBAL for anything but LT/MT) */
+uint8_t qs_tap_hold_style(uint16_t keycode);
+
 /* Grave escape */
 #define QS_grave_esc_alt_override (QS.grave_esc_override & 1)
 #define QS_grave_esc_ctrl_override (QS.grave_esc_override & 2)

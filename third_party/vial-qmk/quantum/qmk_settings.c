@@ -10,11 +10,14 @@
 #include "process_combo.h"
 #include "action_tapping.h"
 #include "keycode_config.h"
+#include "quantum_keycodes.h"
 
 static int eeprom_settings_get(const qmk_settings_proto_t *proto, void *setting, size_t maxsz);
 static int eeprom_settings_getbit(const qmk_settings_proto_t *proto, void *setting, size_t maxsz);
 static int eeprom_settings_set(const qmk_settings_proto_t *proto, const void *setting, size_t maxsz);
 static int eeprom_settings_setbit(const qmk_settings_proto_t *proto, const void *setting, size_t maxsz);
+static int eeprom_settings_getstyle(const qmk_settings_proto_t *proto, void *setting, size_t maxsz);
+static int eeprom_settings_setstyle(const qmk_settings_proto_t *proto, const void *setting, size_t maxsz);
 static int magic_settings_get(const qmk_settings_proto_t *proto, void *setting, size_t maxsz);
 static int magic_settings_set(const qmk_settings_proto_t *proto, const void *setting, size_t maxsz);
 
@@ -25,6 +28,8 @@ qmk_settings_t QS;
 #define DECLARE_STATIC_SETTING_NOTIFY(id, field, notify_)  { .qsid=id, .ptr=&QS.field, .sz=sizeof(QS.field), .get=eeprom_settings_get, .set=eeprom_settings_set, .notify=notify_ }
 #define DECLARE_STATIC_SETTING(id, field) DECLARE_STATIC_SETTING_NOTIFY(id, field, NULL)
 #define DECLARE_STATIC_BITSETTING(id, field, bit_) { .qsid=id, .ptr=&QS.field, .sz=sizeof(QS.field), .bit=bit_, .get=eeprom_settings_getbit, .set=eeprom_settings_setbit }
+/* a u8 tap-hold style (QS_TAP_HOLD_STYLE_*) stored as a 2-bit field starting at bit_ */
+#define DECLARE_STATIC_STYLESETTING(id, field, bit_) { .qsid=id, .ptr=&QS.field, .sz=sizeof(QS.field), .bit=bit_, .get=eeprom_settings_getstyle, .set=eeprom_settings_setstyle }
 
 static void auto_shift_timeout_apply(void) {
     set_autoshift_timeout(QS.auto_shift_timeout);
@@ -72,6 +77,8 @@ static const qmk_settings_proto_t protos[] PROGMEM = {
    DECLARE_STATIC_SETTING(25, quick_tap_term),
    DECLARE_STATIC_BITSETTING(26, tapping_v2, QS_tapping_chordal_hold_bit),
    DECLARE_STATIC_SETTING(27, flow_tap_term),
+   DECLARE_STATIC_STYLESETTING(28, tapping_v2, QS_tapping_lt_style_bit),
+   DECLARE_STATIC_STYLESETTING(29, tapping_v2, QS_tapping_mt_style_bit),
 };
 
 static void eeprom_settings_load(void) {
@@ -125,6 +132,29 @@ static int eeprom_settings_setbit(const qmk_settings_proto_t *proto, const void 
         return -1;
     encoded &= ~(1 << bit);
     encoded |= (((*(uint8_t*)setting) & 1) << bit);
+    return eeprom_settings_set(proto, &encoded, sizeof(encoded));
+}
+
+static int eeprom_settings_getstyle(const qmk_settings_proto_t *proto, void *setting, size_t maxsz) {
+    uint8_t bit = pgm_read_byte(&proto->bit);
+    uint32_t encoded = 0;
+    if (maxsz < 1 || eeprom_settings_get(proto, &encoded, sizeof(encoded)) < 0)
+        return -1;
+    *(uint8_t*)setting = (encoded >> bit) & 3;
+    return 0;
+}
+
+static int eeprom_settings_setstyle(const qmk_settings_proto_t *proto, const void *setting, size_t maxsz) {
+    uint8_t bit = pgm_read_byte(&proto->bit);
+    uint8_t style;
+    uint32_t encoded = 0;
+    if (maxsz < 1 || eeprom_settings_get(proto, &encoded, sizeof(encoded)) < 0)
+        return -1;
+    style = *(const uint8_t*)setting;
+    if (style >= QS_TAP_HOLD_STYLE_COUNT)
+        return -1;
+    encoded &= ~(3UL << bit);
+    encoded |= ((uint32_t)style << bit);
     return eeprom_settings_set(proto, &encoded, sizeof(encoded));
 }
 
@@ -289,11 +319,45 @@ uint16_t qs_get_tapping_term(uint16_t keycode, keyrecord_t *record) {
     return QS.tapping_term;
 }
 
+/* Per-type tap-hold styles (qsid 28/29). A style other than "global" fully decides
+   permissive hold, hold on other key press and chordal hold for that key type:
+
+                        permissive   hold on other   chordal hold
+   1 hold on other key  on           on              off
+   2 home-row           on           off             on (chordal_hold_layout)
+   3 tap preferred      off          off             off
+
+   QMK checks chordal hold before the other two. In home-row style a same-hand key
+   settles the tap-hold key as tapped; an opposite-hand (or '*') key falls through to
+   permissive hold, which makes it a hold once that other key is released. Retro tapping
+   (qsid 24), quick tap term and flow tap term stay global. */
+uint8_t qs_tap_hold_style(uint16_t keycode) {
+    if (IS_QK_LAYER_TAP(keycode))
+        return QS_tapping_lt_style;
+    if (IS_QK_MOD_TAP(keycode))
+        return QS_tapping_mt_style;
+    return QS_TAP_HOLD_STYLE_GLOBAL;
+}
+
 bool get_permissive_hold(uint16_t keycode, keyrecord_t *record) {
+    switch (qs_tap_hold_style(keycode)) {
+        case QS_TAP_HOLD_STYLE_HOLD_ON_OTHER_KEY_PRESS:
+        case QS_TAP_HOLD_STYLE_HOME_ROW:
+            return true;
+        case QS_TAP_HOLD_STYLE_TAP_PREFERRED:
+            return false;
+    }
     return QS_tapping_permissive_hold;
 }
 
 bool get_hold_on_other_key_press(uint16_t keycode, keyrecord_t *record) {
+    switch (qs_tap_hold_style(keycode)) {
+        case QS_TAP_HOLD_STYLE_HOLD_ON_OTHER_KEY_PRESS:
+            return true;
+        case QS_TAP_HOLD_STYLE_HOME_ROW:
+        case QS_TAP_HOLD_STYLE_TAP_PREFERRED:
+            return false;
+    }
     return QS_tapping_hold_on_other_key_press;
 }
 
@@ -334,6 +398,13 @@ bool get_auto_shift_no_auto_repeat(uint16_t keycode, keyrecord_t *record) {
 
 bool get_chordal_hold(uint16_t tap_hold_keycode, keyrecord_t* tap_hold_record,
                       uint16_t other_keycode, keyrecord_t* other_record) {
+    switch (qs_tap_hold_style(tap_hold_keycode)) {
+        case QS_TAP_HOLD_STYLE_HOME_ROW:
+            return get_chordal_hold_default(tap_hold_record, other_record);
+        case QS_TAP_HOLD_STYLE_HOLD_ON_OTHER_KEY_PRESS:
+        case QS_TAP_HOLD_STYLE_TAP_PREFERRED:
+            return true;
+    }
     if (QS_tapping_chordal_hold)
         return get_chordal_hold_default(tap_hold_record, other_record);
     return true;
