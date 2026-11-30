@@ -41,6 +41,7 @@ Every background, keypress animation, keycap legend layer, top-bar widget, and c
 - [Architecture Overview](docs/architecture.md)
 - [Component Compatibility](docs/compatibility.md)
 - [Releasing](docs/releasing.md)
+- [Code signing policy](CODE_SIGNING_POLICY.md) — Windows releases use free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
 ## License
 

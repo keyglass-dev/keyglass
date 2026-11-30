@@ -367,6 +367,9 @@ jobs:
     needs: [validate, ffmpeg, keyboard-bundle]
     runs-on: windows-latest
     environment: release-build
+    permissions:
+      contents: read
+      actions: read
     defaults:
       run:
         shell: bash
@@ -397,7 +400,16 @@ jobs:
         with:
           name: keyboard-bundle
           path: build/keyboard-bundle
-      - name: Toolchains, sidecars & Windows NSIS build
+      - name: Check SignPath configuration
+        id: signing
+        run: |
+          if [ -n "$SIGNPATH_API_TOKEN" ] && [ -n "$SIGNPATH_ORGANIZATION_ID" ] && [ -n "$SIGNPATH_PROJECT_SLUG" ] && [ -n "$SIGNPATH_SIGNING_POLICY_SLUG" ]; then
+            echo "sign=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::SignPath secrets/variables not configured; building unsigned Windows installer."
+            echo "sign=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Toolchains & sidecars
         run: |
           npm ci --prefix host/studio
           scripts/licenses/install-cargo-about.sh
@@ -405,27 +417,117 @@ jobs:
           host/packaging/scripts/tauri-release-config.sh --os windows --version "$VERSION" \
             --sidecars build/sidecars --keyboard-bundle build/keyboard-bundle \
             --pages-url "$PAGES_URL" -o "$RUNNER_TEMP/tauri.release.json"
-          cd host/studio
-          npm exec -- tauri build --target "$TARGET" --config "$RUNNER_TEMP/tauri.release.json"
-      - name: Collect & verify Windows installer
+
+      # Unsigned path (while SignPath is not yet configured): single build+bundle step.
+      - name: Build & bundle Windows installer (unsigned)
+        if: steps.signing.outputs.sign != 'true'
+        working-directory: host/studio
+        run: npm exec -- tauri build --target "$TARGET" --config "$RUNNER_TEMP/tauri.release.json"
+
+      # SignPath 2-stage NSIS path:
+      # SignPath Foundation signs uploaded GitHub Actions artifacts (origin-verified) and does not
+      # unpack NSIS installers, so we sign Keyglass's own executables first, bundle them into NSIS,
+      # and then sign the final NSIS setup executable. Upstream FFmpeg helpers are intentionally
+      # excluded per SignPath Foundation policy (CODE_SIGNING_POLICY.md).
+      - name: Build Windows executables (pre-signing)
+        if: steps.signing.outputs.sign == 'true'
+        working-directory: host/studio
+        run: npm exec -- tauri build --target "$TARGET" --config "$RUNNER_TEMP/tauri.release.json" --no-bundle
+      - name: Stage project-owned executables for SignPath
+        if: steps.signing.outputs.sign == 'true'
         run: |
-          mkdir -p dist
-          setup="$(find "target/${TARGET}/release/bundle/nsis" -name '*-setup.exe' | head -n 1)"
-          cp "$setup" "dist/keyglass-studio_${VERSION}_x64-setup.exe"
-          .github/scripts/check-host-installer.sh "dist/keyglass-studio_${VERSION}_x64-setup.exe"
-      - name: Sign Windows installer (SignPath, when configured)
-        if: env.SIGNPATH_API_TOKEN != '' && env.SIGNPATH_ORGANIZATION_ID != '' && env.SIGNPATH_PROJECT_SLUG != '' && env.SIGNPATH_SIGNING_POLICY_SLUG != ''
+          mkdir -p build/to-sign
+          cp "target/${TARGET}/release/keyglass-studio.exe" build/to-sign/
+          cp "build/sidecars/keyglassd-${TARGET}.exe" build/to-sign/
+          cp "build/sidecars/fluxctl-${TARGET}.exe" build/to-sign/
+          ls -l build/to-sign
+      - id: upload-exes
+        if: steps.signing.outputs.sign == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-executables-unsigned
+          path: build/to-sign
+          if-no-files-found: error
+      - name: Sign project-owned executables via SignPath
+        if: steps.signing.outputs.sign == 'true'
         uses: signpath/github-action-submit-signing-request@4a84eb4ad763290f059275786f2deed97c2c672b # v3.1
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
           signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          artifact-configuration-slug: default
-          github-artifact-id: ""
+          artifact-configuration-slug: executables
+          github-artifact-id: ${{ steps.upload-exes.outputs.artifact-id }}
           wait-for-completion: true
-          input-artifact-path: dist/keyglass-studio_${{ needs.validate.outputs.version }}_x64-setup.exe
-          output-artifact-path: dist/keyglass-studio_${{ needs.validate.outputs.version }}_x64-setup.exe
+          output-artifact-directory: build/signed-exes
+      - name: Bundle signed executables into NSIS installer
+        if: steps.signing.outputs.sign == 'true'
+        run: |
+          for f in build/to-sign/*.exe; do
+            base="$(basename "$f")"
+            [ -f "build/signed-exes/${base}" ] || { echo "SignPath returned no ${base}" >&2; exit 1; }
+          done
+          cp build/signed-exes/keyglass-studio.exe "target/${TARGET}/release/keyglass-studio.exe"
+          for name in "keyglassd-${TARGET}.exe" "fluxctl-${TARGET}.exe"; do
+            cp "build/signed-exes/${name}" "build/sidecars/${name}"
+            # Tauri also reads the target-less sidecar copy next to keyglass-studio.exe.
+            cp "build/signed-exes/${name}" "target/${TARGET}/release/${name%-"${TARGET}".exe}.exe"
+          done
+          cd host/studio
+          npm exec -- tauri bundle --target "$TARGET" --config "$RUNNER_TEMP/tauri.release.json"
+      - name: Stage NSIS installer for SignPath
+        if: steps.signing.outputs.sign == 'true'
+        run: |
+          mkdir -p build/installers
+          setup="$(find "target/${TARGET}/release/bundle/nsis" -name '*-setup.exe' | head -n 1)"
+          cp "$setup" "build/installers/keyglass-studio_${VERSION}_x64-setup.exe"
+          ls -l build/installers
+      - id: upload-installers
+        if: steps.signing.outputs.sign == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installers-unsigned
+          path: build/installers
+          if-no-files-found: error
+      - name: Sign NSIS installer via SignPath
+        if: steps.signing.outputs.sign == 'true'
+        uses: signpath/github-action-submit-signing-request@4a84eb4ad763290f059275786f2deed97c2c672b # v3.1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: installers
+          github-artifact-id: ${{ steps.upload-installers.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: build/signed-installers
+
+      - name: Collect & verify Windows installer
+        env:
+          SIGNED: ${{ steps.signing.outputs.sign }}
+        run: |
+          mkdir -p dist
+          if [ "$SIGNED" = "true" ]; then
+            setup="$(find build/signed-installers -name '*-setup.exe' | head -n 1)"
+          else
+            setup="$(find "target/${TARGET}/release/bundle/nsis" -name '*-setup.exe' | head -n 1)"
+          fi
+          cp "$setup" "dist/keyglass-studio_${VERSION}_x64-setup.exe"
+          .github/scripts/check-host-installer.sh "dist/keyglass-studio_${VERSION}_x64-setup.exe"
+      - name: Verify Windows Authenticode signatures
+        if: steps.signing.outputs.sign == 'true'
+        shell: pwsh
+        run: |
+          foreach ($f in @(
+            "build/signed-exes/keyglass-studio.exe",
+            "build/signed-exes/keyglassd-${{ env.TARGET }}.exe",
+            "build/signed-exes/fluxctl-${{ env.TARGET }}.exe",
+            "dist/keyglass-studio_${{ env.VERSION }}_x64-setup.exe"
+          )) {
+            $sig = Get-AuthenticodeSignature -FilePath $f
+            Write-Host "$f -> $($sig.Status) ($($sig.SignerCertificate.Subject))"
+            if ($sig.Status -ne 'Valid') { throw "Invalid Authenticode signature on $f: $($sig.Status)" }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-windows
