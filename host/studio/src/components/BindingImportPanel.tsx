@@ -34,7 +34,13 @@ function readExport(file: File): Promise<string> {
   });
 }
 
-export function BindingImportPanel({ moduleId, moduleSnapshot }: { moduleId: string; moduleSnapshot?: V2ModuleRecord }) {
+export function BindingImportPanel({
+  moduleId,
+  moduleSnapshot,
+}: {
+  moduleId: string;
+  moduleSnapshot?: V2ModuleRecord;
+}) {
   const titleId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const previousSnapshot = useRef(moduleSnapshot);
@@ -52,6 +58,7 @@ export function BindingImportPanel({ moduleId, moduleSnapshot }: { moduleId: str
     setActivity("loading");
   }, [activity, moduleSnapshot]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a newer snapshot restarts a load already in flight, so it can't return the older layout.
   useEffect(() => {
     if (activity !== "loading") return;
     let alive = true;

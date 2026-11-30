@@ -47,6 +47,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   const [busyOp, setBusyOp] = useState<string | null>(null);
   const [availUpdate, setAvailUpdate] = useState<ModuleUpdateInfo | null>(null);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new manifest version means the module was just updated; check again.
   useEffect(() => {
     setShowPreview(mod.manifest.category === "background" || mod.manifest.category === "effect");
     setShowLogs(false);
@@ -78,16 +79,14 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
         .then((r) => setMediaFiles(r.files))
         .catch(() => {});
     }
-  }, [mod.id, mod.manifest.settings]);
+  }, [mod.manifest.settings]);
 
   // Check which of this module's advertised `[[actions]]` are currently bound to physical QMK keys!
+  // biome-ignore lint/correctness/useExhaustiveDependencies: previewTick is this page's "settings changed" signal; recheck then.
   useEffect(() => {
     if ((mod.manifest.actions ?? []).length === 0) return;
     let alive = true;
-    void Promise.all([
-      v2Client.getBusRetained("system/actions"),
-      v2Client.getBusRetained("keyboard/resolved_keys"),
-    ])
+    void Promise.all([v2Client.getBusRetained("system/actions"), v2Client.getBusRetained("keyboard/resolved_keys")])
       .then(([saRes, rkRes]) => {
         if (!alive) return;
         const slots = (saRes.messages[0]?.payload as { slots?: Record<string, { action_id: string; keycode: number }> })
@@ -114,7 +113,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
     return () => {
       alive = false;
     };
-  }, [mod.id, mod.manifest.actions, previewTick]);
+  }, [mod.manifest.actions, previewTick]);
 
   // Surface live runtime status errors published on `modules/<id>/status` (e.g. MQTT or Local Network failures)
   useEffect(() => {
@@ -220,7 +219,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
       `Fork "${mod.manifest.name}" to an editable local module.\n\nNew local module ID (lowercase letters, numbers, hyphens):`,
       suggestedId,
     );
-    if (!newId || !newId.trim()) return;
+    if (!newId?.trim()) return;
     setBusyOp("fork");
     try {
       await v2Client.forkModule({
@@ -229,7 +228,9 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
         name: `${mod.manifest.name} (Local Fork)`,
       });
       await onUpdated();
-      setStatusMsg(`Forked to ~/.local/share/keyglass/v2/modules/local/${newId.trim()} — edit script.lua and click Reload!`);
+      setStatusMsg(
+        `Forked to ~/.local/share/keyglass/v2/modules/local/${newId.trim()} — edit script.lua and click Reload!`,
+      );
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -369,10 +370,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
       </div>
 
       {/* Deprecation / Move / Rename Banner */}
-      {(mod.manifest.deprecated ||
-        mod.manifest.moved_to ||
-        availUpdate?.deprecated ||
-        availUpdate?.moved_to) && (
+      {(mod.manifest.deprecated || mod.manifest.moved_to || availUpdate?.deprecated || availUpdate?.moved_to) && (
         <div className="kg-calm-card" style={{ marginTop: 0, borderColor: "rgba(251, 191, 36, 0.45)" }}>
           <div className="kg-calm-row">
             <div>
@@ -434,7 +432,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
       )}
 
       {/* Update Banner — ONLY shown when an actual upstream update exists! */}
-      {availUpdate && availUpdate.has_update && !availUpdate.moved_to && (
+      {availUpdate?.has_update && !availUpdate.moved_to && (
         <div className="kg-calm-card kg-disclosure-box" style={{ marginTop: 0 }}>
           <div className="kg-calm-row">
             <div>
@@ -472,7 +470,14 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
       {/* Rich Module Metadata & Community Links */}
       <div
         className="kg-muted"
-        style={{ display: "flex", flexWrap: "wrap", gap: "4px 12px", fontSize: 11, alignItems: "center", marginTop: -8 }}
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          gap: "4px 12px",
+          fontSize: 11,
+          alignItems: "center",
+          marginTop: -8,
+        }}
       >
         <span>
           By <strong>{mod.manifest.author || "Keyglass"}</strong>
@@ -653,11 +658,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
                     )}
                   </div>
                   <div style={{ display: "flex", gap: 6 }}>
-                    <button
-                      type="button"
-                      className="kg-btn-ghost"
-                      onClick={() => void handleTriggerAction(a.id)}
-                    >
+                    <button type="button" className="kg-btn-ghost" onClick={() => void handleTriggerAction(a.id)}>
                       Test
                     </button>
                     {!bound && (
@@ -719,12 +720,10 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
             <div>
               <div className="kg-group-label">Bus Wiring (Who Talks to Whom)</div>
               <div className="kg-muted" style={{ marginTop: 4 }}>
-                <strong>Subscribes:</strong>{" "}
-                {(mod.manifest.channels?.subscribes ?? []).join(", ") || "none"}
+                <strong>Subscribes:</strong> {(mod.manifest.channels?.subscribes ?? []).join(", ") || "none"}
               </div>
               <div className="kg-muted" style={{ marginTop: 2 }}>
-                <strong>Publishes:</strong>{" "}
-                {(mod.manifest.channels?.publishes ?? []).join(", ") || "none"}
+                <strong>Publishes:</strong> {(mod.manifest.channels?.publishes ?? []).join(", ") || "none"}
               </div>
               {(mod.manifest.provides ?? []).length > 0 && (
                 <div className="kg-muted" style={{ marginTop: 2 }}>
@@ -746,10 +745,15 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
           <div>
             <div className="kg-group-label">Recent Logs</div>
             {logs.length === 0 ? (
-              <div className="kg-muted" style={{ marginTop: 4 }}>No recent logs.</div>
+              <div className="kg-muted" style={{ marginTop: 4 }}>
+                No recent logs.
+              </div>
             ) : (
               <pre className="kg-logs-pre" style={{ marginTop: 4 }}>
-                {logs.slice(-30).map((l) => `[${l.level}] ${l.message}`).join("\n")}
+                {logs
+                  .slice(-30)
+                  .map((l) => `[${l.level}] ${l.message}`)
+                  .join("\n")}
               </pre>
             )}
           </div>

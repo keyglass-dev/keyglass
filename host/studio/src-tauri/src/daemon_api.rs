@@ -489,14 +489,18 @@ pub async fn v2_request(
         } else {
             Duration::from_secs(20)
         };
-        st.send_api(m, &path, body.unwrap_or_else(|| json!({})), timeout).await
+        st.send_api(m, &path, body.unwrap_or_else(|| json!({})), timeout)
+            .await
     }
 }
 
 /// Returns an authenticated loopback media streaming URL (`http://127.0.0.1:52324/v2/media/file`)
 /// so KeyGlass's WebGL2 optical glass preview can play hardware-decoded 60 FPS `<video>` cleanly!
 #[tauri::command]
-pub async fn v2_media_url(st: State<'_, DesktopState>, name: String) -> Result<String, CommandError> {
+pub async fn v2_media_url(
+    st: State<'_, DesktopState>,
+    name: String,
+) -> Result<String, CommandError> {
     let fname = name.trim();
     if fname.is_empty() || fname.contains('/') || fname.contains('\\') || fname.contains("..") {
         return Err(CommandError::local("invalid media filename"));

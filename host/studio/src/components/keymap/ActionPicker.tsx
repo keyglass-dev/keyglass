@@ -51,23 +51,10 @@ export function categoryFor(kc: number): PickerCategory {
   return "key";
 }
 
-function moduleName(id: string | undefined): string {
-  switch (id) {
-    case undefined:
-    case "":
-    case "keyglass":
-      return "Built-in";
-    case "streamdeck-bridge":
-      return "Stream Deck";
-    case "widget-prusa-connect":
-      return "Prusa Printer";
-    case "profiles":
-      return "Profiles";
-    case "ui-osd-toast":
-      return "Notifications";
-    default:
-      return id;
-  }
+/** Who provides an action: its module's manifest name, or Keyglass itself. */
+function actionSource(a: ActionSlotInfo): string {
+  if (!a.module_id || a.module_id === "keyglass") return "Built-in";
+  return a.module_name || a.module_id;
 }
 
 /** Bindable actions, in slot order (39..63 are the gamepad block, 95 is the Globe key). */
@@ -300,7 +287,7 @@ export const ActionPicker: React.FC<ActionPickerProps> = ({
           {actions.length === 0 && <span className="kg-muted">No module actions yet.</span>}
           {actions.map((a) => {
             const lbl = a.label || a.short_label || a.action_id;
-            return chip(a.keycode, lbl, { wide: true, sub: `${moduleName(a.module_id)} · ${a.mode ?? "tap"}` });
+            return chip(a.keycode, lbl, { wide: true, sub: `${actionSource(a)} · ${a.mode ?? "tap"}` });
           })}
         </div>
       )}

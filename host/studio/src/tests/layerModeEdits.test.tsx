@@ -11,7 +11,7 @@ import {
   renameActuationMode,
   renameLayer,
 } from "../components/layerModeEdits";
-import type { KeymapConfig, KeyglassConfig } from "../types/keyglass";
+import type { KeyglassConfig, KeymapConfig } from "../types/keyglass";
 import { TEST_CONFIG } from "./fixtures";
 
 afterEach(() => {
@@ -22,6 +22,13 @@ const accepted = (edit: ReturnType<typeof addLayer>) => {
   if (!edit.ok) throw new Error(`refused: ${edit.reason}`);
   return edit;
 };
+
+/** The fixture's profiles; every test here relies on TEST_CONFIG having at least two. */
+function twoProfiles(config: KeyglassConfig) {
+  const [first, second] = config.profiles ?? [];
+  if (!first || !second) throw new Error("TEST_CONFIG needs two profiles");
+  return [first, second] as const;
+}
 
 /** TEST_CONFIG with a third layer L2 that the FN layer switches to with its first key. */
 function threeLayers(): KeyglassConfig {
@@ -64,9 +71,10 @@ describe("layer edits", () => {
 
   it("deleting a layer clears keys that switch to it, moves later layers down and asks first", () => {
     const config = threeLayers();
+    const [first, second] = twoProfiles(config);
     config.profiles = [
-      { ...config.profiles![0], default_layer: 1 },
-      { ...config.profiles![1], default_layer: 2 },
+      { ...first, default_layer: 1 },
+      { ...second, default_layer: 2 },
     ];
     config.appearance.defaultTheme.stylemaps = {
       "1": { styles: { "4": { label: "FN key" } } },
@@ -117,20 +125,20 @@ describe("actuation mode edits", () => {
   });
 
   it("refuses to delete the last mode", () => {
-    const config = { ...structuredClone(TEST_CONFIG), actuationModes: [TEST_CONFIG.actuationModes![0]] };
+    const config = { ...structuredClone(TEST_CONFIG), actuationModes: TEST_CONFIG.actuationModes?.slice(0, 1) };
     const edit = deleteActuationMode(config, 0);
     expect(!edit.ok && edit.reason).toMatch(/at least one/);
   });
 
   it("deleting a mode in use moves its profiles to the first remaining mode", () => {
     const config = structuredClone(TEST_CONFIG);
-    config.actuationModes = [
-      ...(config.actuationModes ?? []),
-      { ...config.actuationModes![0], id: "third", name: "Third" },
-    ];
+    const modes = config.actuationModes ?? [];
+    if (!modes[0]) throw new Error("TEST_CONFIG needs an actuation mode");
+    config.actuationModes = [...modes, { ...modes[0], id: "third", name: "Third" }];
+    const [first, second] = twoProfiles(config);
     config.profiles = [
-      { ...config.profiles![0], actuation_mode_index: 0 },
-      { ...config.profiles![1], actuation_mode_index: 2 },
+      { ...first, actuation_mode_index: 0 },
+      { ...second, actuation_mode_index: 2 },
     ];
     const edit = accepted(deleteActuationMode(config, 0));
     expect(edit.patch.actuationModes?.map((m) => m.id)).toEqual(["gaming", "third"]);

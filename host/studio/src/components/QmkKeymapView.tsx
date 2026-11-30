@@ -293,7 +293,11 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
 
   const loadActions = useCallback(async () => {
     try {
-      const saRes = await v2Client.getBusRetained("system/actions");
+      const [saRes, modsRes] = await Promise.all([
+        v2Client.getBusRetained("system/actions"),
+        v2Client.listModules().catch(() => ({ modules: [] })),
+      ]);
+      const moduleNames = new Map(modsRes.modules.map((m) => [m.id, m.manifest.name]));
       const sa = saRes.messages[0]?.payload as
         | {
             slots?: Record<string, ActionSlotInfo>;
@@ -307,7 +311,8 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
       if (sa?.slots) {
         for (const [k, v] of Object.entries(sa.slots)) {
           const s = Number(k);
-          map[s] = { ...v, slot: s, keycode: v.keycode ?? 0x7e00 + s };
+          const moduleName = v.module_id ? moduleNames.get(v.module_id) : undefined;
+          map[s] = { ...v, slot: s, keycode: v.keycode ?? 0x7e00 + s, module_name: moduleName };
         }
       }
       setActionsBySlot(map);
@@ -988,8 +993,8 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
 
           {editorMode === "gamepad" && (
             <div className="kg-muted" style={{ marginTop: 8, fontSize: 12 }}>
-              Bind any Hall-effect key to an analog stick, trigger, or button — enable Classic HID / XInput in the{" "}
-              <strong>Analog Gamepad</strong> module to stream at 1000 Hz.
+              Bind any Hall-effect key to an analog stick, trigger, or button — turn on Classic HID in the{" "}
+              <strong>Analog Gamepad</strong> module to stream at 1000 Hz as a standard USB gamepad.
             </div>
           )}
 

@@ -3,8 +3,8 @@ import type {
   AppearanceConfig,
   AppearanceTheme,
   KeyAction,
-  KeymapConfig,
   KeyglassConfig,
+  KeymapConfig,
   ShortcutProfile,
 } from "../types/keyglass";
 

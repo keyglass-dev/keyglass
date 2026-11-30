@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  type AttachmentKind,
-  type HardwareAttachmentBay,
-  v2Client,
-  type V2ModuleRecord,
-} from "../api/v2Client";
+import { type AttachmentKind, type HardwareAttachmentBay, type V2ModuleRecord, v2Client } from "../api/v2Client";
 import { KeyboardSurface, type SurfaceKeyGeom } from "./KeyboardSurface";
 
 const ATTACHMENT_OPTIONS: Array<{ kind: AttachmentKind; label: string; opaque: boolean }> = [
@@ -38,7 +33,7 @@ function effectivePos(m: V2ModuleRecord): number | null {
 function effectiveSpan(m: V2ModuleRecord): number {
   const allowed = getSupportedSpans(m);
   const raw = m.state.slot_span ?? getDefaultSpan(m);
-  return allowed.includes(raw) ? raw : allowed[0] ?? 1.0;
+  return allowed.includes(raw) ? raw : (allowed[0] ?? 1.0);
 }
 
 function fmtSpan(span: number): string {
@@ -50,12 +45,10 @@ function fmtSpan(span: number): string {
 interface PlacedItem {
   mod: V2ModuleRecord;
   startHalf: number; // integer 0..(totalHalf - 1)
-  spanHalf: number;  // integer 1..totalHalf
+  spanHalf: number; // integer 1..totalHalf
 }
 
-type TrackSegment =
-  | { kind: "widget"; item: PlacedItem }
-  | { kind: "empty"; startHalf: number; spanHalf: number };
+type TrackSegment = { kind: "widget"; item: PlacedItem } | { kind: "empty"; startHalf: number; spanHalf: number };
 
 export function TopBarDockTab({
   keys = [],
@@ -91,9 +84,7 @@ export function TopBarDockTab({
   const handleBayAttachmentChange = async (bayIndex: number, kind: AttachmentKind) => {
     const opt = ATTACHMENT_OPTIONS.find((o) => o.kind === kind) ?? ATTACHMENT_OPTIONS[0];
     const nextBays = bays.map((b, i) =>
-      i === bayIndex
-        ? { ...b, pos: i, span: 1, kind: opt.kind, opaque: opt.opaque, label: opt.label }
-        : b,
+      i === bayIndex ? { ...b, pos: i, span: 1, kind: opt.kind, opaque: opt.opaque, label: opt.label } : b,
     );
     setBays(nextBays);
     try {
@@ -230,9 +221,7 @@ export function TopBarDockTab({
     if (!dock) return;
     setModules((prev) =>
       prev.map((m) =>
-        m.id === dock.id
-          ? { ...m, state: { ...m.state, config: { ...m.state.config, [key]: value } } }
-          : m,
+        m.id === dock.id ? { ...m, state: { ...m.state, config: { ...m.state.config, [key]: value } } } : m,
       ),
     );
     try {
@@ -310,9 +299,7 @@ export function TopBarDockTab({
   const handleWidgetSetting = async (mod: V2ModuleRecord, key: string, value: unknown) => {
     setModules((prev) =>
       prev.map((m) =>
-        m.id === mod.id
-          ? { ...m, state: { ...m.state, config: { ...m.state.config, [key]: value } } }
-          : m,
+        m.id === mod.id ? { ...m, state: { ...m.state, config: { ...m.state.config, [key]: value } } } : m,
       ),
     );
     try {
@@ -327,7 +314,9 @@ export function TopBarDockTab({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+      <div
+        style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}
+      >
         <div>
           <h2 style={{ margin: 0 }}>Top Bar Layout</h2>
           <p style={{ margin: "4px 0 0", opacity: 0.72, fontSize: 13 }}>
@@ -426,10 +415,7 @@ export function TopBarDockTab({
       >
         <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
           <strong>Grid Slots</strong>
-          <select
-            value={String(slotCount)}
-            onChange={(e) => void handleDockSetting("slot_count", e.target.value)}
-          >
+          <select value={String(slotCount)} onChange={(e) => void handleDockSetting("slot_count", e.target.value)}>
             <option value="4">4 Slots (8 half-slots)</option>
             <option value="3">3 Slots (6 half-slots)</option>
             <option value="2">2 Slots (4 half-slots)</option>
@@ -475,47 +461,61 @@ export function TopBarDockTab({
               const maxHalfHere = maxContiguousFrom(item.startHalf, mod.id);
               const canMoveLeft = item.startHalf > 0 && halfOwner[item.startHalf - 1] === null;
               const canMoveRight =
-                item.startHalf + item.spanHalf < totalHalf &&
-                halfOwner[item.startHalf + item.spanHalf] === null;
+                item.startHalf + item.spanHalf < totalHalf && halfOwner[item.startHalf + item.spanHalf] === null;
               const isSelected = selectedMod?.id === mod.id;
 
               return (
                 <div
                   key={mod.id}
-                  onClick={() => setSelectedId(mod.id)}
                   style={{
                     gridColumn: `span ${item.spanHalf}`,
                     padding: 12,
                     borderRadius: 12,
-                    border: isSelected
-                      ? "1px solid #4de1ff"
-                      : "1px solid rgba(255,255,255,0.14)",
-                    background: isSelected
-                      ? "rgba(77, 225, 255, 0.10)"
-                      : "rgba(22, 28, 42, 0.85)",
+                    border: isSelected ? "1px solid #4de1ff" : "1px solid rgba(255,255,255,0.14)",
+                    background: isSelected ? "rgba(77, 225, 255, 0.10)" : "rgba(22, 28, 42, 0.85)",
                     display: "flex",
                     flexDirection: "column",
                     gap: 8,
-                    cursor: "pointer",
                     minWidth: 0,
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 6 }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    <button
+                      type="button"
+                      aria-pressed={isSelected}
+                      title={`Select ${mod.manifest.name}`}
+                      onClick={() => setSelectedId(mod.id)}
+                      style={{
+                        minWidth: 0,
+                        flex: 1,
+                        padding: 0,
+                        border: "none",
+                        background: "none",
+                        color: "inherit",
+                        font: "inherit",
+                        textAlign: "left",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <div
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 13,
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
                         {mod.manifest.name}
                       </div>
                       <div style={{ fontSize: 11, opacity: 0.65 }}>
                         {isSingleton(mod) ? "Singleton" : "Multi"} · {fmtSpan(item.spanHalf / 2)} slot
                       </div>
-                    </div>
+                    </button>
                     <button
                       type="button"
                       title="Remove from Top Bar"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleRemoveWidget(mod);
-                      }}
+                      onClick={() => void handleRemoveWidget(mod)}
                       style={{ padding: "2px 7px", fontSize: 11 }}
                     >
                       ✕
@@ -523,7 +523,7 @@ export function TopBarDockTab({
                   </div>
 
                   {/* Supported Width Span Pills (ONLY spans declared by this module!) */}
-                  <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
+                  <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
                     {supported.map((sp) => {
                       const spHalf = Math.round(sp * 2);
                       const active = spHalf === item.spanHalf;
@@ -603,9 +603,7 @@ export function TopBarDockTab({
                   minWidth: 0,
                 }}
               >
-                <div style={{ fontSize: 11, opacity: 0.65 }}>
-                  Open ({fmtSpan(seg.spanHalf / 2)} slot)
-                </div>
+                <div style={{ fontSize: 11, opacity: 0.65 }}>Open ({fmtSpan(seg.spanHalf / 2)} slot)</div>
                 <select
                   aria-label={`Add widget at position ${seg.startHalf / 2}`}
                   value=""
@@ -657,8 +655,11 @@ export function TopBarDockTab({
             <div>
               <strong>{selectedMod.manifest.name}</strong>
               <span style={{ fontSize: 12, opacity: 0.65, marginLeft: 8 }}>
-                Supports: {getSupportedSpans(selectedMod).map((s) => `${fmtSpan(s)} slot`).join(", ")} ·{" "}
-                {isSingleton(selectedMod) ? "Singleton widget" : "Multi-instance"}
+                Supports:{" "}
+                {getSupportedSpans(selectedMod)
+                  .map((s) => `${fmtSpan(s)} slot`)
+                  .join(", ")}{" "}
+                · {isSingleton(selectedMod) ? "Singleton widget" : "Multi-instance"}
               </span>
             </div>
           </div>

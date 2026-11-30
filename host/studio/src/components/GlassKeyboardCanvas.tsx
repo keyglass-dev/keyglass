@@ -380,7 +380,8 @@ export const GlassKeyboardCanvas: React.FC<GlassKeyboardCanvasProps> = ({
     gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
 
     const makeTex = () => {
-      const t = gl.createTexture()!;
+      const t = gl.createTexture();
+      if (!t) return null;
       gl.bindTexture(gl.TEXTURE_2D, t);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -393,6 +394,11 @@ export const GlassKeyboardCanvas: React.FC<GlassKeyboardCanvasProps> = ({
     const texVideo = makeTex();
     const texOverlay = makeTex();
     const texGlass = makeTex();
+    if (!texVideo || !texOverlay || !texGlass) {
+      console.error("GlassKeyboardCanvas: could not create textures (WebGL context lost?)");
+      setWebglFailed(true);
+      return;
+    }
 
     const state = {
       gl,
@@ -436,6 +442,7 @@ export const GlassKeyboardCanvas: React.FC<GlassKeyboardCanvasProps> = ({
       }
 
       gl.viewport(0, 0, canvas.width, canvas.height);
+      // biome-ignore lint/correctness/useHookAtTopLevel: WebGL's useProgram, not a React hook.
       gl.useProgram(prog);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, state.texVideo);
@@ -478,6 +485,7 @@ export const GlassKeyboardCanvas: React.FC<GlassKeyboardCanvasProps> = ({
   }, [keys]);
 
   // Poll crisp transparent overlay (key legends + top bar widgets + toasts) + active background media name
+  // biome-ignore lint/correctness/useExhaustiveDependencies: previewTick is the caller's "something changed" signal; refresh at once.
   useEffect(() => {
     let alive = true;
     const refreshOverlay = async () => {
@@ -584,12 +592,7 @@ export const GlassKeyboardCanvas: React.FC<GlassKeyboardCanvasProps> = ({
         crossOrigin="anonymous"
         style={{ position: "fixed", width: 1, height: 1, opacity: 0.001, pointerEvents: "none" }}
       />
-      <canvas
-        ref={canvasRef}
-        width={1920}
-        height={1080}
-        className="kb-surface-preview-img"
-      />
+      <canvas ref={canvasRef} width={1920} height={1080} className="kb-surface-preview-img" />
     </>
   );
 };

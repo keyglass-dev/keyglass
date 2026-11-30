@@ -64,6 +64,8 @@ export interface ActionSlotInfo {
   keycode: number;
   action_id: string;
   module_id?: string;
+  /** The owning module's manifest name. Studio adds this from the module list; the daemon doesn't send it. */
+  module_name?: string;
   label?: string;
   short_label?: string;
   icon?: string;

@@ -52,6 +52,15 @@ const CATEGORY_TABS = [
   { id: "host_service", label: "Integrations" },
 ] as const;
 
+type CategoryTab = (typeof CATEGORY_TABS)[number]["id"];
+
+/** Whether a module belongs under a store tab. "Keymaps & Legends" spans categories: it's the `keys` tag. */
+function inCategoryTab(tab: CategoryTab, category: string, tags: readonly string[] | undefined): boolean {
+  if (tab === "all") return true;
+  if (tab === "keys") return (tags ?? []).includes("keys");
+  return category === tab;
+}
+
 const MaturityBadge: React.FC<{ maturity?: string; deprecated?: boolean }> = ({ maturity, deprecated }) => {
   const m = (maturity || (deprecated ? "deprecated" : "stable")).toLowerCase();
   if (m === "stable" && !deprecated) return null;
@@ -103,14 +112,10 @@ const MaturityBadge: React.FC<{ maturity?: string; deprecated?: boolean }> = ({ 
   );
 };
 
-export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({
-  modules,
-  onUpdated,
-  onOpenModule,
-}) => {
+export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({ modules, onUpdated, onOpenModule }) => {
   const [subTab, setSubTab] = useState<"installed" | "browse" | "lists">("installed");
   const [search, setSearch] = useState("");
-  const [catFilter, setCatFilter] = useState<string>("all");
+  const [catFilter, setCatFilter] = useState<CategoryTab>("all");
   const [listFilter, setListFilter] = useState<string>("all");
   const [sourceInput, setSourceInput] = useState("");
   const [lists, setLists] = useState<CuratedListSubscription[]>([]);
@@ -203,11 +208,7 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({
     const q = search.trim().toLowerCase();
     return modules
       .filter((m) => {
-        if (catFilter === "keys") {
-          if (!m.id.startsWith("keys-") && !(m.manifest.tags ?? []).includes("keys")) return false;
-        } else if (catFilter !== "all" && m.manifest.category !== catFilter) {
-          return false;
-        }
+        if (!inCategoryTab(catFilter, m.manifest.category, m.manifest.tags)) return false;
         if (!q) return true;
         return (
           m.manifest.name.toLowerCase().includes(q) ||
@@ -231,11 +232,7 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({
       const isRetired = e.deprecated || e.maturity === "deprecated" || e.maturity === "abandoned";
       if (isRetired && !q) return false;
       if (listFilter !== "all" && e.listId !== listFilter) return false;
-      if (catFilter === "keys") {
-        if (!e.id.startsWith("keys-") && !(e.tags ?? []).includes("keys")) return false;
-      } else if (catFilter !== "all" && e.category !== catFilter) {
-        return false;
-      }
+      if (!inCategoryTab(catFilter, e.category, e.tags)) return false;
       if (!q) return true;
       return (
         e.name.toLowerCase().includes(q) ||
@@ -298,11 +295,7 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({
         );
         return;
       }
-      const res = await v2Client.installModule(
-        pendingDisclosure.source,
-        true,
-        pendingDisclosure.inspectToken,
-      );
+      const res = await v2Client.installModule(pendingDisclosure.source, true, pendingDisclosure.inspectToken);
       const installedId = res.preview.disclosure.module_id;
       const verb = pendingDisclosure.isUpdate ? "Updated" : "Installed & enabled";
       setPendingDisclosure(null);
@@ -441,14 +434,16 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({
               lineHeight: 1.45,
             }}
           >
-            <strong style={{ color: "#fbbf24" }}>Only install modules you trust or that the community has reviewed.</strong>{" "}
+            <strong style={{ color: "#fbbf24" }}>
+              Only install modules you trust or that the community has reviewed.
+            </strong>{" "}
             Modules run on your keyboard and/or computer — a malicious module with keyboard input, host, or network
             permissions could potentially log keystrokes or send data off your device.
           </div>
           {pendingDisclosure.disclosure.warnings && pendingDisclosure.disclosure.warnings.length > 0 && (
             <ul style={{ margin: "8px 0 6px 18px", padding: 0, fontSize: 12, color: "#fde68a" }}>
-              {pendingDisclosure.disclosure.warnings.map((w, i) => (
-                <li key={i}>{w}</li>
+              {pendingDisclosure.disclosure.warnings.map((w) => (
+                <li key={w}>{w}</li>
               ))}
             </ul>
           )}
@@ -501,11 +496,7 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({
             ))}
           </div>
           {subTab === "browse" && lists.length > 1 && (
-            <select
-              value={listFilter}
-              onChange={(e) => setListFilter(e.target.value)}
-              style={{ minWidth: 160 }}
-            >
+            <select value={listFilter} onChange={(e) => setListFilter(e.target.value)} style={{ minWidth: 160 }}>
               <option value="all">All Lists ({lists.length})</option>
               {lists.map((l) => (
                 <option key={l.id} value={l.id}>
@@ -522,11 +513,7 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({
             onChange={(e) => setSearch(e.target.value)}
           />
           {subTab === "installed" && (
-            <button
-              type="button"
-              className="kg-btn-ghost"
-              onClick={() => setShowCreateLocal((v) => !v)}
-            >
+            <button type="button" className="kg-btn-ghost" onClick={() => setShowCreateLocal((v) => !v)}>
               + New Local Module
             </button>
           )}
@@ -538,8 +525,8 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({
         <div className="kg-calm-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <strong>Create a New Local Module</strong>
           <div className="kg-muted" style={{ fontSize: 12 }}>
-            Scaffolds a hot-reloading module under <code>~/.local/share/keyglass/v2/modules/local/&lt;id&gt;/</code>.
-            Or open any existing module and click <strong>Fork to Local</strong> to customize it.
+            Scaffolds a hot-reloading module under <code>~/.local/share/keyglass/v2/modules/local/&lt;id&gt;/</code>. Or
+            open any existing module and click <strong>Fork to Local</strong> to customize it.
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <input
@@ -580,35 +567,39 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({
           <div className="kg-store-grid">
             {filteredInstalled.map((m) => {
               const upd = updatesById[m.id];
+              const movedTo = upd?.moved_to;
               const supportUrl = m.manifest.support_url || m.manifest.issues_url;
               return (
                 <div key={m.id} className="kg-calm-card kg-store-item">
                   <div className="kg-calm-row">
                     <div>
                       <strong>{m.manifest.name}</strong>
-                      <MaturityBadge maturity={upd?.maturity || m.manifest.maturity} deprecated={m.manifest.deprecated} />{" "}
+                      <MaturityBadge
+                        maturity={upd?.maturity || m.manifest.maturity}
+                        deprecated={m.manifest.deprecated}
+                      />{" "}
                       <span className="kg-muted" style={{ fontSize: 11 }}>
                         v{m.manifest.version} · {m.tier === "bundled" ? "Core" : m.tier} ·{" "}
                         {m.manifest.host_requirement === "none" ? "Sandboxed" : "Host Helper"}
                       </span>
                     </div>
                     <div style={{ display: "flex", gap: 6 }}>
-                      {upd?.moved_to && (
+                      {upd && movedTo && (
                         <button
                           type="button"
                           className="kg-btn-primary"
                           disabled={inspecting}
                           onClick={() =>
-                            void handleInspectSource(upd.moved_to!, {
+                            void handleInspectSource(movedTo, {
                               migrateFromId: m.id,
-                              changelog: upd.deprecation_message || `Moved to ${upd.replaced_by || upd.moved_to}`,
+                              changelog: upd.deprecation_message || `Moved to ${upd.replaced_by || movedTo}`,
                             })
                           }
                         >
                           Migrate{upd.replaced_by ? ` → ${upd.replaced_by}` : ""}
                         </button>
                       )}
-                      {upd && upd.has_update && !upd.moved_to && (
+                      {upd?.has_update && !upd.moved_to && (
                         <button
                           type="button"
                           className="kg-btn-primary"
@@ -650,7 +641,10 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({
                       Update notes (v{upd.available_version}): {upd.changelog}
                     </div>
                   )}
-                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: 11, marginTop: 6 }} className="kg-muted">
+                  <div
+                    style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: 11, marginTop: 6 }}
+                    className="kg-muted"
+                  >
                     {m.manifest.author && <span>By {m.manifest.author}</span>}
                     {m.manifest.license && <span>{m.manifest.license}</span>}
                     {m.manifest.repository && (
@@ -721,101 +715,100 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({
       )}
 
       {/* TAB 2: Browse Subscribed Registries (Keyglass Official + Community Taps) */}
-      {subTab === "browse" && (
-        <>
-          {loadingCatalog && catalogEntries.length === 0 ? (
-            <div className="kg-muted">Loading subscribed module registries…</div>
-          ) : filteredCatalog.length === 0 ? (
-            <div className="kg-calm-card kg-muted">
-              No modules found in subscribed registries. Add a registry list under{" "}
-              <strong>Lists &amp; Direct Install</strong>.
-            </div>
-          ) : (
-            <div className="kg-store-grid">
-              {filteredCatalog.map((e) => {
-                const existing = installedById.get(e.id);
-                const upd = updatesById[e.id];
-                return (
-                  <div key={`${e.listId}:${e.id}`} className="kg-calm-card kg-store-item">
-                    <div className="kg-calm-row">
-                      <div>
-                        <strong>{e.name}</strong>
-                        <MaturityBadge maturity={e.maturity} deprecated={e.deprecated} />{" "}
-                        <span className="kg-muted" style={{ fontSize: 11 }}>
-                          v{e.version} · {e.listName || "Registry"} ·{" "}
-                          {e.runs_host_process ? "Host Helper" : "Sandboxed"}
-                        </span>
-                      </div>
-                      <div style={{ display: "flex", gap: 6 }}>
-                        {existing ? (
-                          <>
-                            {upd && (
-                              <button
-                                type="button"
-                                className="kg-btn-primary"
-                                disabled={inspecting}
-                                onClick={() =>
-                                  void handleInspectSource(e.source, { isUpdate: true, changelog: e.changelog })
-                                }
-                              >
-                                Update v{existing.manifest.version} → v{e.version}
-                              </button>
-                            )}
-                            <button type="button" className="kg-btn-ghost" onClick={() => onOpenModule(existing.id)}>
-                              Open
+      {subTab === "browse" &&
+        (loadingCatalog && catalogEntries.length === 0 ? (
+          <div className="kg-muted">Loading subscribed module registries…</div>
+        ) : filteredCatalog.length === 0 ? (
+          <div className="kg-calm-card kg-muted">
+            No modules found in subscribed registries. Add a registry list under{" "}
+            <strong>Lists &amp; Direct Install</strong>.
+          </div>
+        ) : (
+          <div className="kg-store-grid">
+            {filteredCatalog.map((e) => {
+              const existing = installedById.get(e.id);
+              const upd = updatesById[e.id];
+              return (
+                <div key={`${e.listId}:${e.id}`} className="kg-calm-card kg-store-item">
+                  <div className="kg-calm-row">
+                    <div>
+                      <strong>{e.name}</strong>
+                      <MaturityBadge maturity={e.maturity} deprecated={e.deprecated} />{" "}
+                      <span className="kg-muted" style={{ fontSize: 11 }}>
+                        v{e.version} · {e.listName || "Registry"} · {e.runs_host_process ? "Host Helper" : "Sandboxed"}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {existing ? (
+                        <>
+                          {upd && (
+                            <button
+                              type="button"
+                              className="kg-btn-primary"
+                              disabled={inspecting}
+                              onClick={() =>
+                                void handleInspectSource(e.source, { isUpdate: true, changelog: e.changelog })
+                              }
+                            >
+                              Update v{existing.manifest.version} → v{e.version}
                             </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            className="kg-btn-primary"
-                            disabled={inspecting}
-                            onClick={() => void handleInspectSource(e.source)}
-                          >
-                            {inspecting ? "Inspecting…" : "Install"}
+                          )}
+                          <button type="button" className="kg-btn-ghost" onClick={() => onOpenModule(existing.id)}>
+                            Open
                           </button>
-                        )}
-                      </div>
-                    </div>
-                    <div className="kg-muted" style={{ fontSize: 12, marginTop: 6 }}>
-                      {e.description}
-                    </div>
-                    {e.changelog && (
-                      <div className="kg-muted" style={{ fontSize: 11, marginTop: 4 }}>
-                        v{e.version}: {e.changelog}
-                      </div>
-                    )}
-                    <div style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: 11, marginTop: 6 }} className="kg-muted">
-                      {e.author && <span>By {e.author}</span>}
-                      {e.license && <span>{e.license}</span>}
-                      {e.homepage && (
-                        <a href={e.homepage} target="_blank" rel="noreferrer" style={{ color: "#7dd3fc" }}>
-                          Homepage ↗
-                        </a>
-                      )}
-                      {e.repository && (
-                        <a href={e.repository} target="_blank" rel="noreferrer" style={{ color: "#7dd3fc" }}>
-                          Source ↗
-                        </a>
-                      )}
-                      {e.support_url && (
-                        <a href={e.support_url} target="_blank" rel="noreferrer" style={{ color: "#7dd3fc" }}>
-                          Support ↗
-                        </a>
-                      )}
-                      {e.discord_url && (
-                        <a href={e.discord_url} target="_blank" rel="noreferrer" style={{ color: "#a5b4fc" }}>
-                          Discord ↗
-                        </a>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="kg-btn-primary"
+                          disabled={inspecting}
+                          onClick={() => void handleInspectSource(e.source)}
+                        >
+                          {inspecting ? "Inspecting…" : "Install"}
+                        </button>
                       )}
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </>
-      )}
+                  <div className="kg-muted" style={{ fontSize: 12, marginTop: 6 }}>
+                    {e.description}
+                  </div>
+                  {e.changelog && (
+                    <div className="kg-muted" style={{ fontSize: 11, marginTop: 4 }}>
+                      v{e.version}: {e.changelog}
+                    </div>
+                  )}
+                  <div
+                    style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: 11, marginTop: 6 }}
+                    className="kg-muted"
+                  >
+                    {e.author && <span>By {e.author}</span>}
+                    {e.license && <span>{e.license}</span>}
+                    {e.homepage && (
+                      <a href={e.homepage} target="_blank" rel="noreferrer" style={{ color: "#7dd3fc" }}>
+                        Homepage ↗
+                      </a>
+                    )}
+                    {e.repository && (
+                      <a href={e.repository} target="_blank" rel="noreferrer" style={{ color: "#7dd3fc" }}>
+                        Source ↗
+                      </a>
+                    )}
+                    {e.support_url && (
+                      <a href={e.support_url} target="_blank" rel="noreferrer" style={{ color: "#7dd3fc" }}>
+                        Support ↗
+                      </a>
+                    )}
+                    {e.discord_url && (
+                      <a href={e.discord_url} target="_blank" rel="noreferrer" style={{ color: "#a5b4fc" }}>
+                        Discord ↗
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ))}
 
       {/* TAB 3: Subscribed Module Lists ("Taps") + Direct Install + Local Authoring Guide */}
       {subTab === "lists" && (
@@ -919,8 +912,8 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({
           <div className="kg-calm-card" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <div className="kg-row-title">Developing &amp; Forking Local Modules</div>
             <div className="kg-muted" style={{ fontSize: 12 }}>
-              • <strong>Create a new module:</strong> Click <strong>+ New Local Module</strong> under{" "}
-              <em>Installed</em> (or run <code>fluxctl modules create my-mod --category widget</code>).
+              • <strong>Create a new module:</strong> Click <strong>+ New Local Module</strong> under <em>Installed</em>{" "}
+              (or run <code>fluxctl modules create my-mod --category widget</code>).
               <br />• <strong>Customize any existing module:</strong> Open the module and click{" "}
               <strong>Fork to Local</strong> (or run <code>fluxctl modules fork &lt;id&gt; &lt;new-id&gt;</code>).
               <br />• <strong>Fast edit loop:</strong> Edit files in{" "}

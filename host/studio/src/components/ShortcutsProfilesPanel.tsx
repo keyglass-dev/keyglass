@@ -6,8 +6,8 @@ import type {
   AppProfileRule,
   AssetCatalog,
   InstalledAppInfo,
-  KeymapConfig,
   KeyglassConfig,
+  KeymapConfig,
   ShortcutPackRow,
 } from "../types/keyglass";
 import { humanKeyName } from "../types/keyglass";

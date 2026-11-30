@@ -279,10 +279,7 @@ export const KeycapsTab: React.FC<KeycapsTabProps> = ({ pickFile, initialKey }) 
   );
   const describe: DescribeContext = useMemo(() => ({ resolver, keyName }), [resolver, keyName]);
 
-  const customRules = useMemo(
-    () => customProviderRules({ rules: rows }, resolver),
-    [rows, resolver],
-  );
+  const customRules = useMemo(() => customProviderRules({ rules: rows }, resolver), [rows, resolver]);
   const faces = useMemo(
     () =>
       resolveFaces(providers, {
@@ -386,7 +383,6 @@ export const KeycapsTab: React.FC<KeycapsTabProps> = ({ pickFile, initialKey }) 
     commitRows(applyOverrides(rows, nextByKey, nextByAction, nameFor));
     setStatus(message);
   };
-
 
   const focusAction = actionsByKc[resolvedKeycodes[focusKey]];
   const focusName = keyName(focusKey);

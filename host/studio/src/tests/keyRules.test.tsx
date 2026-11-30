@@ -84,7 +84,13 @@ function stubDaemon(config: Record<string, unknown>) {
             holdNextModules.release = resolve;
           });
           return Response.json({
-            modules: [{ id: "keys-custom", manifest: { id: "keys-custom", name: "Custom Legends", settings: [] }, state: snapshot }],
+            modules: [
+              {
+                id: "keys-custom",
+                manifest: { id: "keys-custom", name: "Custom Legends", settings: [] },
+                state: snapshot,
+              },
+            ],
             modules_rev: 1,
           });
         }
@@ -165,7 +171,8 @@ it("builds a rule from keys picked on the keyboard", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Hide legend" }));
 
   await waitFor(() => expect(daemon.rules()).toHaveLength(1));
-  expect(daemon.rules()[0]).toMatchObject({ keys: "KC_CAPS_LOCK, A", layer: "0", hide: "legend", enabled: true });
+  // The live keymap binds Caps as KC_CAPS_LOCK, an alias of KC_CAPS, so the plain short name is safe to write.
+  expect(daemon.rules()[0]).toMatchObject({ keys: "Caps, A", layer: "0", hide: "legend", enabled: true });
   // Said back in words, in the list and in the editor.
   expect(screen.getAllByText("On Caps and A, on layer 0: hide the legend (markers stay).").length).toBeGreaterThan(0);
   // The map shows the legend gone and the layer-tap marker kept.
@@ -217,9 +224,9 @@ it("adds a bus condition in plain words", async () => {
       condition_value: "Dim",
     }),
   );
-  expect(screen.getAllByText(/^On F2, on layer 0, when home\/bedroom → scene is "Dim": glow in #ffd166\.$/).length).toBeGreaterThan(
-    0,
-  );
+  expect(
+    screen.getAllByText(/^On F2, on layer 0, when home\/bedroom → scene is "Dim": glow in #ffd166\.$/).length,
+  ).toBeGreaterThan(0);
 });
 
 it("reorders, disables and deletes rules; later rows win", async () => {
@@ -310,13 +317,23 @@ it("puts a quick override in the rules list, as a patch that hides only the lege
   // It's an ordinary rule after the existing one (so it wins), visible in the list.
   await waitFor(() => expect(daemon.rules()).toHaveLength(2));
   expect(daemon.rules()[0]).toEqual({ keys: "Esc", glow: "soft" });
-  expect(daemon.rules()[1]).toMatchObject({ override: "key:0:46", keys: "#46", layer: "0", hide: "legend", backdrop: "#123456" });
+  expect(daemon.rules()[1]).toMatchObject({
+    override: "key:0:46",
+    keys: "#46",
+    layer: "0",
+    hide: "legend",
+    backdrop: "#123456",
+  });
   expect(within(screen.getByRole("list", { name: "Your rules" })).getAllByRole("listitem")).toHaveLength(2);
   await waitFor(() => expect(keyButton(board, "Caps").textContent).toBe("L2"));
 });
 
 it("moves older overrides into the rules list", async () => {
-  const daemon = stubDaemon({ rules: [{ keys: "Esc", glow: "soft" }], by_key: { "0:47": { hide: true } }, by_action: {} });
+  const daemon = stubDaemon({
+    rules: [{ keys: "Esc", glow: "soft" }],
+    by_key: { "0:47": { hide: true } },
+    by_action: {},
+  });
   await openTab();
   await waitFor(() => expect(daemon.rules()).toHaveLength(2));
   expect(daemon.rules()[0]).toMatchObject({ override: "key:0:47", keys: "#47", layer: "0", hide: "legend" });
@@ -349,7 +366,9 @@ it("keeps a rule added while a refresh was already on its way", async () => {
 
     // The new rule is still there, and the next one adds to it rather than replacing it.
     fireEvent.click(keyButton(board, "A"));
-    fireEvent.click(within(screen.getByRole("group", { name: "New rule" })).getByRole("button", { name: "Hide legend" }));
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "New rule" })).getByRole("button", { name: "Hide legend" }),
+    );
     await waitFor(() => expect(daemon.rules()).toHaveLength(2));
     expect(daemon.rules().map((r) => r.hide)).toEqual(["all", "legend"]);
   } finally {

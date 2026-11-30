@@ -1,10 +1,6 @@
 import type React from "react";
 import { useCallback, useEffect, useState } from "react";
-import {
-  type StreamDeckButton,
-  type StreamDeckPluginInfo,
-  v2Client,
-} from "../api/v2Client";
+import { type StreamDeckButton, type StreamDeckPluginInfo, v2Client } from "../api/v2Client";
 
 interface StreamDeckViewProps {
   pickFile?: (title: string, extensions?: string[]) => Promise<string | null>;
@@ -62,11 +58,7 @@ const BUILTIN_ACTIONS: Array<{
   },
 ];
 
-export const StreamDeckView: React.FC<StreamDeckViewProps> = ({
-  pickFile,
-  pickFolder,
-  onOpenKeymap,
-}) => {
+export const StreamDeckView: React.FC<StreamDeckViewProps> = ({ pickFile, pickFolder, onOpenKeymap }) => {
   const [plugins, setPlugins] = useState<StreamDeckPluginInfo[]>([]);
   const [elgatoDetected, setElgatoDetected] = useState<StreamDeckPluginInfo[]>([]);
   const [buttons, setButtons] = useState<StreamDeckButton[]>([]);
@@ -223,23 +215,21 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({
   };
 
   const selected = buttons.find((b) => b.id === selectedBtnId) ?? buttons[0] ?? null;
-  const selectedPlugin = selected ? plugins.find((p) => p.id === selected.plugin_id) ?? null : null;
+  const selectedPlugin = selected ? (plugins.find((p) => p.id === selected.plugin_id) ?? null) : null;
 
   // Load real Elgato Property Inspector HTML URL whenever a `.sdPlugin` button is selected!
+  const buttonId = selected?.id;
+  const actionUuid = selected?.action_uuid;
+  const pluginId = selectedPlugin?.id;
+  const inspectorPath = selectedPlugin?.property_inspector;
   useEffect(() => {
     let alive = true;
-    if (!selected || !selectedPlugin?.property_inspector || wsPort <= 0) {
+    if (buttonId === undefined || actionUuid === undefined || pluginId === undefined || !inspectorPath || wsPort <= 0) {
       setPiUrl(null);
       return;
     }
     void v2Client
-      .getStreamDeckPiUrl(
-        selectedPlugin.id,
-        selectedPlugin.property_inspector,
-        wsPort,
-        selected.id,
-        selected.action_uuid,
-      )
+      .getStreamDeckPiUrl(pluginId, inspectorPath, wsPort, buttonId, actionUuid)
       .then((url) => {
         if (alive) setPiUrl(url);
       })
@@ -249,7 +239,7 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({
     return () => {
       alive = false;
     };
-  }, [selected?.id, selected?.action_uuid, selectedPlugin?.id, selectedPlugin?.property_inspector, wsPort]);
+  }, [buttonId, actionUuid, pluginId, inspectorPath, wsPort]);
 
   return (
     <div className="kg-module-page">
@@ -267,12 +257,7 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({
           >
             {importing ? "Importing…" : "+ Import .streamDeckPlugin"}
           </button>
-          <button
-            type="button"
-            className="kg-btn-ghost"
-            disabled={importing}
-            onClick={() => void handleImportFolder()}
-          >
+          <button type="button" className="kg-btn-ghost" disabled={importing} onClick={() => void handleImportFolder()}>
             Import .sdPlugin Folder…
           </button>
         </div>
@@ -280,8 +265,8 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({
 
       <p className="kg-page-desc">
         Import real Elgato Stream Deck plugins or create native live buttons, then bind each button to{" "}
-        <strong>any physical key on any QMK layer</strong> (Base, Fn, Gaming, Layer 3+) in QMK Keymap. Switching
-        layers automatically swaps your Stream Deck keycaps.
+        <strong>any physical key on any QMK layer</strong> (Base, Fn, Gaming, Layer 3+) in QMK Keymap. Switching layers
+        automatically swaps your Stream Deck keycaps.
       </p>
 
       {/* Auto-detected Elgato plugins already on this Mac */}
@@ -355,7 +340,10 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({
             </div>
 
             {selected && (
-              <div className="kg-settings-stack" style={{ paddingLeft: 12, borderLeft: "1px solid rgba(255,255,255,0.06)" }}>
+              <div
+                className="kg-settings-stack"
+                style={{ paddingLeft: 12, borderLeft: "1px solid rgba(255,255,255,0.06)" }}
+              >
                 <div className="kg-calm-row" style={{ flexWrap: "wrap" }}>
                   <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                     <strong>{selected.title}</strong>
@@ -589,9 +577,7 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({
               <div className="kg-chip-grid">
                 {pl.actions.map((a) => {
                   const uuidSlug = a.uuid.replace(/[^A-Za-z0-9]/g, "_");
-                  const defaultMedia = a.icon?.toLowerCase().endsWith(".png")
-                    ? `sd_${pl.id}_${uuidSlug}.png`
-                    : null;
+                  const defaultMedia = a.icon?.toLowerCase().endsWith(".png") ? `sd_${pl.id}_${uuidSlug}.png` : null;
                   return (
                     <button
                       key={a.uuid}
@@ -621,7 +607,9 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({
               key={a.uuid}
               type="button"
               className="kg-kc-chip kg-kc-wide"
-              onClick={() => handleAddButton("builtin", a.uuid, a.defaultTitle, a.defaultColor, null, a.defaultSettings)}
+              onClick={() =>
+                handleAddButton("builtin", a.uuid, a.defaultTitle, a.defaultColor, null, a.defaultSettings)
+              }
             >
               <span>+ {a.name}</span>
               <small className="kg-muted">{a.desc}</small>

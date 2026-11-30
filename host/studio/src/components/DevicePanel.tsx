@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { DaemonClient, SocStatsSample } from "../api/daemonClient";
 import {
   COMPONENT_LABELS,
@@ -8,10 +8,10 @@ import {
   type UpdateChannel,
   type UpdatesStatus,
 } from "../api/updates";
+import { type PerfReport, v2Client } from "../api/v2Client";
 import type { DeviceStatus, SettingsConfig } from "../types/keyglass";
 import { ParallaxDiagram } from "./ParallaxDiagram";
 import { PressRefinementRow } from "./PressRefinementRow";
-import { v2Client } from "../api/v2Client";
 
 interface DevicePanelProps {
   client: DaemonClient;
@@ -60,24 +60,27 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   const [followHostDisplay, setFollowHostDisplay] = useState<boolean>(true);
   const [swMode, setSwMode] = useState<"offline" | "stock" | "keyglass">("offline");
   const [switchingSw, setSwitchingSw] = useState(false);
-  const [perfData, setPerfData] = useState<Record<string, any> | null>(null);
+  const [perfData, setPerfData] = useState<PerfReport | null>(null);
   const [copiedPerfMsg, setCopiedPerfMsg] = useState<string | null>(null);
   const updatesClient = useMemo(() => createUpdatesClient(), []);
   const [updatesStatus, setUpdatesStatus] = useState<UpdatesStatus | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [activeJob, setActiveJob] = useState<Job | null>(null);
 
-  const refreshUpdates = useCallback(async (forceCheck = false) => {
-    setCheckingUpdates(true);
-    try {
-      const st = forceCheck ? await updatesClient.checkUpdates() : await updatesClient.getUpdates();
-      setUpdatesStatus(st);
-    } catch {
-      // ignore in browser preview / non-tauri tests
-    } finally {
-      setCheckingUpdates(false);
-    }
-  }, [updatesClient]);
+  const refreshUpdates = useCallback(
+    async (forceCheck = false) => {
+      setCheckingUpdates(true);
+      try {
+        const st = forceCheck ? await updatesClient.checkUpdates() : await updatesClient.getUpdates();
+        setUpdatesStatus(st);
+      } catch {
+        // ignore in browser preview / non-tauri tests
+      } finally {
+        setCheckingUpdates(false);
+      }
+    },
+    [updatesClient],
+  );
 
   useEffect(() => {
     void refreshUpdates(false);
@@ -264,7 +267,11 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   };
   const formatOsVersion = (raw: string | null | undefined) => {
     if (!raw) return "Offline";
-    const cleaned = raw.trim().replace(/^NAME=/i, "").replace(/^"(.*)"$/, "$1").trim();
+    const cleaned = raw
+      .trim()
+      .replace(/^NAME=/i, "")
+      .replace(/^"(.*)"$/, "$1")
+      .trim();
     if (cleaned.toLowerCase() === "buildroot") return "Buildroot Linux (RK3566)";
     return cleaned || "Linux";
   };
@@ -370,7 +377,11 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                   className="btn-secondary"
                   style={{ fontSize: 11, padding: "2px 8px" }}
                   onClick={() => {
-                    const cfg = JSON.stringify({ mcpServers: { keyglass: { command: "fluxctl", args: ["mcp"] } } }, null, 2);
+                    const cfg = JSON.stringify(
+                      { mcpServers: { keyglass: { command: "fluxctl", args: ["mcp"] } } },
+                      null,
+                      2,
+                    );
                     void navigator.clipboard?.writeText(cfg);
                     setCopiedPerfMsg("Copied MCP config!");
                     window.setTimeout(() => setCopiedPerfMsg(null), 2000);
@@ -392,7 +403,11 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                 </button>
               </div>
             </div>
-            {copiedPerfMsg && <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>{copiedPerfMsg}</div>}
+            {copiedPerfMsg && (
+              <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
+                {copiedPerfMsg}
+              </div>
+            )}
             <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", marginTop: 6 }}>
               <span>
                 FPS: <strong>{Number(perfData.keyboard_perf.fps ?? 0).toFixed(1)}</strong>
@@ -420,7 +435,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                 Top Lua modules:{" "}
                 {perfData.keyboard_perf.modules
                   .slice(0, 4)
-                  .map((m: any) => `${m.id} (${m.avg_us}µs avg / ${m.max_us}µs max)`)
+                  .map((m) => `${m.id} (${m.avg_us}µs avg / ${m.max_us}µs max)`)
                   .join(" · ")}
               </div>
             )}
@@ -472,7 +487,8 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                 }}
               />
               <span>
-                Match computer display sleep{followsDisplaySleep ? " (follows macOS monitor sleep & wake)" : " (when supported by host)"}
+                Match computer display sleep
+                {followsDisplaySleep ? " (follows macOS monitor sleep & wake)" : " (when supported by host)"}
               </span>
             </label>
 
@@ -631,7 +647,15 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                   fontSize: 12,
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <span>
                       <strong>Keyglass Studio:</strong> v{updatesStatus.host.installed}
@@ -674,7 +698,15 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                   </label>
                 </div>
                 {updatesStatus.keyboard?.plan && updatesStatus.keyboard.plan.steps.length > 0 && (
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
                     <span style={{ color: "#7dd3fc" }}>
                       Keyboard update ready:{" "}
                       {updatesStatus.keyboard.plan.steps
@@ -708,7 +740,8 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
               disabled={switchingSw}
               onClick={() => void handleRunStockToKeyglassConversion()}
             >
-              Convert Stock Keyboard → Keyglass… (Current: {swMode === "keyglass" ? "Keyglass" : swMode === "stock" ? "Stock" : "Offline"})
+              Convert Stock Keyboard → Keyglass… (Current:{" "}
+              {swMode === "keyglass" ? "Keyglass" : swMode === "stock" ? "Stock" : "Offline"})
             </button>
 
             <button

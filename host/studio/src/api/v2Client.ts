@@ -90,6 +90,22 @@ export interface ModuleManifest {
   dynamic_actions?: boolean;
 }
 
+/** The keyboard display's own frame timing, as relayed by `/v2/perf`. Fields are absent while it's offline. */
+export interface KeyboardPerf {
+  fps?: number;
+  interval_ms?: { p50?: number; p95?: number; p99?: number };
+  jank_frames_1s?: number;
+  jank_frames_total?: number;
+  video?: { fps?: number; rkmpp_queue?: number; rkmpp_underruns?: number; rkmpp_uploads?: number };
+  modules?: Array<{ id: string; avg_us: number; max_us: number }>;
+  [field: string]: unknown;
+}
+
+export interface PerfReport {
+  keyboard_perf?: KeyboardPerf | null;
+  [field: string]: unknown;
+}
+
 export interface ModuleInstanceState {
   enabled: boolean;
   slot?: number | null;
@@ -137,7 +153,16 @@ export interface HardwareAttachmentBay {
 export interface KeyboardAttachmentsState {
   bays: HardwareAttachmentBay[];
   clear_rects: Array<{ pos: number; span: number; x: number; y: number; w: number; h: number }>;
-  blocked_rects: Array<{ pos: number; span: number; kind: string; label: string; x: number; y: number; w: number; h: number }>;
+  blocked_rects: Array<{
+    pos: number;
+    span: number;
+    kind: string;
+    label: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }>;
 }
 
 export interface ContextTopBarSlot {
@@ -485,8 +510,7 @@ export const v2Client = {
         entries: Array<{ id: string; name: string; version: string; description: string; source: string }>;
       };
     }>("GET", `/v2/lists/browse?source=${encodeURIComponent(source)}`),
-  listMediaLibrary: () =>
-    v2Call<{ media_dir: string; files: MediaLibraryFile[] }>("GET", "/v2/media/library"),
+  listMediaLibrary: () => v2Call<{ media_dir: string; files: MediaLibraryFile[] }>("GET", "/v2/media/library"),
   addCuratedList: (sub: CuratedListSubscription) => v2Call("POST", "/v2/lists", sub),
   removeCuratedList: (id: string) => v2Call("DELETE", `/v2/lists/${encodeURIComponent(id)}`),
   exportPreset: (name: string, description: string) =>
@@ -552,8 +576,7 @@ export const v2Client = {
       "GET",
       "/v2/vial/status",
     ),
-  vialXfer: (data: number[]) =>
-    v2Call<{ data: number[] }>("POST", "/v2/vial/xfer", { data }),
+  vialXfer: (data: number[]) => v2Call<{ data: number[] }>("POST", "/v2/vial/xfer", { data }),
   vialSyncActions: () =>
     v2Call<{
       ok: boolean;
@@ -563,7 +586,7 @@ export const v2Client = {
       slot_count: number;
       warnings: string[];
     }>("POST", "/v2/vial/sync", {}),
-  getPerf: () => v2Call<Record<string, unknown>>("GET", "/v2/perf"),
+  getPerf: () => v2Call<PerfReport>("GET", "/v2/perf"),
   getDisplayPrefs: () =>
     v2Call<{
       parallax: {
@@ -591,7 +614,13 @@ export const v2Client = {
   getContextRules: () =>
     v2Call<{
       rules: ContextRule[];
-      active_context?: { active: boolean; rule_id?: string; rule_name?: string; app_name?: string; qmk_layer?: number | null };
+      active_context?: {
+        active: boolean;
+        rule_id?: string;
+        rule_name?: string;
+        app_name?: string;
+        qmk_layer?: number | null;
+      };
       current_app?: { process_name?: string; app_id?: string; window_title?: string } | null;
     }>("GET", "/v2/context/rules"),
   putContextRules: (rules: ContextRule[]) =>
@@ -624,13 +653,7 @@ export const v2Client = {
       faces: Record<string, { title?: string; image?: string; color?: string; state?: number }>;
       ws_port?: number;
     }>("GET", "/v2/streamdeck/state"),
-  getStreamDeckPiUrl: (
-    plugin_id: string,
-    rel_path: string,
-    ws_port: number,
-    btn_id: string,
-    action_uuid: string,
-  ) =>
+  getStreamDeckPiUrl: (plugin_id: string, rel_path: string, ws_port: number, btn_id: string, action_uuid: string) =>
     invoke<string>("v2_streamdeck_pi_url", {
       pluginId: plugin_id,
       relPath: rel_path,
@@ -657,10 +680,8 @@ export const v2Client = {
       ofv2: boolean;
       versions: Record<string, unknown>;
     }>("GET", "/v2/keyboard/software-status"),
-  returnKeyboardToStock: () =>
-    v2Call<{ ok: boolean; message: string }>("POST", "/v2/keyboard/return-to-stock", {}),
-  getLayerNames: () =>
-    v2Call<{ layer_names: Record<string, string> }>("GET", "/v2/keymap/layer-names"),
+  returnKeyboardToStock: () => v2Call<{ ok: boolean; message: string }>("POST", "/v2/keyboard/return-to-stock", {}),
+  getLayerNames: () => v2Call<{ layer_names: Record<string, string> }>("GET", "/v2/keymap/layer-names"),
   putLayerNames: (layer_names: Record<string, string>) =>
     v2Call<{ ok: boolean; layer_names: Record<string, string> }>("PUT", "/v2/keymap/layer-names", {
       layer_names,

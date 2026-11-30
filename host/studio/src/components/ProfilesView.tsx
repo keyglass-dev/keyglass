@@ -56,12 +56,18 @@ function isStudioToken(tok: string): boolean {
 }
 
 const DEFAULT_LAYER_COUNT = 16;
+const LAYER_NUMBERS = Array.from({ length: DEFAULT_LAYER_COUNT }, (_, layer) => layer);
 
-export const ProfilesView: React.FC<ProfilesViewProps> = ({
-  modules,
-  initialSelectedId,
-  onActiveChanged,
-}) => {
+/** The top bar as it is laid out now, so a profile's override starts from what the person already has. */
+function currentTopBarSlots(modules: readonly V2ModuleRecord[]): ContextTopBarSlot[] {
+  return modules.flatMap((m) => {
+    const pos = m.state.slot_pos ?? m.state.slot;
+    if (!m.state.enabled || typeof pos !== "number") return [];
+    return [{ module_id: m.id, pos, span: m.state.slot_span ?? m.manifest.top_bar?.default_span ?? 1 }];
+  });
+}
+
+export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSelectedId, onActiveChanged }) => {
   const [profiles, setProfiles] = useState<ProfileEntry[]>([]);
   const [layerNames, setLayerNames] = useState<Record<string, string>>({});
   const [manualId, setManualId] = useState<string | null>(null);
@@ -99,7 +105,8 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
       setRecentApps(res.recent_apps ?? []);
       const am =
         res.active_match ??
-        ((res.active as unknown as { active_match?: ProfileMatchDiagnostics | null })?.active_match ?? null);
+        (res.active as unknown as { active_match?: ProfileMatchDiagnostics | null })?.active_match ??
+        null;
       setActiveMatch(am);
       if (res.host) {
         setHost(res.host);
@@ -169,9 +176,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
 
   const deleteProfile = (id: string) => {
     if (id === "default") return;
-    const next = profiles
-      .filter((p) => p.id !== id)
-      .map((p) => (p.parent === id ? { ...p, parent: "default" } : p));
+    const next = profiles.filter((p) => p.id !== id).map((p) => (p.parent === id ? { ...p, parent: "default" } : p));
     const nextManual = manualId === id ? null : manualId;
     setSelectedId("default");
     void persist(nextManual, next, "Deleted profile.");
@@ -216,7 +221,11 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
         : p,
     );
     const nextManual = manualId === id ? null : manualId;
-    void persist(nextManual, next, `Reset ${id === "macos" ? "macOS" : "Windows"} back to automatic legends & shortcuts.`);
+    void persist(
+      nextManual,
+      next,
+      `Reset ${id === "macos" ? "macOS" : "Windows"} back to automatic legends & shortcuts.`,
+    );
   };
 
   const handleSelectManual = async (pid: string | null) => {
@@ -257,8 +266,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
     updateProfile(p.id, { module_overrides: nextAll });
   };
 
-  const targetOverrideMod =
-    configurableMods.find((m) => m.id === overrideModId) ?? configurableMods[0] ?? null;
+  const targetOverrideMod = configurableMods.find((m) => m.id === overrideModId) ?? configurableMods[0] ?? null;
 
   return (
     <div className="kg-module-page">
@@ -309,12 +317,9 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                   Return to Automatic
                 </button>
               ) : (
-                selected && selected.id !== "default" && (
-                  <button
-                    type="button"
-                    className="kg-btn-ghost"
-                    onClick={() => void handleSelectManual(selected.id)}
-                  >
+                selected &&
+                selected.id !== "default" && (
+                  <button type="button" className="kg-btn-ghost" onClick={() => void handleSelectManual(selected.id)}>
                     Pin “{selected.name}”
                   </button>
                 )
@@ -326,7 +331,11 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
               {active.stack.map((layer, idx) => (
                 <div key={`${layer.scope}-${layer.id}`} style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  {idx > 0 && <span className="kg-muted" style={{ fontSize: 12 }}>→</span>}
+                  {idx > 0 && (
+                    <span className="kg-muted" style={{ fontSize: 12 }}>
+                      →
+                    </span>
+                  )}
                   <button
                     type="button"
                     className="kg-btn-ghost"
@@ -394,8 +403,8 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
           <div>
             <div className="kg-row-title">This Computer (Multi-Computer Identity)</div>
             <div className="kg-muted">
-              ID: <code>{host.host_id}</code> · OS: <strong>{host.os}</strong> — Profiles can match specific
-              computers or OSes, and each computer’s profiles are synced separately to the keyboard.
+              ID: <code>{host.host_id}</code> · OS: <strong>{host.os}</strong> — Profiles can match specific computers
+              or OSes, and each computer’s profiles are synced separately to the keyboard.
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -418,9 +427,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
         {(() => {
           const stackIds = new Set((active?.stack ?? []).map((s) => s.id));
           const isOsOrHost = (p: ProfileEntry) =>
-            p.id !== "default" &&
-            p.match_apps.length === 0 &&
-            (p.match_os.length > 0 || p.match_hosts.length > 0);
+            p.id !== "default" && p.match_apps.length === 0 && (p.match_os.length > 0 || p.match_hosts.length > 0);
           const baseProfiles = profiles.filter((p) => p.id === "default");
           const envProfiles = profiles.filter(isOsOrHost);
           const appProfiles = profiles.filter((p) => p.id !== "default" && !isOsOrHost(p));
@@ -470,7 +477,16 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
 
           return (
             <div className="kg-calm-card" style={{ display: "flex", flexDirection: "column", gap: 6, padding: 10 }}>
-              <div className="kg-muted" style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", padding: "2px 6px" }}>
+              <div
+                className="kg-muted"
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  letterSpacing: "0.08em",
+                  textTransform: "uppercase",
+                  padding: "2px 6px",
+                }}
+              >
                 Shared Baseline
               </div>
               {baseProfiles.map(renderItem)}
@@ -484,7 +500,10 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                   padding: "2px 6px",
                 }}
               >
-                <span className="kg-muted" style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}>
+                <span
+                  className="kg-muted"
+                  style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}
+                >
                   OS &amp; Computers
                 </span>
                 {host && (
@@ -510,7 +529,10 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                   padding: "2px 6px",
                 }}
               >
-                <span className="kg-muted" style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}>
+                <span
+                  className="kg-muted"
+                  style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}
+                >
                   Apps &amp; Activities
                 </span>
                 <button
@@ -555,23 +577,17 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                 >
                   {manualId === selected.id ? "Pinned Active (Unpin)" : "Pin Active Now"}
                 </button>
-                {selected.id === "macos" || selected.id === "windows" ? (
-                  !selected.implicit && (
-                    <button
-                      type="button"
-                      className="kg-btn-ghost"
-                      onClick={() => resetBuiltinOsProfile(selected.id)}
-                    >
-                      Reset to Auto
-                    </button>
-                  )
-                ) : (
-                  selected.id !== "default" && (
-                    <button type="button" className="kg-btn-ghost" onClick={() => deleteProfile(selected.id)}>
-                      Delete
-                    </button>
-                  )
-                )}
+                {selected.id === "macos" || selected.id === "windows"
+                  ? !selected.implicit && (
+                      <button type="button" className="kg-btn-ghost" onClick={() => resetBuiltinOsProfile(selected.id)}>
+                        Reset to Auto
+                      </button>
+                    )
+                  : selected.id !== "default" && (
+                      <button type="button" className="kg-btn-ghost" onClick={() => deleteProfile(selected.id)}>
+                        Delete
+                      </button>
+                    )}
               </div>
             </div>
 
@@ -613,7 +629,10 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                       Exact bundle/app IDs (recommended, highest priority), exact process names, or broad substrings.
                     </div>
                   </div>
-                  <div className="kg-setting-ctrl" style={{ flexDirection: "column", alignItems: "stretch", gap: 8, minWidth: 320 }}>
+                  <div
+                    className="kg-setting-ctrl"
+                    style={{ flexDirection: "column", alignItems: "stretch", gap: 8, minWidth: 320 }}
+                  >
                     <input
                       type="text"
                       style={{ width: "100%" }}
@@ -630,8 +649,8 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                     />
                     {selected.match_apps.some(isStudioToken) && (
                       <div style={{ fontSize: 11, color: "#fbbf24" }}>
-                        Warning: This rule matches Keyglass Studio itself — remove it unless you intentionally want
-                        this profile active while configuring Studio.
+                        Warning: This rule matches Keyglass Studio itself — remove it unless you intentionally want this
+                        profile active while configuring Studio.
                       </div>
                     )}
                     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -648,9 +667,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                           {recentApps.slice(0, 6).map((app) => {
                             const exactId = app.app_id || app.process_name;
                             const label = app.process_name || app.app_id;
-                            const hasExact = selected.match_apps.some(
-                              (t) => t.toLowerCase() === exactId.toLowerCase(),
-                            );
+                            const hasExact = selected.match_apps.some((t) => t.toLowerCase() === exactId.toLowerCase());
                             return (
                               <button
                                 key={`${app.app_id}:${app.process_name}`}
@@ -683,9 +700,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                   <div className="kg-setting-ctrl">
                     <select
                       value={selected.match_os[0] ?? ""}
-                      onChange={(e) =>
-                        updateProfile(selected.id, { match_os: e.target.value ? [e.target.value] : [] })
-                      }
+                      onChange={(e) => updateProfile(selected.id, { match_os: e.target.value ? [e.target.value] : [] })}
                     >
                       <option value="">Any OS</option>
                       <option value="macos">macOS only</option>
@@ -725,7 +740,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                   }
                 >
                   <option value="">Fall through (inherit from Shared / OS)</option>
-                  {Array.from({ length: DEFAULT_LAYER_COUNT }, (_, i) => {
+                  {LAYER_NUMBERS.map((i) => {
                     const custom = layerNames[String(i)];
                     const lbl = custom ? `Layer ${i} — ${custom}` : i === 0 ? "Layer 0 (Base)" : `Layer ${i}`;
                     return (
@@ -750,18 +765,15 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                   checked={selected.top_bar_slots != null}
                   onChange={(e) =>
                     updateProfile(selected.id, {
-                      top_bar_slots: e.target.checked
-                        ? [
-                            { module_id: "widget-clock", pos: 0, span: 1 },
-                            { module_id: "widget-system-load", pos: 1, span: 1 },
-                          ]
-                        : null,
+                      top_bar_slots: e.target.checked ? currentTopBarSlots(modules) : null,
                     })
                   }
                 />
               </div>
               {selected.top_bar_slots != null && (
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 10, marginTop: 10 }}>
+                <div
+                  style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 10, marginTop: 10 }}
+                >
                   {[0, 1, 2, 3].map((bayIdx) => {
                     const cur = selected.top_bar_slots?.find((s) => Math.round(s.pos) === bayIdx);
                     return (
@@ -804,11 +816,22 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                 </select>
               </div>
               {targetOverrideMod && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 10, borderRadius: 10, background: "rgba(255,255,255,0.025)" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    padding: 10,
+                    borderRadius: 10,
+                    background: "rgba(255,255,255,0.025)",
+                  }}
+                >
                   {targetOverrideMod.manifest.settings.slice(0, 6).map((field) => {
                     const ovVal = selected.module_overrides?.[targetOverrideMod.id]?.[field.key];
                     const hasOv = ovVal !== undefined;
-                    const displayVal = hasOv ? ovVal : (targetOverrideMod.state.config?.[field.key] ?? field.default ?? "");
+                    const displayVal = hasOv
+                      ? ovVal
+                      : (targetOverrideMod.state.config?.[field.key] ?? field.default ?? "");
                     if (field.kind === "list") {
                       // A list override replaces the whole inherited list for this profile.
                       const inherited = targetOverrideMod.state.config?.[field.key] ?? field.default;
@@ -832,7 +855,9 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                                 <button
                                   type="button"
                                   className="kg-btn-ghost"
-                                  onClick={() => setModuleOverride(selected, targetOverrideMod.id, field.key, undefined)}
+                                  onClick={() =>
+                                    setModuleOverride(selected, targetOverrideMod.id, field.key, undefined)
+                                  }
                                 >
                                   Reset
                                 </button>

@@ -1,4 +1,4 @@
-import type { KeyAction, KeymapLayer, KeyglassConfig } from "../types/keyglass";
+import type { KeyAction, KeyglassConfig, KeymapLayer } from "../types/keyglass";
 
 // A complete configuration for UI tests, shaped like the daemon's GET /v1/config response.
 

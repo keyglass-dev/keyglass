@@ -136,6 +136,7 @@ export const KeyboardSurface: React.FC<KeyboardSurfaceProps> = ({
   const [dragOverKey, setDragOverKey] = useState<number | null>(null);
   const [loadedBays, setLoadedBays] = useState<HardwareAttachmentBay[]>(DEFAULT_BAYS);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: previewTick is the caller's "something changed" signal; reload then.
   useEffect(() => {
     if (propAttachments) return;
     let alive = true;
@@ -158,18 +159,15 @@ export const KeyboardSurface: React.FC<KeyboardSurfaceProps> = ({
     <div className="kb-surface-frame">
       {/* Authentic matte-black anodized aluminum top rail (where physical attachments dock!) */}
       <div className="kb-hw-top-rail" aria-hidden="true">
-        {bays.map((bay, idx) => (
+        {bays.map((bay) => (
           <div
-            key={`rail-${bay.pos}-${idx}`}
+            key={`rail-${bay.pos}`}
             className="kb-hw-rail-seg"
             style={{ left: `${(bay.pos / 4) * 100}%`, width: `${(bay.span / 4) * 100}%` }}
           />
         ))}
       </div>
-      <div
-        className="kb-surface-canvas"
-        style={{ aspectRatio: `${DISPLAY_W} / ${DISPLAY_H}` }}
-      >
+      <div className="kb-surface-canvas" style={{ aspectRatio: `${DISPLAY_W} / ${DISPLAY_H}` }}>
         {showLivePreview && (
           <GlassKeyboardCanvas
             keys={keys}
@@ -187,14 +185,12 @@ export const KeyboardSurface: React.FC<KeyboardSurfaceProps> = ({
           title="Click to configure Top Bar Widgets & Physical Hardware Attachments"
         >
           <div className="kb-att-strip" aria-hidden="true">
-            {bays.map((bay, idx) => (
-              <AttachmentVisual key={`${bay.pos}-${bay.kind}-${idx}`} bay={bay} />
+            {bays.map((bay) => (
+              <AttachmentVisual key={`${bay.pos}-${bay.kind}`} bay={bay} />
             ))}
           </div>
           {!showLivePreview && (
-            <span className="kb-surface-topbar-label">
-              {topBarSummary || "Top Bar Display & Hardware Attachments"}
-            </span>
+            <span className="kb-surface-topbar-label">{topBarSummary || "Top Bar Display & Hardware Attachments"}</span>
           )}
         </button>
 
@@ -251,7 +247,7 @@ export const KeyboardSurface: React.FC<KeyboardSurfaceProps> = ({
                 width: `calc(${wPct}% - 4px)`,
                 height: `calc(${hPct}% - 4px)`,
                 color: vis?.color,
-                background: showLivePreview ? undefined : vis?.bg,
+                background: showLivePreview || isDrop ? undefined : vis?.bg,
                 borderColor: isSel ? undefined : vis?.border,
               }}
             >
@@ -265,10 +261,7 @@ export const KeyboardSurface: React.FC<KeyboardSurfaceProps> = ({
                 />
               )}
               {vis?.secondaryDotColor && (
-                <span
-                  className="kb-key-dot"
-                  style={{ background: vis.secondaryDotColor, right: 4 }}
-                />
+                <span className="kb-key-dot" style={{ background: vis.secondaryDotColor, right: 4 }} />
               )}
               {!showLivePreview && vis && (
                 <>

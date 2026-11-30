@@ -7,10 +7,11 @@ import { ActuationPanel } from "./components/ActuationPanel";
 import { CopyFromKeyboardDialog } from "./components/CopyFromKeyboardDialog";
 import { DevicePanel } from "./components/DevicePanel";
 import { HomeView } from "./components/HomeView";
+import type { SurfaceKeyGeom } from "./components/KeyboardSurface";
 import { KeycapsTab } from "./components/KeycapsTab";
-import { type SurfaceKeyGeom } from "./components/KeyboardSurface";
 import { ModuleStoreView } from "./components/ModuleStoreView";
 import { ModuleView } from "./components/ModuleView";
+import { hasStudioPage, ModuleIcon, moduleLabel, sidebarModules } from "./components/moduleNav";
 import { ProfilesView } from "./components/ProfilesView";
 import { QmkKeymapView } from "./components/QmkKeymapView";
 import { ShortcutsProfilesPanel } from "./components/ShortcutsProfilesPanel";
@@ -30,181 +31,6 @@ interface AppProps {
   client?: DaemonClient;
   initialConfig?: KeyglassConfig;
   platform?: string;
-}
-
-const SIDEBAR_ORDER: Record<string, number> = {
-  "profiles": 0,
-  "keys-keymap": 1,
-  "keys-custom": 2,
-  "keys-shortcuts": 3,
-  "streamdeck-bridge": 4,
-  "dock-top-bar": 5,
-  "bg-media": 10,
-  "bg-aurora-shader": 11,
-  "bg-stream": 12,
-  "fx-water-ripple-3d": 20,
-  "fx-classic-ripple": 21,
-  "fx-classic-rings": 22,
-  "fx-classic-glow": 23,
-  "analog-gamepad": 30,
-  "widget-prusa-connect": 40,
-  "widget-clock": 41,
-  "widget-weather": 42,
-  "widget-system-load": 43,
-  "widget-media": 44,
-  "widget-pomodoro": 45,
-};
-
-const ModuleIcon: React.FC<{ mod: V2ModuleRecord }> = ({ mod }) => {
-  const props = {
-    width: 15,
-    height: 15,
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 1.8,
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const,
-  };
-  if (mod.id === "keys-keymap") {
-    return (
-      <svg {...props}>
-        <rect x="2" y="5" width="20" height="14" rx="2" />
-        <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M7 13h10" />
-      </svg>
-    );
-  }
-  if (mod.id === "keys-custom" || mod.id === "keys-renderer") {
-    return (
-      <svg {...props}>
-        <rect x="3" y="3" width="18" height="18" rx="3" />
-        <circle cx="8.5" cy="8.5" r="1.5" />
-        <path d="m21 15-5-5L5 21" />
-      </svg>
-    );
-  }
-  if (mod.id === "keys-shortcuts") {
-    return (
-      <svg {...props}>
-        <path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z" />
-      </svg>
-    );
-  }
-  if (mod.id === "dock-top-bar") {
-    return (
-      <svg {...props}>
-        <rect x="3" y="4" width="18" height="16" rx="2" />
-        <path d="M3 10h18M9 4v6M15 4v6" />
-      </svg>
-    );
-  }
-  if (mod.id === "analog-gamepad") {
-    return (
-      <svg {...props}>
-        <line x1="6" y1="12" x2="10" y2="12" />
-        <line x1="8" y1="10" x2="8" y2="14" />
-        <circle cx="15" cy="13" r="0.8" fill="currentColor" />
-        <circle cx="17" cy="11" r="0.8" fill="currentColor" />
-        <rect x="2" y="6" width="20" height="12" rx="4" />
-      </svg>
-    );
-  }
-  if (mod.id === "widget-prusa-connect") {
-    return (
-      <svg {...props}>
-        <path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
-        <rect x="6" y="14" width="12" height="7" rx="1" />
-      </svg>
-    );
-  }
-  if (mod.id === "widget-clock") {
-    return (
-      <svg {...props}>
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 7v5l3 2" />
-      </svg>
-    );
-  }
-  if (mod.id === "widget-weather") {
-    return (
-      <svg {...props}>
-        <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
-      </svg>
-    );
-  }
-  if (mod.id === "widget-system-load") {
-    return (
-      <svg {...props}>
-        <path d="M3 12h4l3-7 4 14 3-7h4" />
-      </svg>
-    );
-  }
-  if (mod.id === "widget-media") {
-    return (
-      <svg {...props}>
-        <path d="M9 18V5l12-2v13" />
-        <circle cx="6" cy="18" r="3" />
-        <circle cx="18" cy="16" r="3" />
-      </svg>
-    );
-  }
-  if (mod.id === "host-volume-osd" || mod.id === "ui-osd-toast") {
-    return (
-      <svg {...props}>
-        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-        <path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" />
-      </svg>
-    );
-  }
-  if (mod.manifest.category === "background") {
-    return (
-      <svg {...props}>
-        <path d="M2 12c2-3 4-3 6 0s4 3 6 0 4-3 6 0" />
-        <path d="M2 17c2-3 4-3 6 0s4 3 6 0 4-3 6 0" />
-      </svg>
-    );
-  }
-  if (mod.manifest.category === "effect") {
-    return (
-      <svg {...props}>
-        <circle cx="12" cy="12" r="3" />
-        <circle cx="12" cy="12" r="8" strokeDasharray="3 3" />
-      </svg>
-    );
-  }
-  return (
-    <svg {...props}>
-      <rect x="4" y="4" width="16" height="16" rx="3" />
-      <circle cx="12" cy="12" r="2.5" />
-    </svg>
-  );
-};
-
-function sidebarLabel(m: V2ModuleRecord): string {
-  const clean: Record<string, string> = {
-    "profiles": "Profiles",
-    "keys-keymap": "QMK Keymap",
-    "keys-custom": "Custom Legends",
-    "dock-top-bar": "Top Bar & Attachments",
-    "keys-shortcuts": "Modifier Legends",
-    "streamdeck-bridge": "Stream Deck",
-    "analog-gamepad": "Analog Gamepad",
-    "widget-prusa-connect": "Prusa Printer",
-    "widget-clock": "Clock",
-    "widget-weather": "Weather",
-    "widget-system-load": "System Load",
-    "widget-media": "Now Playing",
-    "widget-pomodoro": "Pomodoro",
-    "fx-key-particles": "Key Sparks",
-    "bg-media": "Background",
-    "bg-aurora-shader": "Aurora Shader",
-    "bg-stream": "Live Stream",
-    "fx-classic-ripple": "Ripple Effect",
-    "fx-water-ripple-3d": "Water Surface",
-    "host-volume-osd": "Volume Watcher",
-    "ui-osd-toast": "Notifications",
-  };
-  return clean[m.id] || m.manifest.ui?.top_tab_label || m.manifest.name;
 }
 
 export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig, platform }) => {
@@ -259,16 +85,15 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
         const wsPort = sd.ws_port ?? 0;
         if (!alive || wsPort <= 0) return;
         const needed = new Set(sd.buttons.map((b) => b.plugin_id));
-        const htmlPlugs = sd.plugins.filter(
-          (p) =>
-            needed.has(p.id) &&
-            typeof p.code_path === "string" &&
-            /\.(html?|HTML?)$/.test(p.code_path),
+        const htmlPlugs = sd.plugins.flatMap((p) =>
+          needed.has(p.id) && typeof p.code_path === "string" && /\.(html?|HTML?)$/.test(p.code_path)
+            ? [{ id: p.id, codePath: p.code_path }]
+            : [],
         );
         const urls = await Promise.all(
           htmlPlugs.map(async (p) => ({
             id: `${p.id}:${wsPort}`,
-            url: await v2Client.getStreamDeckPluginUrl(p.id, p.code_path!, wsPort),
+            url: await v2Client.getStreamDeckPluginUrl(p.id, p.codePath, wsPort),
           })),
         );
         if (alive) {
@@ -304,17 +129,19 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
   const loadGeometry = useCallback(async () => {
     try {
       const res = await v2Client.getBusRetained("keyboard/geometry");
-      const g = res.messages[0]?.payload as {
-        keys?: Array<{
-          key_index?: number;
-          index?: number;
-          row: number;
-          col: number;
-          center_x: number;
-          center_y: number;
-          rect: { x: number; y: number; w: number; h: number };
-        }>;
-      } | undefined;
+      const g = res.messages[0]?.payload as
+        | {
+            keys?: Array<{
+              key_index?: number;
+              index?: number;
+              row: number;
+              col: number;
+              center_x: number;
+              center_y: number;
+              rect: { x: number; y: number; w: number; h: number };
+            }>;
+          }
+        | undefined;
       if (Array.isArray(g?.keys) && g.keys.length > 0) {
         // Normalize Rust `key_index` field -> `index` so clicking selects ONLY the single clicked key!
         setGeomKeys(
@@ -487,16 +314,8 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
     await runKeyboardPush(false);
   };
 
-  // Sidebar shows ONLY the user's currently active modules (calm, thin-shell 5a/5b design)
-  const sidebarModules = useMemo(() => {
-    return modules
-      .filter((m) => m.state.enabled && m.id !== "keys-renderer")
-      .sort(
-        (a, b) =>
-          (SIDEBAR_ORDER[a.id] ?? 100) - (SIDEBAR_ORDER[b.id] ?? 100) ||
-          a.manifest.name.localeCompare(b.manifest.name),
-      );
-  }, [modules]);
+  // The sidebar lists only the modules the person has turned on.
+  const navModules = useMemo(() => sidebarModules(modules), [modules]);
 
   const activeMod = useMemo(() => {
     if (view.kind !== "module") return null;
@@ -537,7 +356,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
           </button>
         </div>
         <nav className="kg-module-nav">
-          {sidebarModules.map((m) => {
+          {navModules.map((m) => {
             const isSel = view.kind === "module" && view.moduleId === m.id;
             return (
               <button
@@ -549,7 +368,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
                 <span className="kg-nav-glyph">
                   <ModuleIcon mod={m} />
                 </span>
-                <span className="kg-nav-label">{sidebarLabel(m)}</span>
+                <span className="kg-nav-label">{moduleLabel(m)}</span>
                 {!m.healthy && <span className="kg-err-dot" title={m.last_error ?? "Module error"} />}
               </button>
             );
@@ -557,151 +376,155 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
         </nav>
 
         <div className="kg-sidebar-footer" style={{ position: "relative" }}>
-          {activeProfile && (() => {
-            const stack = activeProfile.stack ?? [];
-            const osLayer = stack.find((s) => s.scope === "os");
-            const appLayer = [...stack].reverse().find((s) => s.scope === "app");
-            const hostLayer = stack.find((s) => s.scope === "host");
-            const osLabel =
-              osLayer?.name ??
-              (activeProfile.host?.os === "windows"
-                ? "Windows"
-                : activeProfile.host?.os === "macos"
-                  ? "macOS"
-                  : activeProfile.host?.os || "Desktop");
-            const layerSuffix = activeProfile.qmk_layer != null ? ` (L${activeProfile.qmk_layer})` : "";
-            const chipText = activeProfile.manual_override
-              ? `📌 ${activeProfile.profile_name}${layerSuffix}`
-              : appLayer
-                ? `${appLayer.name} · ${osLabel}${layerSuffix}`
-                : hostLayer
-                  ? `${hostLayer.name} · ${osLabel}${layerSuffix}`
-                  : `${osLabel}${layerSuffix} · Shared`;
-            return (
-              <div style={{ marginBottom: 6 }}>
-                {profileMenuOpen && (
-                  <div
-                    className="kg-calm-card"
-                    style={{
-                      position: "absolute",
-                      left: 8,
-                      right: 8,
-                      bottom: "calc(100% + 6px)",
-                      zIndex: 40,
-                      padding: 10,
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 6,
-                      boxShadow: "0 12px 32px rgba(0, 0, 0, 0.55)",
-                      borderColor: "rgba(92, 225, 255, 0.28)",
-                    }}
-                  >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <span className="kg-muted" style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em" }}>
-                        {activeProfile.manual_override ? "Pinned Overlay Stack" : "Live Overlay Stack"}
-                      </span>
-                      <button
-                        type="button"
-                        className="kg-btn-ghost"
-                        style={{ padding: "1px 6px", fontSize: 10 }}
-                        onClick={() => setProfileMenuOpen(false)}
-                      >
-                        ✕
-                      </button>
-                    </div>
-                    {stack.map((layer, idx) => (
-                      <button
-                        key={`${layer.scope}-${layer.id}`}
-                        type="button"
-                        className="kg-nav-item"
-                        style={{ padding: "5px 8px", textAlign: "left" }}
-                        onClick={() => {
-                          setProfileMenuOpen(false);
-                          setView({ kind: "module", moduleId: "profiles", focusProfileId: layer.id });
-                        }}
-                      >
-                        <span style={{ flex: 1 }}>
-                          <div style={{ fontSize: 12, fontWeight: 600 }}>
-                            {idx > 0 ? "↳ " : ""}
-                            {layer.pinned ? "📌 " : ""}
-                            {layer.name}
-                          </div>
-                          <div className="kg-muted" style={{ fontSize: 10 }}>
-                            {layer.summary}
-                          </div>
-                        </span>
-                      </button>
-                    ))}
-                    <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                      {activeProfile.manual_override && (
-                        <button
-                          type="button"
-                          className="kg-btn-primary"
-                          style={{ flex: 1, padding: "4px 8px", fontSize: 11 }}
-                          onClick={async () => {
-                            await v2Client.selectProfile(null);
-                            await refreshActiveProfile();
-                            setProfileMenuOpen(false);
-                          }}
-                        >
-                          Return to Auto
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="kg-btn-ghost"
-                        style={{ flex: 1, padding: "4px 8px", fontSize: 11 }}
-                        onClick={() => {
-                          setProfileMenuOpen(false);
-                          setView({ kind: "module", moduleId: "profiles" });
-                        }}
-                      >
-                        Open Profiles →
-                      </button>
-                    </div>
-                  </div>
-                )}
-                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                  <button
-                    type="button"
-                    className="kg-nav-item"
-                    style={{
-                      flex: 1,
-                      padding: "6px 10px",
-                      fontSize: 11,
-                      background: activeProfile.manual_override
-                        ? "rgba(92, 225, 255, 0.12)"
-                        : "rgba(255, 255, 255, 0.04)",
-                      border: activeProfile.manual_override
-                        ? "1px solid rgba(92, 225, 255, 0.35)"
-                        : "1px solid rgba(255, 255, 255, 0.08)",
-                    }}
-                    onClick={() => setProfileMenuOpen((v) => !v)}
-                    title="Inspect active profile overlay stack"
-                  >
-                    <span className="kg-conn-dot is-on" />
-                    <span className="kg-nav-label" style={{ fontSize: 11 }}>
-                      {chipText}
-                    </span>
-                  </button>
-                  {activeProfile.manual_override && (
-                    <button
-                      type="button"
-                      className="kg-btn-ghost"
-                      style={{ padding: "5px 7px", fontSize: 10 }}
-                      title="Return to automatic profile matching"
-                      onClick={async () => {
-                        await v2Client.selectProfile(null);
-                        await refreshActiveProfile();
+          {activeProfile &&
+            (() => {
+              const stack = activeProfile.stack ?? [];
+              const osLayer = stack.find((s) => s.scope === "os");
+              const appLayer = [...stack].reverse().find((s) => s.scope === "app");
+              const hostLayer = stack.find((s) => s.scope === "host");
+              const osLabel =
+                osLayer?.name ??
+                (activeProfile.host?.os === "windows"
+                  ? "Windows"
+                  : activeProfile.host?.os === "macos"
+                    ? "macOS"
+                    : activeProfile.host?.os || "Desktop");
+              const layerSuffix = activeProfile.qmk_layer != null ? ` (L${activeProfile.qmk_layer})` : "";
+              const chipText = activeProfile.manual_override
+                ? `📌 ${activeProfile.profile_name}${layerSuffix}`
+                : appLayer
+                  ? `${appLayer.name} · ${osLabel}${layerSuffix}`
+                  : hostLayer
+                    ? `${hostLayer.name} · ${osLabel}${layerSuffix}`
+                    : `${osLabel}${layerSuffix} · Shared`;
+              return (
+                <div style={{ marginBottom: 6 }}>
+                  {profileMenuOpen && (
+                    <div
+                      className="kg-calm-card"
+                      style={{
+                        position: "absolute",
+                        left: 8,
+                        right: 8,
+                        bottom: "calc(100% + 6px)",
+                        zIndex: 40,
+                        padding: 10,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                        boxShadow: "0 12px 32px rgba(0, 0, 0, 0.55)",
+                        borderColor: "rgba(92, 225, 255, 0.28)",
                       }}
                     >
-                      Auto
-                    </button>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span
+                          className="kg-muted"
+                          style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em" }}
+                        >
+                          {activeProfile.manual_override ? "Pinned Overlay Stack" : "Live Overlay Stack"}
+                        </span>
+                        <button
+                          type="button"
+                          className="kg-btn-ghost"
+                          style={{ padding: "1px 6px", fontSize: 10 }}
+                          onClick={() => setProfileMenuOpen(false)}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      {stack.map((layer, idx) => (
+                        <button
+                          key={`${layer.scope}-${layer.id}`}
+                          type="button"
+                          className="kg-nav-item"
+                          style={{ padding: "5px 8px", textAlign: "left" }}
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setView({ kind: "module", moduleId: "profiles", focusProfileId: layer.id });
+                          }}
+                        >
+                          <span style={{ flex: 1 }}>
+                            <div style={{ fontSize: 12, fontWeight: 600 }}>
+                              {idx > 0 ? "↳ " : ""}
+                              {layer.pinned ? "📌 " : ""}
+                              {layer.name}
+                            </div>
+                            <div className="kg-muted" style={{ fontSize: 10 }}>
+                              {layer.summary}
+                            </div>
+                          </span>
+                        </button>
+                      ))}
+                      <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                        {activeProfile.manual_override && (
+                          <button
+                            type="button"
+                            className="kg-btn-primary"
+                            style={{ flex: 1, padding: "4px 8px", fontSize: 11 }}
+                            onClick={async () => {
+                              await v2Client.selectProfile(null);
+                              await refreshActiveProfile();
+                              setProfileMenuOpen(false);
+                            }}
+                          >
+                            Return to Auto
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="kg-btn-ghost"
+                          style={{ flex: 1, padding: "4px 8px", fontSize: 11 }}
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setView({ kind: "module", moduleId: "profiles" });
+                          }}
+                        >
+                          Open Profiles →
+                        </button>
+                      </div>
+                    </div>
                   )}
+                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <button
+                      type="button"
+                      className="kg-nav-item"
+                      style={{
+                        flex: 1,
+                        padding: "6px 10px",
+                        fontSize: 11,
+                        background: activeProfile.manual_override
+                          ? "rgba(92, 225, 255, 0.12)"
+                          : "rgba(255, 255, 255, 0.04)",
+                        border: activeProfile.manual_override
+                          ? "1px solid rgba(92, 225, 255, 0.35)"
+                          : "1px solid rgba(255, 255, 255, 0.08)",
+                      }}
+                      onClick={() => setProfileMenuOpen((v) => !v)}
+                      title="Inspect active profile overlay stack"
+                    >
+                      <span className="kg-conn-dot is-on" />
+                      <span className="kg-nav-label" style={{ fontSize: 11 }}>
+                        {chipText}
+                      </span>
+                    </button>
+                    {activeProfile.manual_override && (
+                      <button
+                        type="button"
+                        className="kg-btn-ghost"
+                        style={{ padding: "5px 7px", fontSize: 10 }}
+                        title="Return to automatic profile matching"
+                        onClick={async () => {
+                          await v2Client.selectProfile(null);
+                          await refreshActiveProfile();
+                        }}
+                      >
+                        Auto
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })()}
+              );
+            })()}
           <button
             type="button"
             className={`kg-nav-item ${view.kind === "store" ? "is-active" : ""}`}
@@ -712,12 +535,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
             </span>
             <span className="kg-nav-label">Manage Modules</span>
           </button>
-          <button
-            type="button"
-            className="kg-nav-item"
-            disabled={syncing}
-            onClick={() => void handleSyncToKeyboard()}
-          >
+          <button type="button" className="kg-nav-item" disabled={syncing} onClick={() => void handleSyncToKeyboard()}>
             <span className="kg-nav-glyph" aria-hidden="true">
               ↻
             </span>
@@ -756,7 +574,11 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
 
       {/* Expansive, Calm Single-Focus Main Canvas */}
       <main className="kg-canvas">
-        {toastMsg && <div className="kg-toast-banner" role="status">{toastMsg}</div>}
+        {toastMsg && (
+          <div className="kg-toast-banner" role="status">
+            {toastMsg}
+          </div>
+        )}
 
         {view.kind === "home" && (
           <HomeView
@@ -847,27 +669,21 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
           />
         )}
 
-        {view.kind === "module" &&
-          activeMod &&
-          !["keys-keymap", "keys-custom", "dock-top-bar", "keys-shortcuts", "profiles", "streamdeck-bridge"].includes(view.moduleId) && (
-            <ModuleView
-              mod={activeMod}
-              keys={geomKeys}
-              activeProfile={activeProfile}
-              pickFile={(title) => client.pickFile(title)}
-              onUpdated={refreshModules}
-              onOpenKeymap={(k) => openModule("keys-keymap", k)}
-              onOpenProfile={(pid) => setView({ kind: "module", moduleId: "profiles", focusProfileId: pid })}
-              onUninstalled={() => setView({ kind: "home" })}
-            />
-          )}
+        {view.kind === "module" && activeMod && !hasStudioPage(view.moduleId) && (
+          <ModuleView
+            mod={activeMod}
+            keys={geomKeys}
+            activeProfile={activeProfile}
+            pickFile={(title) => client.pickFile(title)}
+            onUpdated={refreshModules}
+            onOpenKeymap={(k) => openModule("keys-keymap", k)}
+            onOpenProfile={(pid) => setView({ kind: "module", moduleId: "profiles", focusProfileId: pid })}
+            onUninstalled={() => setView({ kind: "home" })}
+          />
+        )}
 
         {view.kind === "store" && (
-          <ModuleStoreView
-            modules={modules}
-            onUpdated={refreshModules}
-            onOpenModule={(id) => openModule(id)}
-          />
+          <ModuleStoreView modules={modules} onUpdated={refreshModules} onOpenModule={(id) => openModule(id)} />
         )}
 
         {view.kind === "actuation" && (
@@ -934,7 +750,13 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
             justifyContent: "center",
             padding: 20,
           }}
-          onClick={() => setSyncConflict(null)}
+          // Clicking the backdrop or pressing Escape dismisses it, like Cancel.
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSyncConflict(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setSyncConflict(null);
+          }}
         >
           <div
             className="kg-calm-card"
@@ -948,7 +770,6 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
               borderColor: "rgba(92, 225, 255, 0.35)",
               boxShadow: "0 24px 64px rgba(0, 0, 0, 0.65)",
             }}
-            onClick={(e) => e.stopPropagation()}
           >
             <div>
               <h2 id="kg-sync-conflict-title" style={{ margin: 0, fontSize: 17 }}>
