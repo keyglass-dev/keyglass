@@ -454,6 +454,7 @@ host = "missing.sh"
     let mut dm_stay = dm.clone();
     dm_stay.manifest.entrypoints.host = Some("stay.sh".into());
     mgr.start_module(&dm_stay, &inst).unwrap();
+    #[cfg_attr(not(unix), allow(unused_variables))]
     let pid = match mgr.status("mod-host-test", true) {
         keyglass_modules::HostProcessStatus::Running { pid } => pid,
         other => panic!("expected Running, got {other:?}"),
