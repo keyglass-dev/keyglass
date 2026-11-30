@@ -39,6 +39,13 @@ pub fn validate_module_behavior(
     if let Err(e) = m.validate() {
         errors.push(format!("manifest validation failed: {e}"));
     }
+    for key in physical_key_settings(m) {
+        errors.push(format!(
+            "setting {key:?}: kind = \"key\" ties a feature to a physical key outside the keymap; \
+             declare an [[actions]] entry instead so the user binds it in the keymap, where the \
+             key's face and behavior come from the same binding"
+        ));
+    }
 
     if let Some(script_rel) = &m.entrypoints.script {
         let p = discovered.path.join(script_rel);
@@ -256,4 +263,21 @@ fn publish_canonical_events(broker: &Broker, geometry: &KeyboardGeometry) -> usi
     );
     n += 1;
     n
+}
+
+/// Settings (including list row fields) that bind a module feature to a physical key index.
+pub fn physical_key_settings(m: &crate::manifest::ModuleManifest) -> Vec<String> {
+    use crate::manifest::SettingKind;
+    let mut out = Vec::new();
+    for field in &m.settings {
+        if field.kind == SettingKind::Key {
+            out.push(field.key.clone());
+        }
+        for row in &field.fields {
+            if row.kind == SettingKind::Key {
+                out.push(format!("{}.{}", field.key, row.key));
+            }
+        }
+    }
+    out
 }

@@ -117,14 +117,12 @@ export const SettingControl: React.FC<SettingControlProps> = ({
         <input type="color" {...a11y} value={String(cur || DEFAULT_COLOR)} onChange={(e) => onChange(e.target.value)} />
       );
     case "key":
+      // A module setting that ties a feature to a physical key bypasses the keymap, so the
+      // key could do something its face doesn't show. Features are bound as module actions.
       return (
-        <select {...a11y} value={Number(cur) || 0} onChange={(e) => onChange(Number(e.target.value))}>
-          {KEY_INDEX_OPTIONS.map((k) => (
-            <option key={k.value} value={k.value}>
-              {k.label}
-            </option>
-          ))}
-        </select>
+        <span className="kg-muted" {...a11y}>
+          Not supported: bind this module's action to a key in the Keymap editor instead.
+        </span>
       );
     case "file":
       if (mediaFiles.length === 0 && !pickFile) {

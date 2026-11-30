@@ -1261,3 +1261,51 @@ end
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// A key's behavior must come from its keymap binding. A module setting that ties a feature to
+/// a physical key would let that key do something its face doesn't show, so it is refused at
+/// validation and called out in the install disclosure.
+#[test]
+fn a_module_cannot_tie_a_feature_to_a_physical_key_outside_the_keymap() {
+    let tmp = std::env::temp_dir().join(format!("keyglass-keybind-{}", keyglass_bus::now_unix_ms()));
+    let dir = tmp.join("peeky");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("module.toml"),
+        r#"id = "peeky"
+name = "Peeky"
+version = "1.0.0"
+description = "Opens something while a particular key is held"
+author = "Test"
+category = "widget"
+stages = ["world_overlay"]
+
+[entrypoints]
+script = "script.lua"
+
+[channels]
+subscribes = ["input/keys/event"]
+
+[[settings]]
+key = "trigger_key"
+label = "Trigger key"
+kind = "key"
+default = 13
+"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("script.lua"), "function on_event(topic, payload) end\n").unwrap();
+
+    let manifest = keyglass_modules::ModuleManifest::load_from_dir(&dir).expect("manifest parses");
+    let dm = keyglass_modules::DiscoveredModule { manifest, tier: ModuleTier::Local, path: dir.clone() };
+    let errs = keyglass_modules::validate_module_behavior(&dm).expect_err("key-bound feature must be refused");
+    assert!(errs.iter().any(|e| e.contains("trigger_key") && e.contains("[[actions]]")), "{errs:?}");
+
+    let report = keyglass_modules::inspect_module_dir(&dir).expect("disclosure");
+    assert!(
+        report.warnings.iter().any(|w| w.contains("physical key outside your keymap") && w.contains("trigger_key")),
+        "{:?}",
+        report.warnings
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

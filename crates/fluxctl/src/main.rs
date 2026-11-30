@@ -1846,6 +1846,14 @@ fn handle_modules(
             let mut disc = std::collections::BTreeMap::new();
             let mut states = std::collections::BTreeMap::new();
             let id = dm.manifest.id.clone();
+            let contract_errors: Vec<String> = keyglass_modules::validator::physical_key_settings(&dm.manifest)
+                .into_iter()
+                .map(|k| {
+                    format!(
+                        "setting {k:?}: kind = \"key\" ties a feature to a physical key outside the keymap; declare an [[actions]] entry instead"
+                    )
+                })
+                .collect();
             disc.insert(id.clone(), dm);
             states.insert(
                 id.clone(),
@@ -1861,8 +1869,12 @@ fn handle_modules(
             rt.sync_modules(&disc, &states);
             let _ = rt.step_frame(0.016, 16);
             let status = rt.statuses().into_iter().next();
-            let healthy = status.as_ref().is_some_and(|s| s.healthy);
-            let err = status.and_then(|s| s.last_error);
+            let healthy = contract_errors.is_empty() && status.as_ref().is_some_and(|s| s.healthy);
+            let err = if contract_errors.is_empty() {
+                status.and_then(|s| s.last_error)
+            } else {
+                Some(contract_errors.join("; "))
+            };
             let val = json!({
                 "valid": healthy,
                 "error": err,

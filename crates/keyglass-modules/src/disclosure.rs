@@ -218,6 +218,13 @@ pub fn inspect_module_dir(dir: &Path) -> Result<DisclosureReport, String> {
             || keyglass_bus::topic_matches(s, "input/keys/event")
             || keyglass_bus::topic_matches(s, "input/keys/analog")
     });
+    let key_settings = crate::validator::physical_key_settings(&manifest);
+    if !key_settings.is_empty() {
+        warnings.push(format!(
+            "Ties a feature to a physical key outside your keymap ({}). That key can do something its face doesn't show; Keyglass modules should offer key actions you bind in the keymap instead.",
+            key_settings.join(", ")
+        ));
+    }
     if watches_raw_keys {
         warnings.push(
             "Subscribes to keyboard input events (key positions/timing can reflect typing)."

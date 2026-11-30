@@ -178,7 +178,7 @@ schema_version = "1.0.0"           # optional semver for your published payloads
 [[settings]]
 key = "speed"
 label = "Speed"
-kind = "number"                    # number | boolean | string | color | select | file | key | list
+kind = "number"                    # number | boolean | string | color | select | file | list
 default = 1.0
 min = 0.1
 max = 5.0
@@ -207,6 +207,12 @@ topic = "modules/my-module/command"
 payload = { action = "pulse" }
 retain = false
 ```
+
+### What a key does comes only from the keymap
+
+A key's behavior and its face both come from one place: the keycode bound to it in the keymap. A module never decides by itself that some physical key triggers one of its features. It declares `[[actions]]`, and the user binds them to keys (and tap/hold halves, tap dances or layers) in Studio's keymap editor. Keycap faces are drawn from the same binding, so what a key shows and what it does can't drift apart.
+
+Subscribing to `input/keys/event` is for reacting visually to whatever is being typed (ripples, glows, particles), not for turning a particular key into a trigger. A setting of `kind = "key"` that ties a feature to a physical key is rejected by `fluxctl modules validate`; declare an action instead.
 
 ### Key Actions Defined at Runtime (`dynamic_actions`)
 
