@@ -619,6 +619,8 @@ pub type TestBarrier = (
 );
 
 pub struct ApiState {
+    /// Advances after Studio saves its custom shortcut packs.
+    pub(super) shortcut_revision: std::sync::atomic::AtomicU64,
     pub inner: Mutex<InnerState>,
     pub events: broadcast::Sender<ApiBroadcastEvent>,
     pub device: Arc<dyn DeviceSink>,
@@ -697,6 +699,7 @@ impl ApiState {
         let cached_connected = device.is_connected();
 
         Arc::new(Self {
+            shortcut_revision: Default::default(),
             inner: Mutex::new(InnerState {
                 tokens,
                 registration_secret: None,

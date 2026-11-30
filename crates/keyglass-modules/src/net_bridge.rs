@@ -57,7 +57,12 @@ impl ManagedSocket {
                 ManagedSocket::Tls(s) => s.write(&data[written..]),
             };
             match step {
-                Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "connection closed")),
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "connection closed",
+                    ))
+                }
                 Ok(n) => written += n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -196,10 +201,7 @@ fn lua_err_pair(lua: &Lua, msg: &str) -> mlua::Result<MultiValue> {
 }
 
 #[cfg(feature = "host-net")]
-pub fn install_net_table(
-    lua: &Lua,
-    net_state: Arc<Mutex<ModuleNetState>>,
-) -> mlua::Result<()> {
+pub fn install_net_table(lua: &Lua, net_state: Arc<Mutex<ModuleNetState>>) -> mlua::Result<()> {
     let net_tbl = lua.create_table()?;
 
     // `net.http({ method?, url, headers?, body?, timeout_ms?, verify? })`
@@ -224,8 +226,8 @@ pub fn install_net_table(
             let verify: bool = req.get::<Option<bool>>("verify")?.unwrap_or(true);
             let body_opt: Option<mlua::String> = req.get("body").ok();
 
-            let mut builder = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_millis(timeout_ms));
+            let mut builder =
+                reqwest::blocking::Client::builder().timeout(Duration::from_millis(timeout_ms));
             if !verify {
                 builder = builder.danger_accept_invalid_certs(true);
             }
@@ -239,8 +241,9 @@ pub fn install_net_table(
                     return Ok(res);
                 }
             };
-            let method = reqwest::Method::from_bytes(method_str.trim().to_ascii_uppercase().as_bytes())
-                .unwrap_or(reqwest::Method::GET);
+            let method =
+                reqwest::Method::from_bytes(method_str.trim().to_ascii_uppercase().as_bytes())
+                    .unwrap_or(reqwest::Method::GET);
             let mut rb = client.request(method, &url);
             if let Ok(hdrs) = req.get::<Table>("headers") {
                 for pair in hdrs.pairs::<String, String>().flatten() {

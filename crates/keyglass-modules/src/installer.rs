@@ -188,7 +188,10 @@ fn make_temp_stage_dir(prefix: &str) -> Result<PathBuf, String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("keyglass-stage-{prefix}-{}-{now}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "keyglass-stage-{prefix}-{}-{now}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
@@ -234,7 +237,9 @@ fn find_module_dir_in_tree(root: &Path, subdir: Option<&str>) -> Result<PathBuf,
                 .components()
                 .all(|c| matches!(c, std::path::Component::Normal(_)))
         {
-            return Err(format!("invalid subdir {sub:?}: must stay within repository root"));
+            return Err(format!(
+                "invalid subdir {sub:?}: must stay within repository root"
+            ));
         }
         let candidate = canon_root.join(trimmed);
         let canon_cand = std::fs::canonicalize(&candidate)
@@ -353,7 +358,9 @@ fn stage_git_source(spec: &str, list_id: Option<String>) -> Result<StagedModuleS
     let (repo_url, subdir) = if let Some(gh) = without_ref.strip_prefix("github:") {
         let parts: Vec<&str> = gh.split('/').collect();
         if parts.len() < 2 {
-            return Err(format!("invalid github shorthand {spec:?}; expected github:owner/repo[/subdir][@ref]"));
+            return Err(format!(
+                "invalid github shorthand {spec:?}; expected github:owner/repo[/subdir][@ref]"
+            ));
         }
         let url = format!("https://github.com/{}/{}.git", parts[0], parts[1]);
         let sub = if parts.len() > 2 {
@@ -363,7 +370,14 @@ fn stage_git_source(spec: &str, list_id: Option<String>) -> Result<StagedModuleS
         };
         (url, sub)
     } else if let Some((url, sub)) = without_ref.split_once('#') {
-        (url.to_string(), if sub.is_empty() { None } else { Some(sub.to_string()) })
+        (
+            url.to_string(),
+            if sub.is_empty() {
+                None
+            } else {
+                Some(sub.to_string())
+            },
+        )
     } else {
         (without_ref.to_string(), None)
     };
@@ -394,7 +408,9 @@ fn stage_git_source(spec: &str, list_id: Option<String>) -> Result<StagedModuleS
         cmd.args(["--branch", br]);
     }
     cmd.arg("--").arg(&repo_url).arg(&tmp);
-    let out = cmd.output().map_err(|e| format!("failed to run git: {e}"))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("failed to run git: {e}"))?;
     if !out.status.success() {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(format!(
@@ -424,7 +440,12 @@ fn stage_git_source(spec: &str, list_id: Option<String>) -> Result<StagedModuleS
 /// Checks whether `have_ver` satisfies a semver `min_ver` constraint (`major.minor.patch`).
 pub fn version_satisfies(have_ver: &str, min_ver: &str) -> bool {
     let parse = |s: &str| -> (u64, u64, u64) {
-        let clean = s.trim().trim_start_matches(['v', '>', '=']).split('-').next().unwrap_or("");
+        let clean = s
+            .trim()
+            .trim_start_matches(['v', '>', '='])
+            .split('-')
+            .next()
+            .unwrap_or("");
         let mut it = clean.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
         (
             it.next().unwrap_or(0),

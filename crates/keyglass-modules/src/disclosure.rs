@@ -190,9 +190,9 @@ pub fn inspect_module_dir(dir: &Path) -> Result<DisclosureReport, String> {
     let has_native_binaries = files
         .iter()
         .any(|f| f.kind == InspectedFileKind::NativeBinary);
-    let has_host_files = files
-        .iter()
-        .any(|f| f.kind == InspectedFileKind::HostScript || f.kind == InspectedFileKind::NativeBinary);
+    let has_host_files = files.iter().any(|f| {
+        f.kind == InspectedFileKind::HostScript || f.kind == InspectedFileKind::NativeBinary
+    });
     let runs_host_process = manifest.entrypoints.host.is_some() || has_host_files;
     let has_lua_script = files.iter().any(|f| f.kind == InspectedFileKind::LuaScript);
     let has_shaders = files.iter().any(|f| f.kind == InspectedFileKind::Shader);

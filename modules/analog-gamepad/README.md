@@ -1,8 +1,8 @@
 # Analog Gamepad
 
-`v2.0.0` · **Core Built-In** · **Beta** · Sandboxed Lua (runs on keyboard)
+`v2.1.0` · **Core Built-In** · **Beta** · Firmware gamepad · keyglassd configuration
 
-Turns Hall-effect keys bound to GP_* keycodes in QMK Keymap into 1000 Hz analog controller sticks, triggers, and buttons (Off / Classic HID for macOS, Linux & Steam / XInput) with deadzone, response curves, and automatic per-game App Linking
+Turns Hall-effect keys bound to GP_* keycodes in QMK Keymap into 1000 Hz analog controller sticks, triggers, and buttons using Classic USB HID with deadzone and response curves
 
 ## Settings
 
@@ -11,19 +11,22 @@ Turns Hall-effect keys bound to GP_* keycodes in QMK Keymap into 1000 Hz analog 
 - **Full Press / Saturation (mm)** (`saturation_mm`, number)
 - **Analog Response Curve** (`curve`, select)
 - **Circular Radial Stick Clamp (Normalize Diagonals)** (`radial_clamp`, boolean)
-- **App Linking — Auto-Switch Layer for Games (comma-separated)** (`linked_apps`, string)
-- **App Linking — Target QMK Layer (0..7)** (`linked_layer`, number)
 
 ## Bindable Key Actions
 
 Bind any of these actions to a physical key in **Keyglass Studio → QMK Keymap → Module Actions**:
 
-- **Cycle Gamepad Mode (Off / HID / XInput)** (`cycle_mode`, tap)
+- **Cycle Gamepad Mode (Off / HID)** (`cycle_mode`, tap)
 
 ## Runtime & Permissions
 
-- **Sandboxed Lua 5.4 only** — runs directly on the keyboard with a 150 ms execution watchdog and no shell or filesystem write access.
+- Gamepad input comes from `GP_*` bindings in the firmware keymap, not raw key events. The host applies configuration and handles the bound mode action. Mode cycling is temporary; it does not rewrite the saved `mode` setting.
+- The keyboard exposes a standard USB HID gamepad when enabled. Native Xbox/XInput is not implemented; older `xinput` settings continue to use the same HID output as before. No separate host helper is needed.
+
+## Upgrading from 2.0: per-game layers
+
+If you used **App Linking**, create an app-matched profile in Studio’s **Profiles** view for each former `linked_apps` entry. Select the same QMK layer as your old `linked_layer`. You can also override gamepad tuning for that profile. The old settings are no longer read; this module never changes the active layer.
 
 ## Installing & Customizing
 
-- Ships built into **Keyglass Studio**. Toggle it under **Manage Modules**, or click **Fork to Local** to customize its code under `~/.local/share/keyglass/v2/modules/local/`.
+- Ships built into **Keyglass Studio**. Toggle it under **Manage Modules**, or click **Fork to Local** to create an editable copy in the local module library.

@@ -1,10 +1,12 @@
 # Key-Bouncing & Refracting Particles
 
-`v2.0.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.0.1` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![Key-Bouncing & Refracting Particles animated preview](preview.gif)
 
 Sparks burst upward, ricochet inside clear keycaps, then fall, pile up and spill off the sides
+
+Raw key presses, held keys, and surface impulses affect only the visuals. If many impulses arrive between frames, excess bursts are dropped rather than replayed later.
 
 ## Settings
 
@@ -20,4 +22,4 @@ Sparks burst upward, ricochet inside clear keycaps, then fall, pile up and spill
 
 ## Installing & Customizing
 
-- Ships built into **Keyglass Studio**. Toggle it under **Manage Modules**, or click **Fork to Local** to customize its code under `~/.local/share/keyglass/v2/modules/local/`.
+- Ships built into **Keyglass Studio**. Toggle it under **Manage Modules**, or click **Fork to Local** to create an editable copy in the local module library.

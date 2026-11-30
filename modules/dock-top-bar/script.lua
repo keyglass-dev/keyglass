@@ -27,7 +27,7 @@ local function recompute_slots()
   end
 
   bus.publish("layout/slots/top-bar", {
-    owner = "dock-top-bar",
+    owner = module.id(),
     slot_count = count,
     header_rect = hr,
     gap = gap,
@@ -35,7 +35,7 @@ local function recompute_slots()
     slots = computed_slots,
   }, true)
   bus.publish("layout/regions/dock-top-bar", {
-    owner = "dock-top-bar",
+    owner = module.id(),
     bounds = hr,
     slot_count = count,
   }, true)
@@ -65,6 +65,9 @@ function on_event(topic, payload)
   if topic == "keyboard/geometry" and type(payload) == "table" then
     geom = payload
     recompute_slots()
+  elseif topic == "profiles/active" then
+    local count = tonumber(module.config().slot_count) or 4
+    if count ~= #computed_slots then recompute_slots() end
   elseif topic == "layout/top_bar/occupancy" and type(payload) == "table" and type(payload.items) == "table" then
     occupancy = payload.items
   end

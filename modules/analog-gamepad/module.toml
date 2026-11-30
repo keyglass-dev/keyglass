@@ -1,13 +1,12 @@
 id = "analog-gamepad"
 name = "Analog Gamepad"
-version = "2.0.0"
-description = "Turns Hall-effect keys bound to GP_* keycodes in QMK Keymap into 1000 Hz analog controller sticks, triggers, and buttons (Off / Classic HID for macOS, Linux & Steam / XInput) with deadzone, response curves, and automatic per-game App Linking"
+version = "2.1.0"
+description = "Turns Hall-effect keys bound to GP_* keycodes in QMK Keymap into 1000 Hz analog controller sticks, triggers, and buttons using Classic USB HID with deadzone and response curves"
 author = "Keyglass"
 category = "host_service"
-tags = ["gaming", "gamepad", "analog", "xinput", "hid", "hall-effect"]
-depends = [{ role = "keys_renderer", optional = true }]
+tags = ["gaming", "gamepad", "analog", "hid", "hall-effect"]
 stages = []
-host_requirement = "none"
+host_requirement = "required"
 slot_capable = false
 stackable = true
 
@@ -15,7 +14,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/analog-gamepad"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "Core Keyglass v2 built-in module."
+changelog = "v2.1.0: Profiles now owns app-specific layer selection. Replace former App Linking settings with a game profile and layer; gamepad tuning follows the active profile. Offer only the implemented Classic HID protocol; old XInput selections remain HID."
 
 maturity = "beta"
 
@@ -23,15 +22,15 @@ maturity = "beta"
 script = "script.lua"
 
 [channels]
-subscribes = ["host/app/active", "modules/analog-gamepad/#"]
-publishes = ["gamepad/config", "keyboard/layer_override", "ui/toast"]
+subscribes = ["profiles/active", "modules/analog-gamepad/cycle_mode"]
+publishes = ["gamepad/config", "ui/toast"]
 
 [[settings]]
 key = "mode"
 label = "USB Gamepad Mode (Off = No Phantom Controller)"
 kind = "select"
 default = "off"
-options = ["off", "hid", "xinput"]
+options = ["off", "hid"]
 
 [[settings]]
 key = "deadzone_mm"
@@ -62,23 +61,9 @@ label = "Circular Radial Stick Clamp (Normalize Diagonals)"
 kind = "boolean"
 default = true
 
-[[settings]]
-key = "linked_apps"
-label = "App Linking — Auto-Switch Layer for Games (comma-separated)"
-kind = "string"
-default = ""
-
-[[settings]]
-key = "linked_layer"
-label = "App Linking — Target QMK Layer (0..7)"
-kind = "number"
-default = 2
-min = 0
-max = 7
-
 [[actions]]
 id = "cycle_mode"
-label = "Cycle Gamepad Mode (Off / HID / XInput)"
+label = "Cycle Gamepad Mode (Off / HID)"
 short_label = "Pad"
 icon = "star"
 accent = "#58f29c"

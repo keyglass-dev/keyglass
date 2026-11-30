@@ -9,16 +9,8 @@ local USER_BAND = 100
 
 local function resolve_media_path(raw)
   if type(raw) ~= "string" or #raw == 0 then return nil end
-  if string.sub(raw, 1, 1) == "/" or string.find(raw, "://", 1, true) then return raw end
-  local mdir = module.dir()
-  if string.sub(mdir, 1, 5) == "/usr/" or string.sub(mdir, 1, 6) == "/home/" then
-    return "/home/root/keyglass/media/" .. raw
-  end
-  local home = os.getenv("HOME")
-  if home and #home > 0 then
-    return home .. "/.local/share/keyglass/media/" .. raw
-  end
-  return raw
+  if raw:sub(1, 1) == "/" or raw:match("^%a:[/\\]") or raw:find("://", 1, true) then return raw end
+  return "media://" .. raw
 end
 
 local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
@@ -35,7 +27,7 @@ local function parse_keys(spec)
     local low = string.lower(tok)
     local fa, fb = string.match(low, "^f(%d+)%s*%-%s*f(%d+)$")
     if fa and fb then
-      for n = tonumber(fa), tonumber(fb) do table.insert(keys, "KC_F" .. n) end
+      for n = math.max(1, tonumber(fa)), math.min(24, tonumber(fb)) do table.insert(keys, "KC_F" .. n) end
     elseif GROUPS[low] or string.match(low, "^row:%d+$") then
       table.insert(sels, { group = low })
     elseif string.sub(low, 1, 7) == "action:" then
@@ -165,7 +157,10 @@ local function publish_rules()
 
   -- The rules list, in order: a later row wins over an earlier one.
   local list = cfg.rules
-  if type(list) == "string" then list = json.decode(list) end
+  if type(list) == "string" then
+    local ok, decoded = pcall(json.decode, list)
+    list = ok and decoded or nil
+  end
   if type(list) == "table" then
     for i, row in ipairs(list) do
       if type(row) == "table" and row.enabled ~= false then
@@ -187,6 +182,6 @@ function on_init()
   publish_rules()
 end
 
-function on_event(topic, payload)
-  -- Config changes reload the module; nothing else to react to.
+function on_event(topic)
+  if topic == "profiles/active" then publish_rules() end
 end

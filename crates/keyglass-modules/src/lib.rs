@@ -28,10 +28,9 @@ pub use lua_runtime::{
     parse_hex_color, ModuleLogEntry, ModulePerfStats, ModuleRuntime, RuntimeModuleStatus,
 };
 pub use manifest::{
-    ChannelDeclarations, CompositorStage, Entrypoints, HostRequirement, ManifestError,
-    ModuleActionField, ModuleCategory, ModuleDependency, ModuleManifest, ModuleMaturity,
-    ModulePermissions, ModuleUiSpec, SettingField, SettingKind, TopBarSpec,
-    declared_actions_topic,
+    declared_actions_topic, ChannelDeclarations, CompositorStage, Entrypoints, HostRequirement,
+    ManifestError, ModuleActionField, ModuleCategory, ModuleDependency, ModuleManifest,
+    ModuleMaturity, ModulePermissions, ModuleUiSpec, SettingField, SettingKind, TopBarSpec,
 };
 pub use registry::{
     CuratedListDocument, CuratedListEntry, CuratedListSubscription, DiscoveredModule,

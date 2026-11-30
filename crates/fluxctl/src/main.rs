@@ -25,7 +25,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Parser)]
-#[command(name = "fluxctl", version, about = "Keyglass v2 command-line interface")]
+#[command(
+    name = "fluxctl",
+    version,
+    about = "Keyglass v2 command-line interface"
+)]
 struct Cli {
     /// Emit machine-readable JSON output for scripts and AI coding agents.
     #[arg(long, global = true)]
@@ -52,6 +56,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // clap parses this once per run; boxing adds noise for no gain
 enum Commands {
     /// Show live daemon connection (if running), paths, discovered module counts, and GPU info.
     Status,
@@ -122,6 +127,7 @@ enum Commands {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // clap parses this once per run; boxing adds noise for no gain
 enum KeysCmd {
     /// Explain a key's face step by step: every rule that applies, in precedence order, and why
     /// skipped rules didn't match. KEY is a key index or name (e.g. 3, F2, KC_A, ESC).
@@ -153,6 +159,7 @@ enum KeysCmd {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // clap parses this once per run; boxing adds noise for no gain
 enum KeyRulesCmd {
     /// List rules in order.
     List,
@@ -572,7 +579,9 @@ fn resolve_bundled_dir(cli_dir: Option<&PathBuf>) -> PathBuf {
             }
         }
     }
-    candidates.push(PathBuf::from("/Applications/Keyglass Studio.app/Contents/Resources/modules"));
+    candidates.push(PathBuf::from(
+        "/Applications/Keyglass Studio.app/Contents/Resources/modules",
+    ));
     if let Ok(home) = std::env::var("HOME") {
         candidates.push(
             PathBuf::from(&home)
@@ -605,7 +614,9 @@ fn load_bundled_font() -> Option<Vec<u8>> {
         );
     }
     candidates.push(PathBuf::from("/System/Library/Fonts/Helvetica.ttc"));
-    candidates.push(PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"));
+    candidates.push(PathBuf::from(
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ));
     for p in candidates {
         if let Ok(bytes) = std::fs::read(&p) {
             return Some(bytes);
@@ -740,9 +751,13 @@ fn daemon_json(
     if let Some(b) = body {
         req = req.json(b);
     }
-    let resp = req.send().map_err(|e| format!("daemon request failed: {e}"))?;
+    let resp = req
+        .send()
+        .map_err(|e| format!("daemon request failed: {e}"))?;
     let status = resp.status();
-    let val: Value = resp.json().map_err(|e| format!("invalid JSON from daemon: {e}"))?;
+    let val: Value = resp
+        .json()
+        .map_err(|e| format!("invalid JSON from daemon: {e}"))?;
     if !status.is_success() {
         let msg = val
             .get("error")
@@ -768,10 +783,12 @@ fn run(cli: Cli) -> Result<(), String> {
 
     match &cli.command {
         Commands::Perf { watch } => {
-            let base = live_daemon
-                .ok_or_else(|| "keyglassd is not running; start KeyGlass to inspect live performance".to_string())?;
+            let base = live_daemon.ok_or_else(|| {
+                "keyglassd is not running; start KeyGlass to inspect live performance".to_string()
+            })?;
             loop {
-                let val = daemon_json(reqwest::Method::GET, &format!("{base}/v2/perf"), None, 3000)?;
+                let val =
+                    daemon_json(reqwest::Method::GET, &format!("{base}/v2/perf"), None, 3000)?;
                 if cli.json {
                     println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
                 } else {
@@ -790,7 +807,12 @@ fn run(cli: Cli) -> Result<(), String> {
         Commands::Mcp => run_mcp_stdio_server(&cli),
         Commands::Status => {
             if let Some(base) = live_daemon {
-                let mut val = daemon_json(reqwest::Method::GET, &format!("{base}/v2/status"), None, 3000)?;
+                let mut val = daemon_json(
+                    reqwest::Method::GET,
+                    &format!("{base}/v2/status"),
+                    None,
+                    3000,
+                )?;
                 val["mode"] = json!("live_daemon");
                 val["daemon_url"] = json!(base);
                 let human = format!(
@@ -894,7 +916,11 @@ fn handle_vial(cli: &Cli, cmd: &VialCmd) -> Result<(), String> {
             let connected = val["connected"].as_bool().unwrap_or(false);
             let mut summary = format!(
                 "Vial Raw HID: {} ({})",
-                if connected { "CONNECTED" } else { "disconnected" },
+                if connected {
+                    "CONNECTED"
+                } else {
+                    "disconnected"
+                },
                 val["product_name"].as_str().unwrap_or("Keyglass")
             );
             if connected {
@@ -936,7 +962,11 @@ fn handle_vial(cli: &Cli, cmd: &VialCmd) -> Result<(), String> {
                         if active { "active" } else { "disabled" },
                         short,
                         e["action_id"].as_str().unwrap_or(""),
-                        if !title.is_empty() { format!("— {title}") } else { String::new() }
+                        if !title.is_empty() {
+                            format!("— {title}")
+                        } else {
+                            String::new()
+                        }
                     ));
                 }
             }
@@ -1114,7 +1144,10 @@ fn handle_keyboard(cli: &Cli, cmd: &KeyboardCmd) -> Result<(), String> {
                 Some(&json!({})),
                 120_000,
             )?;
-            let count = val["uploaded_files"].as_array().map(|a| a.len()).unwrap_or(0);
+            let count = val["uploaded_files"]
+                .as_array()
+                .map(|a| a.len())
+                .unwrap_or(0);
             let skipped = val["skipped_unchanged"].as_u64().unwrap_or(0);
             let bytes = val["uploaded_bytes"].as_u64().unwrap_or(0);
             let verified = val["persisted_verified"].as_bool().unwrap_or(false);
@@ -1210,8 +1243,14 @@ fn handle_modules(
             enabled_only,
         } => {
             if let Some(base) = live {
-                let val = daemon_json(reqwest::Method::GET, &format!("{base}/v2/modules"), None, 5000)?;
-                let filter_cat = category.map(|c| serde_json::to_value(ModuleCategory::from(c)).unwrap());
+                let val = daemon_json(
+                    reqwest::Method::GET,
+                    &format!("{base}/v2/modules"),
+                    None,
+                    5000,
+                )?;
+                let filter_cat =
+                    category.map(|c| serde_json::to_value(ModuleCategory::from(c)).unwrap());
                 let filter_tag = tag.as_deref().map(|t| t.to_ascii_lowercase());
                 let mut filtered = Vec::new();
                 let mut lines = Vec::new();
@@ -1224,9 +1263,10 @@ fn handle_modules(
                             }
                         }
                         if let Some(ref ft) = filter_tag {
-                            let has_tag = m["manifest"]["tags"]
-                                .as_array()
-                                .is_some_and(|ts| ts.iter().any(|x| x.as_str().is_some_and(|s| s.eq_ignore_ascii_case(ft))));
+                            let has_tag = m["manifest"]["tags"].as_array().is_some_and(|ts| {
+                                ts.iter()
+                                    .any(|x| x.as_str().is_some_and(|s| s.eq_ignore_ascii_case(ft)))
+                            });
                             if !has_tag {
                                 continue;
                             }
@@ -1400,7 +1440,11 @@ fn handle_modules(
             print_out(
                 cli.json,
                 &val,
-                &format!("Created local module {} at {}", dm.manifest.id, dm.path.display()),
+                &format!(
+                    "Created local module {} at {}",
+                    dm.manifest.id,
+                    dm.path.display()
+                ),
             );
             Ok(())
         }
@@ -1514,7 +1558,11 @@ fn handle_modules(
                     Some(&body),
                     60_000,
                 )?;
-                print_out(cli.json, &val, &format!("Installed module live from {resolved_src}"));
+                print_out(
+                    cli.json,
+                    &val,
+                    &format!("Installed module live from {resolved_src}"),
+                );
                 return Ok(());
             }
             let dm = reg.install_from_source(source)?;
@@ -1582,7 +1630,11 @@ fn handle_modules(
                     Some(&json!({ "accept_disclosure": true })),
                     60_000,
                 )?;
-                print_out(cli.json, &val, &format!("Updated module {id:?} live from {}", origin.source));
+                print_out(
+                    cli.json,
+                    &val,
+                    &format!("Updated module {id:?} live from {}", origin.source),
+                );
                 return Ok(());
             }
             let dm = reg.update_module_from_source(id)?;
@@ -1760,14 +1812,20 @@ fn handle_modules(
             let val = if let Some(file) = import {
                 const MAX_BYTES: u64 = 512 * 1024;
                 let mut bytes = Vec::new();
-                std::fs::File::open(&file)
+                std::fs::File::open(file)
                     .and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes))
                     .map_err(|e| format!("read {}: {e}", file.display()))?;
                 if bytes.len() as u64 > MAX_BYTES {
                     return Err("Binding export exceeds 512 KiB".into());
                 }
-                let contents = String::from_utf8(bytes).map_err(|_| "Binding export must be UTF-8")?;
-                daemon_json(reqwest::Method::POST, &path, Some(&json!({ "contents": contents })), 120_000)?
+                let contents =
+                    String::from_utf8(bytes).map_err(|_| "Binding export must be UTF-8")?;
+                daemon_json(
+                    reqwest::Method::POST,
+                    &path,
+                    Some(&json!({ "contents": contents })),
+                    120_000,
+                )?
             } else {
                 daemon_json(reqwest::Method::GET, &path, None, 5000)?
             };
@@ -1794,7 +1852,11 @@ fn handle_modules(
                 Some(&json!({ "action_id": action_id })),
                 5000,
             )?;
-            print_out(cli.json, &val, &format!("Triggered action {action_id} on {id}"));
+            print_out(
+                cli.json,
+                &val,
+                &format!("Triggered action {action_id} on {id}"),
+            );
             Ok(())
         }
         ModulesCmd::Logs { id } => {
@@ -1910,7 +1972,12 @@ fn handle_lists(
     match cmd {
         ListsCmd::List => {
             if let Some(base) = live {
-                let val = daemon_json(reqwest::Method::GET, &format!("{base}/v2/lists"), None, 5000)?;
+                let val = daemon_json(
+                    reqwest::Method::GET,
+                    &format!("{base}/v2/lists"),
+                    None,
+                    5000,
+                )?;
                 let lines: Vec<String> = val["lists"]
                     .as_array()
                     .map(|a| {
@@ -1957,7 +2024,11 @@ fn handle_lists(
                     Some(&json!({ "id": id, "name": name, "source": source, "official": false })),
                     5000,
                 )?;
-                print_out(cli.json, &val, &format!("Added curated list {id} ({source})"));
+                print_out(
+                    cli.json,
+                    &val,
+                    &format!("Added curated list {id} ({source})"),
+                );
                 return Ok(());
             }
             let mut state = reg.load_state();
@@ -2027,7 +2098,12 @@ fn handle_lists(
             let lines: Vec<String> = doc
                 .entries
                 .iter()
-                .map(|e| format!("{:24} v{:7} {} — {}", e.id, e.version, e.name, e.description))
+                .map(|e| {
+                    format!(
+                        "{:24} v{:7} {} — {}",
+                        e.id, e.version, e.name, e.description
+                    )
+                })
                 .collect();
             print_out(cli.json, &val, &lines.join("\n"));
             Ok(())
@@ -2056,7 +2132,8 @@ fn handle_preset(
                 )?;
                 res["preset"].clone()
             } else {
-                serde_json::to_value(reg.export_preset(name, description)).map_err(|e| e.to_string())?
+                serde_json::to_value(reg.export_preset(name, description))
+                    .map_err(|e| e.to_string())?
             };
             let text = serde_json::to_string_pretty(&preset_val).map_err(|e| e.to_string())?;
             std::fs::write(out, text).map_err(|e| e.to_string())?;
@@ -2098,7 +2175,10 @@ fn handle_preset(
                 if !auto_installed.is_empty() {
                     val["auto_installed"] = json!(auto_installed);
                 }
-                let missing_cnt = val["missing_modules"].as_array().map(|a| a.len()).unwrap_or(0);
+                let missing_cnt = val["missing_modules"]
+                    .as_array()
+                    .map(|a| a.len())
+                    .unwrap_or(0);
                 let mut msg = format!("Imported preset {:?} (live)", preset.name);
                 if missing_cnt > 0 {
                     msg.push_str(&format!(
@@ -2182,7 +2262,12 @@ fn handle_bus(cli: &Cli, cmd: &BusCmd) -> Result<(), String> {
             timeout_ms,
         } => {
             let client = daemon_client(12_000)?;
-            let status = daemon_json(reqwest::Method::GET, &format!("{base}/v2/status"), None, 3000)?;
+            let status = daemon_json(
+                reqwest::Method::GET,
+                &format!("{base}/v2/status"),
+                None,
+                3000,
+            )?;
             let mut since_seq = status["latest_bus_seq"].as_u64().unwrap_or(0);
             let started = Instant::now();
             let mut seen = 0usize;
@@ -2196,8 +2281,7 @@ fn handle_bus(cli: &Cli, cmd: &BusCmd) -> Result<(), String> {
                 } else {
                     (*timeout_ms)
                         .saturating_sub(started.elapsed().as_millis() as u64)
-                        .min(2000)
-                        .max(50)
+                        .clamp(50, 2000)
                 };
                 let resp = client
                     .get(format!("{base}/v2/bus/events"))
@@ -2238,7 +2322,9 @@ fn handle_bus(cli: &Cli, cmd: &BusCmd) -> Result<(), String> {
 
 /// Splits a Key Rules `keys` spec into a `keys/signal` selector (`group`, `action` or `keys`).
 fn signal_selector(spec: &str) -> Value {
-    let groups = ["all", "fkeys", "numbers", "letters", "home_row", "mods", "arrows", "nav"];
+    let groups = [
+        "all", "fkeys", "numbers", "letters", "home_row", "mods", "arrows", "nav",
+    ];
     let t = spec.trim();
     let low = t.to_ascii_lowercase();
     if groups.contains(&low.as_str()) || low.starts_with("row:") {
@@ -2251,15 +2337,31 @@ fn signal_selector(spec: &str) -> Value {
         .split(',')
         .map(str::trim)
         .filter(|k| !k.is_empty())
-        .map(|k| k.parse::<u64>().map(Value::from).unwrap_or_else(|_| Value::from(k)))
+        .map(|k| {
+            k.parse::<u64>()
+                .map(Value::from)
+                .unwrap_or_else(|_| Value::from(k))
+        })
         .collect();
     json!({ "keys": keys })
 }
 
 fn key_rules_state(base: &str) -> Result<(serde_json::Map<String, Value>, Vec<Value>), String> {
-    let val = daemon_json(reqwest::Method::GET, &format!("{base}/v2/modules/keys-custom"), None, 5000)?;
-    let cfg = val["state"]["config"].as_object().cloned().unwrap_or_default();
-    let rules = cfg.get("rules").and_then(|r| r.as_array()).cloned().unwrap_or_default();
+    let val = daemon_json(
+        reqwest::Method::GET,
+        &format!("{base}/v2/modules/keys-custom"),
+        None,
+        5000,
+    )?;
+    let cfg = val["state"]["config"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let rules = cfg
+        .get("rules")
+        .and_then(|r| r.as_array())
+        .cloned()
+        .unwrap_or_default();
     Ok((cfg, rules))
 }
 
@@ -2287,8 +2389,18 @@ fn find_rule(rules: &[Value], which: &str) -> Result<usize, String> {
 
 fn describe_rule(i: usize, r: &Value) -> String {
     let mut look = Vec::new();
-    for (k, word) in [("hide", "hide"), ("label", "label"), ("icon", "icon"), ("glow", "glow"), ("outline", "outline"), ("backdrop", "backdrop")] {
-        if let Some(v) = r[k].as_str().filter(|v| !v.is_empty() && *v != "none" && *v != "nothing") {
+    for (k, word) in [
+        ("hide", "hide"),
+        ("label", "label"),
+        ("icon", "icon"),
+        ("glow", "glow"),
+        ("outline", "outline"),
+        ("backdrop", "backdrop"),
+    ] {
+        if let Some(v) = r[k]
+            .as_str()
+            .filter(|v| !v.is_empty() && *v != "none" && *v != "nothing")
+        {
             look.push(format!("{word} {v}"));
         }
     }
@@ -2303,7 +2415,11 @@ fn describe_rule(i: usize, r: &Value) -> String {
         when.push(format!(
             "{}{} {} {}",
             t,
-            r["condition_path"].as_str().filter(|p| !p.is_empty()).map(|p| format!(":{p}")).unwrap_or_default(),
+            r["condition_path"]
+                .as_str()
+                .filter(|p| !p.is_empty())
+                .map(|p| format!(":{p}"))
+                .unwrap_or_default(),
             r["condition_op"].as_str().unwrap_or("eq"),
             r["condition_value"].as_str().unwrap_or("")
         ));
@@ -2311,11 +2427,26 @@ fn describe_rule(i: usize, r: &Value) -> String {
     format!(
         "{:>2}. {}{} on {}{}: {}",
         i + 1,
-        if r["enabled"] == Value::Bool(false) { "(off) " } else { "" },
-        r["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("rule"),
+        if r["enabled"] == Value::Bool(false) {
+            "(off) "
+        } else {
+            ""
+        },
+        r["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .unwrap_or("rule"),
         r["keys"].as_str().unwrap_or("?"),
-        if when.is_empty() { String::new() } else { format!(" when {}", when.join(", ")) },
-        if look.is_empty() { "no change".into() } else { look.join(", ") }
+        if when.is_empty() {
+            String::new()
+        } else {
+            format!(" when {}", when.join(", "))
+        },
+        if look.is_empty() {
+            "no change".into()
+        } else {
+            look.join(", ")
+        }
     )
 }
 
@@ -2323,14 +2454,24 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
     let base = require_live_daemon(cli)?;
     match cmd {
         KeysCmd::Explain { key } => {
-            let key_val = key.parse::<u64>().map(Value::from).unwrap_or_else(|_| Value::from(key.as_str()));
-            let status = daemon_json(reqwest::Method::GET, &format!("{base}/v2/status"), None, 3000)?;
+            let key_val = key
+                .parse::<u64>()
+                .map(Value::from)
+                .unwrap_or_else(|_| Value::from(key.as_str()));
+            let status = daemon_json(
+                reqwest::Method::GET,
+                &format!("{base}/v2/status"),
+                None,
+                3000,
+            )?;
             let since = status["latest_bus_seq"].as_u64().unwrap_or(0);
             let request_id = format!("fluxctl-{}", std::process::id());
             daemon_json(
                 reqwest::Method::POST,
                 &format!("{base}/v2/bus/pub"),
-                Some(&json!({ "topic": "keys/inspect/request", "payload": { "key": key_val, "request_id": request_id } })),
+                Some(
+                    &json!({ "topic": "keys/inspect/request", "payload": { "key": key_val, "request_id": request_id } }),
+                ),
                 5000,
             )?;
             let client = daemon_client(6000)?;
@@ -2339,7 +2480,11 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
             while started.elapsed() < Duration::from_millis(4000) {
                 let resp = client
                     .get(format!("{base}/v2/bus/events"))
-                    .query(&[("pattern", "keys/inspect/result"), ("since_seq", &since_seq.to_string()), ("wait_ms", "1500")])
+                    .query(&[
+                        ("pattern", "keys/inspect/result"),
+                        ("since_seq", &since_seq.to_string()),
+                        ("wait_ms", "1500"),
+                    ])
                     .send()
                     .map_err(|e| format!("bus poll failed: {e}"))?;
                 let body: Value = resp.json().map_err(|e| e.to_string())?;
@@ -2356,12 +2501,19 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
                     for st in p["steps"].as_array().cloned().unwrap_or_default() {
                         lines.push(format!(
                             "  {} {} #{} prio {} {}{}",
-                            if st["matched"] == Value::Bool(true) { "✓" } else { "·" },
+                            if st["matched"] == Value::Bool(true) {
+                                "✓"
+                            } else {
+                                "·"
+                            },
                             st["provider"].as_str().unwrap_or("?"),
                             st["rule"],
                             st["priority"],
                             st["mode"].as_str().unwrap_or(""),
-                            st["skipped"].as_str().map(|w| format!("  (skipped: {w})")).unwrap_or_default()
+                            st["skipped"]
+                                .as_str()
+                                .map(|w| format!("  (skipped: {w})"))
+                                .unwrap_or_default()
                         ));
                     }
                     lines.push(format!("  face: {}", p["face"]));
@@ -2374,7 +2526,15 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
             }
             Err("no answer from keys-renderer (is it enabled?)".into())
         }
-        KeysCmd::Signal { keys, outline, color, pulse, duration_ms, id, clear } => {
+        KeysCmd::Signal {
+            keys,
+            outline,
+            color,
+            pulse,
+            duration_ms,
+            id,
+            clear,
+        } => {
             let mut payload = signal_selector(keys);
             let part = if *outline { "outline" } else { "glow" };
             let mut look = serde_json::Map::new();
@@ -2402,8 +2562,29 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
             match cmd {
                 KeyRulesCmd::List => {}
                 KeyRulesCmd::Add {
-                    keys, name, layer, app, held, caps, time, idle_s, when_topic, when_path, when_op, when_value, hide, label, icon,
-                    color, glow, glow_color, outline, outline_color, backdrop, corners, at,
+                    keys,
+                    name,
+                    layer,
+                    app,
+                    held,
+                    caps,
+                    time,
+                    idle_s,
+                    when_topic,
+                    when_path,
+                    when_op,
+                    when_value,
+                    hide,
+                    label,
+                    icon,
+                    color,
+                    glow,
+                    glow_color,
+                    outline,
+                    outline_color,
+                    backdrop,
+                    corners,
+                    at,
                 } => {
                     let mut row = serde_json::Map::new();
                     row.insert("keys".into(), Value::from(keys.as_str()));
@@ -2440,13 +2621,19 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
                         row.insert("layer".into(), Value::from(l.to_string()));
                     }
                     for c in corners {
-                        let (slot, v) = c.split_once('=').ok_or_else(|| format!("--corner expects SLOT=VALUE, got {c:?}"))?;
+                        let (slot, v) = c
+                            .split_once('=')
+                            .ok_or_else(|| format!("--corner expects SLOT=VALUE, got {c:?}"))?;
                         if !["tl", "tr", "bl", "br"].contains(&slot) {
-                            return Err(format!("corner slot must be tl, tr, bl or br, got {slot:?}"));
+                            return Err(format!(
+                                "corner slot must be tl, tr, bl or br, got {slot:?}"
+                            ));
                         }
                         row.insert(format!("corner_{slot}"), Value::from(v));
                     }
-                    let pos = at.map(|a| a.saturating_sub(1).min(rules.len())).unwrap_or(rules.len());
+                    let pos = at
+                        .map(|a| a.saturating_sub(1).min(rules.len()))
+                        .unwrap_or(rules.len());
                     rules.insert(pos, Value::Object(row));
                 }
                 KeyRulesCmd::Remove { rule } => {
@@ -2469,7 +2656,12 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
             let human = if rules.is_empty() {
                 "No Custom Legends rules.".to_string()
             } else {
-                rules.iter().enumerate().map(|(i, r)| describe_rule(i, r)).collect::<Vec<_>>().join("\n")
+                rules
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| describe_rule(i, r))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             };
             print_out(cli.json, &json!({ "rules": rules }), &human);
             Ok(())
@@ -2497,7 +2689,11 @@ fn handle_simulate(cli: &Cli, cmd: &SimulateCmd) -> Result<(), String> {
                 })),
                 5000,
             )?;
-            print_out(cli.json, &body, &format!("Simulated key {key_index} (depth={depth_um}um vel={velocity_um_s}um/s)"));
+            print_out(
+                cli.json,
+                &body,
+                &format!("Simulated key {key_index} (depth={depth_um}um vel={velocity_um_s}um/s)"),
+            );
             Ok(())
         }
         SimulateCmd::Impulse {
@@ -2536,7 +2732,11 @@ fn handle_simulate(cli: &Cli, cmd: &SimulateCmd) -> Result<(), String> {
                 Some(&json!({})),
                 5000,
             )?;
-            print_out(cli.json, &body, "Triggered 6-key 3D water + particle + analog burst!");
+            print_out(
+                cli.json,
+                &body,
+                "Triggered 6-key 3D water + particle + analog burst!",
+            );
             Ok(())
         }
     }
@@ -2686,7 +2886,12 @@ fn handle_preview(cli: &Cli, reg: &ModuleRegistry, cmd: &PreviewCmd) -> Result<(
 
             let discovered = reg.discover();
             let states = default_showcase_states();
-            let mut runtime = ModuleRuntime::new(broker.clone(), geom.clone());
+            let mut runtime = ModuleRuntime::new(broker.clone(), geom.clone()).with_media_dir(
+                cli.data_dir
+                    .clone()
+                    .unwrap_or_else(default_data_dir)
+                    .join("media"),
+            );
             runtime.sync_modules(&discovered, &states);
 
             let font_bytes = load_bundled_font();
@@ -2875,16 +3080,17 @@ fn handle_preview(cli: &Cli, reg: &ModuleRegistry, cmd: &PreviewCmd) -> Result<(
                 if let Some((id, s)) = pair.split_once('=') {
                     if let Ok(slot_num) = s.parse::<u8>() {
                         let prev_cfg = saved.get(id).map(|p| p.config.clone()).unwrap_or_default();
-                        let entry = states.entry(id.to_string()).or_insert_with(|| {
-                            ModuleInstanceState {
-                                enabled: true,
-                                slot: None,
-                                slot_pos: None,
-                                slot_span: None,
-                                pin_tab: None,
-                                config: prev_cfg,
-                            }
-                        });
+                        let entry =
+                            states
+                                .entry(id.to_string())
+                                .or_insert_with(|| ModuleInstanceState {
+                                    enabled: true,
+                                    slot: None,
+                                    slot_pos: None,
+                                    slot_span: None,
+                                    pin_tab: None,
+                                    config: prev_cfg,
+                                });
                         entry.enabled = true;
                         entry.slot = Some(slot_num);
                     }
@@ -2898,7 +3104,12 @@ fn handle_preview(cli: &Cli, reg: &ModuleRegistry, cmd: &PreviewCmd) -> Result<(
                 Vec::new()
             };
 
-            let mut runtime = ModuleRuntime::new(broker.clone(), geom.clone());
+            let mut runtime = ModuleRuntime::new(broker.clone(), geom.clone()).with_media_dir(
+                cli.data_dir
+                    .clone()
+                    .unwrap_or_else(default_data_dir)
+                    .join("media"),
+            );
             runtime.sync_modules(&discovered, &states);
 
             let font_bytes = load_bundled_font();
@@ -3132,7 +3343,7 @@ fn inject_scenario_events(
         }
         "typing" => {
             let keys = [48, 50, 51, 35, 36, 52, 53, 66];
-            if frame % 5 == 0 {
+            if frame.is_multiple_of(5) {
                 let idx = keys[(frame as usize / 5) % keys.len()];
                 publish_key_press(broker, geom, idx, now_ms, 2200, 14000);
             }
@@ -3152,7 +3363,9 @@ fn format_perf_report(val: &Value) -> String {
         host["bus_latest_seq"].as_u64().unwrap_or(0),
     ));
     if kb.is_null() {
-        out.push_str("  Keyboard display/perf: waiting for keyboard (requires keyglass-display >= 2.3.12)\n");
+        out.push_str(
+            "  Keyboard display/perf: waiting for keyboard (requires keyglass-display >= 2.3.12)\n",
+        );
         return out;
     }
     let iv = &kb["interval_ms"];
@@ -3162,12 +3375,14 @@ fn format_perf_report(val: &Value) -> String {
     out.push_str(&format!(
         "  FPS: {:.1}  |  Frame interval: p50={}ms  p95={}ms  p99={}ms  max={}ms\n",
         kb["fps"].as_f64().unwrap_or(0.0),
-        iv["p50"], iv["p95"], iv["p99"], iv["max"],
+        iv["p50"],
+        iv["p95"],
+        iv["p99"],
+        iv["max"],
     ));
     out.push_str(&format!(
         "  Render work: p50={}us  p95={}us  p99={}us  max={}us  |  Jank (>22ms): {}/s ({} total)\n",
-        ru["p50"], ru["p95"], ru["p99"], ru["max"],
-        kb["jank_frames_1s"], kb["jank_frames_total"],
+        ru["p50"], ru["p95"], ru["p99"], ru["max"], kb["jank_frames_1s"], kb["jank_frames_total"],
     ));
     out.push_str(&format!(
         "  Stages (avg/max us): ipc_mux={}/{}  lua={}/{}  physics={}/{}  video_up={}/{}  gpu_swap={}/{}\n",
@@ -3180,7 +3395,9 @@ fn format_perf_report(val: &Value) -> String {
     out.push_str(&format!(
         "  Video RKMPP: {:.2} fps  queue={}  underruns={}  uploads={}  |  overlay_uploads/s={}\n",
         vid["fps"].as_f64().unwrap_or(0.0),
-        vid["rkmpp_queue"], vid["rkmpp_underruns"], vid["rkmpp_uploads"],
+        vid["rkmpp_queue"],
+        vid["rkmpp_underruns"],
+        vid["rkmpp_uploads"],
         kb["overlay_uploads_1s"],
     ));
     if let Some(mods) = kb["modules"].as_array() {
@@ -3203,8 +3420,11 @@ fn format_perf_report(val: &Value) -> String {
             for h in hitches.iter().take(5) {
                 out.push_str(&format!(
                     "    - t={}ms  interval={}ms  render={}us  top_stage={}  rkmpp_q={}\n",
-                    h["mono_ms"], h["interval_ms"], h["render_us"],
-                    h["top_stage"].as_str().unwrap_or("?"), h["rkmpp_queue"],
+                    h["mono_ms"],
+                    h["interval_ms"],
+                    h["render_us"],
+                    h["top_stage"].as_str().unwrap_or("?"),
+                    h["rkmpp_queue"],
                 ));
             }
         }
@@ -3311,7 +3531,10 @@ fn run_mcp_stdio_server(cli: &Cli) -> Result<(), String> {
             }),
             "tools/call" => {
                 let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 let call_res = handle_mcp_tool_call(cli, tool_name, &args);
                 match call_res {
                     Ok(val) => json!({
@@ -3350,13 +3573,31 @@ fn handle_mcp_tool_call(cli: &Cli, name: &str, args: &Value) -> Result<Value, St
         .ok_or_else(|| "keyglassd is not running; start KeyGlass first".to_string())?;
     match name {
         "keyglass_status" => {
-            let st = daemon_json(reqwest::Method::GET, &format!("{base}/v2/status"), None, 3000)?;
-            let sw = daemon_json(reqwest::Method::GET, &format!("{base}/v2/keyboard/software-status"), None, 3000).ok();
+            let st = daemon_json(
+                reqwest::Method::GET,
+                &format!("{base}/v2/status"),
+                None,
+                3000,
+            )?;
+            let sw = daemon_json(
+                reqwest::Method::GET,
+                &format!("{base}/v2/keyboard/software-status"),
+                None,
+                3000,
+            )
+            .ok();
             Ok(json!({ "daemon": st, "keyboard_software": sw }))
         }
-        "keyglass_perf" => daemon_json(reqwest::Method::GET, &format!("{base}/v2/perf"), None, 3000),
+        "keyglass_perf" => {
+            daemon_json(reqwest::Method::GET, &format!("{base}/v2/perf"), None, 3000)
+        }
         "keyglass_modules_list" => {
-            let mut val = daemon_json(reqwest::Method::GET, &format!("{base}/v2/modules"), None, 3000)?;
+            let mut val = daemon_json(
+                reqwest::Method::GET,
+                &format!("{base}/v2/modules"),
+                None,
+                3000,
+            )?;
             // Redact settings marked `kind == "secret"` before returning diagnostics to MCP clients.
             if let Some(arr) = val.get_mut("modules").and_then(|v| v.as_array_mut()) {
                 for m in arr {
@@ -3368,13 +3609,19 @@ fn handle_mcp_tool_call(cli: &Cli, name: &str, args: &Value) -> Result<Value, St
                                 .filter(|f| {
                                     f.get("secret").and_then(|v| v.as_bool()) == Some(true)
                                         || f.get("kind").and_then(|k| k.as_str()) == Some("secret")
-                                        || f.get("kind").and_then(|k| k.as_str()) == Some("password")
+                                        || f.get("kind").and_then(|k| k.as_str())
+                                            == Some("password")
                                 })
-                                .filter_map(|f| f.get("key").and_then(|k| k.as_str()).map(str::to_string))
+                                .filter_map(|f| {
+                                    f.get("key").and_then(|k| k.as_str()).map(str::to_string)
+                                })
                                 .collect()
                         })
                         .unwrap_or_default();
-                    if let Some(cfg) = m.pointer_mut("/state/config").and_then(|c| c.as_object_mut()) {
+                    if let Some(cfg) = m
+                        .pointer_mut("/state/config")
+                        .and_then(|c| c.as_object_mut())
+                    {
                         let all_keys: Vec<String> = cfg.keys().cloned().collect();
                         for k in all_keys {
                             let low = k.to_ascii_lowercase();
@@ -3409,12 +3656,22 @@ fn handle_mcp_tool_call(cli: &Cli, name: &str, args: &Value) -> Result<Value, St
             {
                 return Err(format!("invalid module_id {mid:?}"));
             }
-            daemon_json(reqwest::Method::GET, &format!("{base}/v2/modules/{mid}/logs"), None, 3000)
+            daemon_json(
+                reqwest::Method::GET,
+                &format!("{base}/v2/modules/{mid}/logs"),
+                None,
+                3000,
+            )
         }
         "keyglass_bus_retained" => {
             let pat = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("#");
             let enc = pat.replace('#', "%23").replace('+', "%2B");
-            daemon_json(reqwest::Method::GET, &format!("{base}/v2/bus/retained?pattern={enc}"), None, 3000)
+            daemon_json(
+                reqwest::Method::GET,
+                &format!("{base}/v2/bus/retained?pattern={enc}"),
+                None,
+                3000,
+            )
         }
         "keyglass_bus_publish" => {
             let topic = args
@@ -3422,7 +3679,10 @@ fn handle_mcp_tool_call(cli: &Cli, name: &str, args: &Value) -> Result<Value, St
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "missing topic".to_string())?;
             let payload = args.get("payload").cloned().unwrap_or_else(|| json!({}));
-            let retain = args.get("retain").and_then(|v| v.as_bool()).unwrap_or(false);
+            let retain = args
+                .get("retain")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let body = json!({ "topic": topic, "payload": payload, "retain": retain });
             daemon_json(
                 reqwest::Method::POST,
@@ -3433,7 +3693,12 @@ fn handle_mcp_tool_call(cli: &Cli, name: &str, args: &Value) -> Result<Value, St
         }
         "keyglass_keyboard_sync" => {
             let body = json!({});
-            daemon_json(reqwest::Method::POST, &format!("{base}/v2/keyboard/sync"), Some(&body), 30000)
+            daemon_json(
+                reqwest::Method::POST,
+                &format!("{base}/v2/keyboard/sync"),
+                Some(&body),
+                30000,
+            )
         }
         _ => Err(format!("unknown tool: {name}")),
     }

@@ -1,6 +1,6 @@
 id = "profiles"
 name = "Profiles"
-version = "2.0.0"
+version = "2.0.1"
 description = "First-class context & profile engine with inheritance fall-through, per-profile module overrides, multi-computer host awareness, Top Bar Touch Bar layouts, and automatic QMK keybinding layer switching"
 author = "KeyGlass"
 license = "MIT"
@@ -8,14 +8,14 @@ category = "host_service"
 tags = ["profiles", "context", "apps", "multi-computer", "touch-bar", "layers"]
 provides = ["profiles"]
 stages = []
-host_requirement = "none"
+host_requirement = "required"
 slot_capable = false
 stackable = true
 
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/profiles"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "Core Keyglass v2 built-in module."
+changelog = "v2.0.1: Declare the native host requirement for profile commands and document the boundary between this manifest and the profile engine."
 
 maturity = "beta"
 
@@ -25,7 +25,7 @@ builtin_view = "profiles"
 
 [channels]
 subscribes = ["host/app/active", "host/identity", "profiles/command/#"]
-publishes = ["profiles/active", "keyboard/layer_override", "layout/top_bar/context_override", "ui/toast"]
+publishes = ["profiles/command/cycle", "profiles/command/auto", "profiles/active", "keyboard/layer_override", "layout/top_bar/context_override", "ui/toast"]
 
 [[actions]]
 id = "next"

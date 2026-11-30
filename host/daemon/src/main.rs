@@ -856,7 +856,12 @@ impl DeviceSink for UsbDeviceSink {
             let out_path = std::path::Path::new(out_dir);
             std::fs::create_dir_all(out_path).map_err(|e| format!("mkdir backup: {e}"))?;
             let mut saved = 0usize;
-            for name in ["state.json", "display_prefs.json", "sync_meta.json", "resolved_keys.json"] {
+            for name in [
+                "state.json",
+                "display_prefs.json",
+                "sync_meta.json",
+                "resolved_keys.json",
+            ] {
                 let remote = format!("/home/root/keyglass/v2/{name}");
                 if let Ok(bytes) = m.get_file(&remote) {
                     if std::fs::write(out_path.join(name), bytes).is_ok() {

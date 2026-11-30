@@ -25,7 +25,8 @@ use keyglass_bus::{
 };
 use keyglass_compositor::{Compositor, CompositorOptions};
 use keyglass_modules::{
-    inspect_module_dir, CuratedListSubscription, HostProcessManager, ModuleCategory, ModuleInstanceState, ModuleRegistry, ModuleRuntime, SetupPreset,
+    inspect_module_dir, CuratedListSubscription, HostProcessManager, ModuleCategory,
+    ModuleInstanceState, ModuleRegistry, ModuleRuntime, SetupPreset,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -205,10 +206,8 @@ fn is_studio_foreground_app(app_id: &str, process_name: &str) -> bool {
         .trim_end_matches(".exe")
         .trim_end_matches(".app")
         .to_string();
-    id == "dev.keyglass.studio"
-        || id.starts_with("org.keyglass.")
+    id.starts_with("dev.keyglass.")
         || proc_clean == "keyglass-studio"
-        || proc_clean == "keyglass studio"
         || proc_clean == "keyglass studio"
         || proc_clean == "keyglass"
 }
@@ -268,7 +267,7 @@ pub struct V2State {
     pub registry: ModuleRegistry,
     /// Display Lua runtime for Studio Live Preview (strictly isolated on `preview_broker`).
     pub runtime: Mutex<ModuleRuntime>,
-    /// Non-display host-logic Lua runtime (`stages.is_empty()`, e.g. `analog-gamepad` App Linking)
+    /// Non-display host-logic Lua runtime (`stages.is_empty()`, e.g. `analog-gamepad` configuration)
     /// running cleanly on the live `broker` without ever emitting `keys/providers/*` display clutter!
     pub host_logic_runtime: Mutex<ModuleRuntime>,
     pub host_procs: Mutex<HostProcessManager>,
@@ -288,6 +287,27 @@ pub struct V2State {
     /// Scoped token accepted ONLY for `GET /v2/streamdeck/plugin-asset/*` so imported `.sdPlugin`
     /// HTML pages never receive the first-party desktop administrative bearer token.
     pub streamdeck_asset_token: String,
+}
+
+/// Grant the host logic runtime the same asset catalog as the display, while enabling only
+/// scripts that belong in the host logic loop.
+fn sync_host_logic(
+    runtime: &mut ModuleRuntime,
+    discovered: &BTreeMap<String, keyglass_modules::DiscoveredModule>,
+    states: &BTreeMap<String, ModuleInstanceState>,
+) {
+    let enabled = states
+        .iter()
+        .filter(|(id, state)| {
+            state.enabled
+                && discovered.get(id.as_str()).is_some_and(|dm| {
+                    dm.manifest.entrypoints.script.is_some()
+                        && (dm.manifest.stages.is_empty() || dm.manifest.permissions.network)
+                })
+        })
+        .map(|(id, state)| (id.clone(), state.clone()))
+        .collect();
+    runtime.sync_modules(discovered, &enabled);
 }
 
 /// `"host"` for module actions whose module requires the computer; `None` (both sides
@@ -317,9 +337,14 @@ fn resolve_bundled_modules_dir() -> PathBuf {
             }
         }
     }
-    candidates.push(PathBuf::from("/Applications/Keyglass Studio.app/Contents/Resources/modules"));
+    candidates.push(PathBuf::from(
+        "/Applications/Keyglass Studio.app/Contents/Resources/modules",
+    ));
     if let Ok(home) = std::env::var("HOME") {
-        candidates.push(PathBuf::from(&home).join("Applications/Keyglass Studio.app/Contents/Resources/modules"));
+        candidates.push(
+            PathBuf::from(&home)
+                .join("Applications/Keyglass Studio.app/Contents/Resources/modules"),
+        );
     }
     for c in candidates {
         if c.is_dir() {
@@ -492,14 +517,20 @@ impl V2State {
             PublishOptions::retained(),
         );
         let att_payload = build_attachments_bus_payload(prefs_doc.get("attachments"));
-        let _ = broker.publish("keyboard/attachments", att_payload, PublishOptions::retained());
+        let _ = broker.publish(
+            "keyboard/attachments",
+            att_payload,
+            PublishOptions::retained(),
+        );
 
         // Run host-side display Lua modules ONLY inside the isolated `preview_broker` so they
         // never write onto the live keyboard-mirrored `broker` (no split-brain `keys/providers/*`,
         // no unplug keycap blanking, no double-firing actions!).
-        let mut runtime = ModuleRuntime::new(preview_broker.clone(), geometry.clone());
-        let mut host_logic_runtime =
-            ModuleRuntime::new(broker.clone(), geometry.clone()).with_host_network(true);
+        let mut runtime = ModuleRuntime::new(preview_broker.clone(), geometry.clone())
+            .with_media_dir(base.join("media"));
+        let mut host_logic_runtime = ModuleRuntime::new(broker.clone(), geometry.clone())
+            .with_media_dir(base.join("media"))
+            .with_host_network(true);
         let discovered = registry.discover();
         let mut state_file = registry.load_state();
 
@@ -580,17 +611,11 @@ impl V2State {
         }
 
         runtime.sync_modules(&discovered, &state_file.modules);
-        let host_logic_discovered: BTreeMap<String, _> = discovered
-            .iter()
-            .filter(|(_, dm)| {
-                dm.manifest.entrypoints.script.is_some()
-                    && (dm.manifest.stages.is_empty() || dm.manifest.permissions.network)
-            })
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        host_logic_runtime.sync_modules(&host_logic_discovered, &state_file.modules);
+        sync_host_logic(&mut host_logic_runtime, &discovered, &state_file.modules);
 
-        let mut host_procs = HostProcessManager::new("http://127.0.0.1:52324").with_bus_token(bus_token);
+        let mut host_procs = HostProcessManager::new("http://127.0.0.1:52324")
+            .with_bus_token(bus_token)
+            .with_data_dir(&base);
         for (id, dm) in &discovered {
             if let Some(inst) = state_file.modules.get(id) {
                 if inst.enabled && dm.manifest.entrypoints.host.is_some() {
@@ -609,7 +634,10 @@ impl V2State {
             .subscribe("profiles/command/#", SubscribeOptions::default())
             .expect("valid profile command sub");
         let declared_actions_rx = broker
-            .subscribe(&keyglass_modules::declared_actions_topic("+"), SubscribeOptions::default())
+            .subscribe(
+                keyglass_modules::declared_actions_topic("+"),
+                SubscribeOptions::default(),
+            )
             .expect("valid declared actions sub");
         let streamdeck_asset_token = {
             let mut rnd = [0u8; 32];
@@ -1202,13 +1230,18 @@ impl V2State {
         // If an app profile has app-scoped parents (e.g. `VS Code › Debugging`), include those
         // parent app layers before the child without duplicating base/os/host tiers.
         if let Some(app_p) = app_winner {
-            let existing_ids: std::collections::HashSet<&str> =
-                stack_entries.iter().map(|(e, _, _)| e.id.as_str()).collect();
+            let existing_ids: std::collections::HashSet<&str> = stack_entries
+                .iter()
+                .map(|(e, _, _)| e.id.as_str())
+                .collect();
             let mut app_chain: Vec<&ProfileEntry> = Vec::new();
             let mut cur_opt = Some(app_p);
             let mut seen = std::collections::HashSet::new();
             while let Some(e) = cur_opt {
-                if !seen.insert(e.id.as_str()) || existing_ids.contains(e.id.as_str()) || app_chain.len() >= 8 {
+                if !seen.insert(e.id.as_str())
+                    || existing_ids.contains(e.id.as_str())
+                    || app_chain.len() >= 8
+                {
                     break;
                 }
                 let sc = classify_scope(e);
@@ -1337,88 +1370,89 @@ impl V2State {
             .map(|(e, _, _)| e.id.clone())
             .collect();
 
-        let (source, match_kind, matched_rule, reason, conflicts) = if let Some(pin_p) = pinned_entry {
-            let p_scope = classify_scope(pin_p);
-            let rsn = match p_scope {
-                "app" => format!(
-                    "Pinned app profile ({}) on top of {}",
-                    pin_p.name,
+        let (source, match_kind, matched_rule, reason, conflicts) =
+            if let Some(pin_p) = pinned_entry {
+                let p_scope = classify_scope(pin_p);
+                let rsn = match p_scope {
+                    "app" => format!(
+                        "Pinned app profile ({}) on top of {}",
+                        pin_p.name,
+                        os_entry.map(|(o, _)| o.name.as_str()).unwrap_or(&host.os)
+                    ),
+                    "os" => format!("Pinned OS scope ({})", pin_p.name),
+                    "host" => format!("Pinned computer scope ({})", pin_p.name),
+                    _ => "Pinned to Shared baseline (auto app switching paused)".to_string(),
+                };
+                ("manual".to_string(), "pinned", None, rsn, app_conflicts)
+            } else if app_winner.is_some() {
+                let app_label = if !app_display.is_empty() {
+                    app_display.as_str()
+                } else {
+                    app_id.as_str()
+                };
+                let kind = app_match_kind.unwrap_or("substring");
+                let kind_human = match kind {
+                    "exact_app_id" => "exact app ID",
+                    "exact_process" => "exact process",
+                    _ => "broad substring",
+                };
+                let rsn = format!(
+                    "Matched {kind_human} \"{}\" on {app_label} (stacked over {})",
+                    app_matched_rule.as_deref().unwrap_or(""),
                     os_entry.map(|(o, _)| o.name.as_str()).unwrap_or(&host.os)
-                ),
-                "os" => format!("Pinned OS scope ({})", pin_p.name),
-                "host" => format!("Pinned computer scope ({})", pin_p.name),
-                _ => "Pinned to Shared baseline (auto app switching paused)".to_string(),
-            };
-            ("manual".to_string(), "pinned", None, rsn, app_conflicts)
-        } else if app_winner.is_some() {
-            let app_label = if !app_display.is_empty() {
-                app_display.as_str()
-            } else {
-                app_id.as_str()
-            };
-            let kind = app_match_kind.unwrap_or("substring");
-            let kind_human = match kind {
-                "exact_app_id" => "exact app ID",
-                "exact_process" => "exact process",
-                _ => "broad substring",
-            };
-            let rsn = format!(
-                "Matched {kind_human} \"{}\" on {app_label} (stacked over {})",
-                app_matched_rule.as_deref().unwrap_or(""),
-                os_entry.map(|(o, _)| o.name.as_str()).unwrap_or(&host.os)
-            );
-            (
-                format!("app:{app_label}"),
-                kind,
-                app_matched_rule,
-                rsn,
-                app_conflicts,
-            )
-        } else if let Some((host_p, _)) = host_entry {
-            (
-                format!("host:{}", host.host_name),
-                "host",
-                Some(host.host_name.clone()),
-                format!("Active computer override ({})", host_p.name),
-                Vec::new(),
-            )
-        } else if let Some((os_p, _)) = os_entry {
-            if !os_p.implicit {
+                );
                 (
-                    format!("os:{}", host.os),
-                    "os",
-                    Some(host.os.clone()),
-                    format!("Active OS overrides ({} on {})", os_p.name, host.host_name),
+                    format!("app:{app_label}"),
+                    kind,
+                    app_matched_rule,
+                    rsn,
+                    app_conflicts,
+                )
+            } else if let Some((host_p, _)) = host_entry {
+                (
+                    format!("host:{}", host.host_name),
+                    "host",
+                    Some(host.host_name.clone()),
+                    format!("Active computer override ({})", host_p.name),
                     Vec::new(),
                 )
+            } else if let Some((os_p, _)) = os_entry {
+                if !os_p.implicit {
+                    (
+                        format!("os:{}", host.os),
+                        "os",
+                        Some(host.os.clone()),
+                        format!("Active OS overrides ({} on {})", os_p.name, host.host_name),
+                        Vec::new(),
+                    )
+                } else {
+                    (
+                        "default".to_string(),
+                        "default",
+                        None,
+                        if current_is_studio {
+                            format!(
+                                "Shared setup with automatic {} legends (Studio focused)",
+                                os_p.name
+                            )
+                        } else {
+                            format!(
+                                "Shared setup with automatic {} legends (no app profile matched)",
+                                os_p.name
+                            )
+                        },
+                        Vec::new(),
+                    )
+                }
             } else {
                 (
                     "default".to_string(),
                     "default",
                     None,
-                    if current_is_studio {
-                        format!(
-                            "Shared setup with automatic {} legends (Studio focused)",
-                            os_p.name
-                        )
-                    } else {
-                        format!(
-                            "Shared setup with automatic {} legends (no app profile matched)",
-                            os_p.name
-                        )
-                    },
+                    "Shared baseline setup".to_string(),
                     Vec::new(),
                 )
-            }
-        } else {
-            (
-                "default".to_string(),
-                "default",
-                None,
-                "Shared baseline setup".to_string(),
-                Vec::new(),
-            )
-        };
+            };
 
         let active_match = ProfileMatchDiagnostics {
             profile_id: selected_id.to_string(),
@@ -1527,9 +1561,18 @@ impl V2State {
             .map(|m| {
                 format!(
                     "{} {} {}",
-                    m.payload.get("process_name").and_then(|v| v.as_str()).unwrap_or(""),
-                    m.payload.get("app_id").and_then(|v| v.as_str()).unwrap_or(""),
-                    m.payload.get("window_title").and_then(|v| v.as_str()).unwrap_or(""),
+                    m.payload
+                        .get("process_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    m.payload
+                        .get("app_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    m.payload
+                        .get("window_title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
                 )
                 .to_ascii_lowercase()
             })
@@ -1691,7 +1734,9 @@ impl V2State {
             obj.insert("parallax".into(), payload.clone());
         }
         self.save_display_prefs(&prefs);
-        let _ = self.broker.publish("display/parallax", payload, PublishOptions::retained());
+        let _ = self
+            .broker
+            .publish("display/parallax", payload, PublishOptions::retained());
     }
 
     pub fn publish_power_prefs(&self, p: &serde_json::Value) {
@@ -1711,7 +1756,9 @@ impl V2State {
             obj.insert("power".into(), payload.clone());
         }
         self.save_display_prefs(&prefs);
-        let _ = self.broker.publish("display/power", payload, PublishOptions::retained());
+        let _ = self
+            .broker
+            .publish("display/power", payload, PublishOptions::retained());
     }
 
     /// Persists physical top-bar hardware attachments (Clear Window, Rotary Dial, Slider, Macro, etc.)
@@ -1724,9 +1771,11 @@ impl V2State {
             obj.insert("attachments".into(), payload.clone());
         }
         self.save_display_prefs(&prefs);
-        let _ = self
-            .broker
-            .publish("keyboard/attachments", payload.clone(), PublishOptions::retained());
+        let _ = self.broker.publish(
+            "keyboard/attachments",
+            payload.clone(),
+            PublishOptions::retained(),
+        );
         payload
     }
 
@@ -1799,14 +1848,19 @@ impl V2State {
             .query_retained(&keyglass_modules::declared_actions_topic("+"))
             .unwrap_or_default()
         {
-            let Some(module_id) = msg.topic.strip_prefix(&prefix) else { continue };
+            let Some(module_id) = msg.topic.strip_prefix(&prefix) else {
+                continue;
+            };
             let actions = msg
                 .payload
                 .get("actions")
                 .and_then(|a| a.as_array())
                 .map(|arr| {
                     arr.iter()
-                        .filter_map(|a| serde_json::from_value::<keyglass_modules::ModuleActionField>(a.clone()).ok())
+                        .filter_map(|a| {
+                            serde_json::from_value::<keyglass_modules::ModuleActionField>(a.clone())
+                                .ok()
+                        })
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
@@ -1854,12 +1908,12 @@ impl V2State {
             layer,
             profile: 0,
         };
-        let _ = self
-            .broker
-            .publish_typed(topics::INPUT_FLUX_ACTION, &ev, PublishOptions::default());
+        let _ =
+            self.broker
+                .publish_typed(topics::INPUT_FLUX_ACTION, &ev, PublishOptions::default());
 
         if let Some(e) = entry {
-            let sem_topic = format!("actions/{}", e.action_id.replace('.', "/").replace(':', "/"));
+            let sem_topic = format!("actions/{}", e.action_id.replace(['.', ':'], "/"));
             let _ = self.broker.publish(
                 &sem_topic,
                 json!({ "pressed": pressed, "slot": slot, "mods": mods, "layer": layer }),
@@ -1940,18 +1994,11 @@ impl V2State {
             .lock()
             .unwrap()
             .sync_modules(&discovered, &state.modules);
-        let host_logic_discovered: BTreeMap<String, _> = discovered
-            .iter()
-            .filter(|(_, dm)| {
-                dm.manifest.entrypoints.script.is_some()
-                    && (dm.manifest.stages.is_empty() || dm.manifest.permissions.network)
-            })
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        self.host_logic_runtime
-            .lock()
-            .unwrap()
-            .sync_modules(&host_logic_discovered, &state.modules);
+        sync_host_logic(
+            &mut self.host_logic_runtime.lock().unwrap(),
+            &discovered,
+            &state.modules,
+        );
 
         let mut hp = self.host_procs.lock().unwrap();
         let desired_running: std::collections::HashSet<String> = discovered
@@ -2031,10 +2078,7 @@ async fn bus_retained(
     }
 }
 
-async fn bus_ws(
-    State(state): State<Arc<ApiState>>,
-    ws: WebSocketUpgrade,
-) -> impl IntoResponse {
+async fn bus_ws(State(state): State<Arc<ApiState>>, ws: WebSocketUpgrade) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_bus_ws(socket, state.v2.broker.clone()))
 }
 
@@ -2108,7 +2152,10 @@ async fn list_modules(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
     let saved = state.v2.registry.load_state();
     let statuses = state.v2.runtime.lock().unwrap().statuses();
     let status_map: BTreeMap<String, _> = statuses.into_iter().map(|s| (s.id.clone(), s)).collect();
-    let dep_issues = state.v2.registry.check_all_dependencies(&discovered, &saved);
+    let dep_issues = state
+        .v2
+        .registry
+        .check_all_dependencies(&discovered, &saved);
     let mut host_procs = state.v2.host_procs.lock().unwrap();
 
     let items: Vec<Value> = discovered
@@ -2125,11 +2172,16 @@ async fn list_modules(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
                 keyglass_modules::HostProcessStatus::NotRequired
             };
             let rt_healthy = rt_status.map(|s| s.healthy).unwrap_or(true);
-            let host_healthy = !inst.enabled || host_status.is_healthy(dm.manifest.host_requirement);
+            let host_healthy =
+                !inst.enabled || host_status.is_healthy(dm.manifest.host_requirement);
             let healthy = rt_healthy && host_healthy;
-            let last_error = rt_status
-                .and_then(|s| s.last_error.clone())
-                .or_else(|| if inst.enabled { host_status.error_message() } else { None });
+            let last_error = rt_status.and_then(|s| s.last_error.clone()).or_else(|| {
+                if inst.enabled {
+                    host_status.error_message()
+                } else {
+                    None
+                }
+            });
             json!({
                 "id": id,
                 "manifest": dm.manifest,
@@ -2157,9 +2209,10 @@ async fn list_modules(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
 
 async fn check_module_updates_api(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
     let state_clone = state.clone();
-    let updates = tokio::task::spawn_blocking(move || state_clone.v2.registry.check_available_updates())
-        .await
-        .unwrap_or_default();
+    let updates =
+        tokio::task::spawn_blocking(move || state_clone.v2.registry.check_available_updates())
+            .await
+            .unwrap_or_default();
     let available_count = updates.iter().filter(|u| u.has_update).count();
     (
         StatusCode::OK,
@@ -2434,7 +2487,10 @@ async fn inspect_module_api(
             &saved.curated_lists,
             &state_clone.v2.registry.bundled_dir,
         )?;
-        let preview = state_clone.v2.registry.preview_install(&staged.module_dir)?;
+        let preview = state_clone
+            .v2
+            .registry
+            .preview_install(&staged.module_dir)?;
         let token = format!("stg_{}", keyglass_bus::now_unix_ms());
         let mut map = state_clone.v2.staged_installs.lock().unwrap();
         // Prune expired inspection tickets (> 10 minutes old)
@@ -2470,7 +2526,10 @@ async fn migrate_module_api(
     let token_opt = body.inspect_token.clone().filter(|t| !t.trim().is_empty());
     let src_opt = body.effective_source().ok().map(str::to_string);
     if token_opt.is_none() && src_opt.is_none() {
-        return err_resp(StatusCode::BAD_REQUEST, "missing `inspect_token`, `source`, or `path`");
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "missing `inspect_token`, `source`, or `path`",
+        );
     }
     let state_clone = state.clone();
     let old_id_clone = old_id.clone();
@@ -2478,7 +2537,9 @@ async fn migrate_module_api(
         if let Some(tok) = token_opt {
             let ticket = state_clone.v2.staged_installs.lock().unwrap().remove(&tok);
             let Some(ticket) = ticket else {
-                return Err("inspect_token expired or invalid; please re-inspect before migrating".into());
+                return Err(
+                    "inspect_token expired or invalid; please re-inspect before migrating".into(),
+                );
             };
             if !accept {
                 return Ok((false, None, ticket.preview));
@@ -2496,7 +2557,10 @@ async fn migrate_module_api(
             &saved.curated_lists,
             &state_clone.v2.registry.bundled_dir,
         )?;
-        let preview = state_clone.v2.registry.preview_install(&staged.module_dir)?;
+        let preview = state_clone
+            .v2
+            .registry
+            .preview_install(&staged.module_dir)?;
         if !accept {
             return Ok((false, None, preview));
         }
@@ -2553,7 +2617,10 @@ async fn install_module_api(
     let token_opt = body.inspect_token.clone().filter(|t| !t.trim().is_empty());
     let src_opt = body.effective_source().ok().map(str::to_string);
     if token_opt.is_none() && src_opt.is_none() {
-        return err_resp(StatusCode::BAD_REQUEST, "missing `inspect_token`, `source`, or `path`");
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "missing `inspect_token`, `source`, or `path`",
+        );
     }
     let state_clone = state.clone();
     let res = tokio::task::spawn_blocking(move || {
@@ -2561,7 +2628,9 @@ async fn install_module_api(
         if let Some(tok) = token_opt {
             let ticket = state_clone.v2.staged_installs.lock().unwrap().remove(&tok);
             let Some(ticket) = ticket else {
-                return Err("inspect_token expired or invalid; please re-inspect before installing".into());
+                return Err(
+                    "inspect_token expired or invalid; please re-inspect before installing".into(),
+                );
             };
             if ticket.created_at.elapsed() >= std::time::Duration::from_secs(15 * 60) {
                 return Err("inspect_token expired; please re-inspect before installing".into());
@@ -2569,7 +2638,10 @@ async fn install_module_api(
             if !accept {
                 return Ok((false, None, ticket.preview));
             }
-            let dm = state_clone.v2.registry.install_from_staged(&ticket.staged)?;
+            let dm = state_clone
+                .v2
+                .registry
+                .install_from_staged(&ticket.staged)?;
             return Ok::<_, String>((true, Some(dm), ticket.preview));
         }
         let src = src_opt.unwrap();
@@ -2579,7 +2651,10 @@ async fn install_module_api(
             &saved.curated_lists,
             &state_clone.v2.registry.bundled_dir,
         )?;
-        let preview = state_clone.v2.registry.preview_install(&staged.module_dir)?;
+        let preview = state_clone
+            .v2
+            .registry
+            .preview_install(&staged.module_dir)?;
         if !accept {
             return Ok((false, None, preview));
         }
@@ -2606,7 +2681,9 @@ async fn install_module_api(
                 Json(json!({ "installed": true, "module": dm, "preview": preview })),
             )
         }
-        Ok((true, None, _)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, "install returned empty"),
+        Ok((true, None, _)) => {
+            err_resp(StatusCode::INTERNAL_SERVER_ERROR, "install returned empty")
+        }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -2647,7 +2724,10 @@ async fn update_module_api(
         if !accept {
             return Ok((false, None, origin, preview));
         }
-        let dm = state_clone.v2.registry.update_module_from_source(&id_clone)?;
+        let dm = state_clone
+            .v2
+            .registry
+            .update_module_from_source(&id_clone)?;
         Ok::<_, String>((true, Some(dm), origin, preview))
     })
     .await
@@ -2668,10 +2748,14 @@ async fn update_module_api(
             state.v2.sync_all();
             (
                 StatusCode::OK,
-                Json(json!({ "updated": true, "module": dm, "origin": origin, "preview": preview })),
+                Json(
+                    json!({ "updated": true, "module": dm, "origin": origin, "preview": preview }),
+                ),
             )
         }
-        Ok((true, None, _, _)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, "update returned empty"),
+        Ok((true, None, _, _)) => {
+            err_resp(StatusCode::INTERNAL_SERVER_ERROR, "update returned empty")
+        }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -2689,7 +2773,10 @@ async fn import_media_file_api(
 ) -> impl IntoResponse {
     let src = std::path::Path::new(body.local_path.trim());
     if !src.is_file() {
-        return err_resp(StatusCode::BAD_REQUEST, format!("file not found: {}", src.display()));
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("file not found: {}", src.display()),
+        );
     }
     let Some(fname) = src.file_name().and_then(|n| n.to_str()) else {
         return err_resp(StatusCode::BAD_REQUEST, "invalid file name");
@@ -2706,7 +2793,10 @@ async fn import_media_file_api(
     let dst = media_dir.join(fname);
     if src != dst {
         if let Err(e) = std::fs::copy(src, &dst) {
-            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("copy failed: {e}"));
+            return err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("copy failed: {e}"),
+            );
         }
     }
     (
@@ -2753,7 +2843,8 @@ async fn serve_media_file_api(
         state.v2.registry.bundled_dir.join("bg-media").join(fname),
     ];
     let Some(path) = candidates.into_iter().find(|p| p.is_file()) else {
-        return err_resp(StatusCode::NOT_FOUND, format!("media not found: {fname}")).into_response();
+        return err_resp(StatusCode::NOT_FOUND, format!("media not found: {fname}"))
+            .into_response();
     };
     let Ok(bytes) = std::fs::read(&path) else {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "failed to read media").into_response();
@@ -2891,7 +2982,11 @@ async fn trigger_module_action(
         origin: Some(format!("action:{id}")),
         ..Default::default()
     };
-    match state.v2.broker.publish(act.topic.clone(), act.payload.clone(), opts) {
+    match state
+        .v2
+        .broker
+        .publish(act.topic.clone(), act.payload.clone(), opts)
+    {
         Ok(msg) => (StatusCode::OK, Json(json!({ "ok": true, "message": msg }))),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
     }
@@ -3000,8 +3095,9 @@ async fn bus_events_poll(
     let pattern = q.pattern;
     let since_seq = q.since_seq;
     let wait = std::time::Duration::from_millis(q.wait_ms.min(10_000));
-    let res = tokio::task::spawn_blocking(move || broker.poll_events_since(&pattern, since_seq, wait))
-        .await;
+    let res =
+        tokio::task::spawn_blocking(move || broker.poll_events_since(&pattern, since_seq, wait))
+            .await;
     match res {
         Ok(Ok((events, latest_seq))) => (
             StatusCode::OK,
@@ -3014,7 +3110,10 @@ async fn bus_events_poll(
 
 async fn list_curated_lists(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
     let saved = state.v2.registry.load_state();
-    (StatusCode::OK, Json(json!({ "lists": saved.curated_lists })))
+    (
+        StatusCode::OK,
+        Json(json!({ "lists": saved.curated_lists })),
+    )
 }
 
 async fn add_curated_list(
@@ -3036,7 +3135,10 @@ async fn add_curated_list(
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     state.v2.notify_modules_changed("lists_updated", None);
-    (StatusCode::OK, Json(json!({ "lists": saved.curated_lists })))
+    (
+        StatusCode::OK,
+        Json(json!({ "lists": saved.curated_lists })),
+    )
 }
 
 async fn remove_curated_list(
@@ -3049,7 +3151,10 @@ async fn remove_curated_list(
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     state.v2.notify_modules_changed("lists_updated", None);
-    (StatusCode::OK, Json(json!({ "lists": saved.curated_lists })))
+    (
+        StatusCode::OK,
+        Json(json!({ "lists": saved.curated_lists })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -3059,12 +3164,11 @@ struct BrowseListQuery {
 
 async fn browse_curated_list(Query(q): Query<BrowseListQuery>) -> impl IntoResponse {
     let src = q.source;
-    let res = tokio::task::spawn_blocking(move || {
-        keyglass_modules::fetch_curated_list_document(&src)
-    })
-    .await
-    .map_err(|e| e.to_string())
-    .and_then(|r| r);
+    let res =
+        tokio::task::spawn_blocking(move || keyglass_modules::fetch_curated_list_document(&src))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
     match res {
         Ok(doc) => (StatusCode::OK, Json(json!({ "list": doc }))),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
@@ -3086,7 +3190,10 @@ async fn export_preset_api(
     State(state): State<Arc<ApiState>>,
     Json(body): Json<ExportPresetBody>,
 ) -> impl IntoResponse {
-    let preset = state.v2.registry.export_preset(&body.name, &body.description);
+    let preset = state
+        .v2
+        .registry
+        .export_preset(&body.name, &body.description);
     (StatusCode::OK, Json(json!({ "preset": preset })))
 }
 
@@ -3155,10 +3262,11 @@ async fn simulate_key(
         velocity_um_s: body.velocity_um_s,
         color: None,
     };
-    let _ = state
-        .v2
-        .preview_broker
-        .publish_typed(topics::INPUT_KEYS_EVENT, &ev, PublishOptions::default());
+    let _ = state.v2.preview_broker.publish_typed(
+        topics::INPUT_KEYS_EVENT,
+        &ev,
+        PublishOptions::default(),
+    );
     let sample = AnalogKeySample::from_raw(
         body.key_index,
         body.depth_um,
@@ -3221,11 +3329,7 @@ async fn simulate_physics_burst(State(state): State<Arc<ApiState>>) -> impl Into
                 PublishOptions::default(),
             );
             samples.push(AnalogKeySample::from_raw(
-                key_index,
-                depth,
-                vel,
-                k.visual_x,
-                k.visual_y,
+                key_index, depth, vel, k.visual_x, k.visual_y,
             ));
         }
     }
@@ -3383,7 +3487,12 @@ async fn keyboard_upload_media(
     let fname = body
         .remote_name
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| local.file_name().and_then(|n| n.to_str()).map(str::to_string));
+        .or_else(|| {
+            local
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+        });
     let Some(fname) = fname else {
         return err_resp(StatusCode::BAD_REQUEST, "invalid file name");
     };
@@ -3475,7 +3584,9 @@ struct DeviceSyncMeta {
 }
 
 fn read_device_sync_meta(device: &dyn crate::api::state::DeviceSink) -> Option<DeviceSyncMeta> {
-    let raw = device.get_file("/home/root/keyglass/v2/sync_meta.json").ok()?;
+    let raw = device
+        .get_file("/home/root/keyglass/v2/sync_meta.json")
+        .ok()?;
     serde_json::from_slice(&raw).ok()
 }
 
@@ -3501,9 +3612,7 @@ async fn keyboard_sync_check_v2(State(state): State<Arc<ApiState>>) -> impl Into
     match res {
         Ok((remote, local_last)) => {
             let conflict = match (&remote, &local_last) {
-                (Some(r), Some(l)) => {
-                    r.host_id != host.host_id && r.state_sha256 != l.state_sha256
-                }
+                (Some(r), Some(l)) => r.host_id != host.host_id && r.state_sha256 != l.state_sha256,
                 (Some(r), None) => r.host_id != host.host_id && !r.enabled_modules.is_empty(),
                 _ => false,
             };
@@ -3534,13 +3643,25 @@ async fn keyboard_adopt_v2(State(state): State<Arc<ApiState>>) -> impl IntoRespo
             state.v2.sync_all_with_reason("adopt", None);
             let prefs = state.v2.load_display_prefs();
             if let Some(p) = prefs.get("parallax") {
-                let _ = state.v2.broker.publish("display/parallax", p.clone(), PublishOptions::retained());
+                let _ = state.v2.broker.publish(
+                    "display/parallax",
+                    p.clone(),
+                    PublishOptions::retained(),
+                );
             }
             if let Some(pw) = prefs.get("power") {
-                let _ = state.v2.broker.publish("display/power", pw.clone(), PublishOptions::retained());
+                let _ = state.v2.broker.publish(
+                    "display/power",
+                    pw.clone(),
+                    PublishOptions::retained(),
+                );
             }
             if let Some(ln) = prefs.get("layer_names") {
-                let _ = state.v2.broker.publish("keyboard/layer_names", ln.clone(), PublishOptions::retained());
+                let _ = state.v2.broker.publish(
+                    "keyboard/layer_names",
+                    ln.clone(),
+                    PublishOptions::retained(),
+                );
             }
             let _ = state.v2.broker.publish(
                 "keyboard/attachments",
@@ -3630,14 +3751,12 @@ async fn keyboard_sync_v2(
             }
             // Check whether the running keyboard display has explicitly acknowledged this exact
             // state hash on `display/runtime_state`; stay honest (`null`) if unsupported/pending.
-            let runtime_applied = broker
-                .get_retained("display/runtime_state")
-                .and_then(|m| {
-                    m.payload
-                        .get("modules_state_sha256")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s == report.expected_state_sha256)
-                });
+            let runtime_applied = broker.get_retained("display/runtime_state").and_then(|m| {
+                m.payload
+                    .get("modules_state_sha256")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s == report.expected_state_sha256)
+            });
             let status_payload = json!({
                 "ok": report.persisted_verified,
                 "persisted_verified": report.persisted_verified,
@@ -3751,7 +3870,11 @@ fn sync_v2_to_device(
         // Large media assets (`/home/root/keyglass/media/*`, e.g. 50 MB video loops and icon files)
         // are treated as immutable by filename: checked via `stat_file` so we avoid streaming
         // multi-megabyte files back over USB just to hash them.
-        fn put_media_if_missing(&mut self, remote: &str, local_path: &std::path::Path) -> Result<(), String> {
+        fn put_media_if_missing(
+            &mut self,
+            remote: &str,
+            local_path: &std::path::Path,
+        ) -> Result<(), String> {
             if self.device.stat_file(remote)? {
                 self.skipped_unchanged += 1;
                 return Ok(());
@@ -3781,7 +3904,9 @@ fn sync_v2_to_device(
         }
         let mut stack = vec![dm.path.clone()];
         while let Some(dir) = stack.pop() {
-            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
             for entry in rd.flatten() {
                 let p = entry.path();
                 let name = entry.file_name().to_string_lossy().into_owned();
@@ -3811,10 +3936,19 @@ fn sync_v2_to_device(
 
     // Sync bundled shortcut JSON packs straight to `/home/root/keyglass/shortcuts/`
     let shortcut_dirs = [
-        kb_state_path.parent().and_then(|p| p.parent()).map(|p| p.join("assets/shortcuts")),
+        kb_state_path
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join("assets/shortcuts")),
         crate::api::assets::bundled_assets_dir().map(|d| d.join("shortcuts")),
-        std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("assets/shortcuts"))),
-        std::env::current_exe().ok().and_then(|e| e.parent().and_then(|p| p.parent()).map(|p| p.join("Resources/assets/shortcuts"))),
+        std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|p| p.join("assets/shortcuts"))),
+        std::env::current_exe().ok().and_then(|e| {
+            e.parent()
+                .and_then(|p| p.parent())
+                .map(|p| p.join("Resources/assets/shortcuts"))
+        }),
     ];
     if let Some(sc_dir) = shortcut_dirs.into_iter().flatten().find(|d| d.is_dir()) {
         if let Ok(rd) = std::fs::read_dir(&sc_dir) {
@@ -3833,7 +3967,10 @@ fn sync_v2_to_device(
     }
 
     // Sync pure-v2 `display_prefs.json` (parallax + brightness + sleep timeout) to keyboard
-    let prefs_local = kb_state_path.parent().unwrap_or_else(|| std::path::Path::new(".")).join("display_prefs.json");
+    let prefs_local = kb_state_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("display_prefs.json");
     if let Ok(bytes) = std::fs::read(&prefs_local) {
         acc.put_if_changed("/home/root/keyglass/v2/display_prefs.json", &bytes)?;
     }
@@ -3877,7 +4014,10 @@ fn sync_v2_to_device(
     }
 
     // Sync `module_actions.json` (64-slot QMK action registry) to keyboard for offline use
-    let actions_local = kb_state_path.parent().unwrap_or_else(|| std::path::Path::new(".")).join("module_actions.json");
+    let actions_local = kb_state_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("module_actions.json");
     if let Ok(bytes) = std::fs::read(&actions_local) {
         acc.put_if_changed("/home/root/keyglass/v2/module_actions.json", &bytes)?;
     }
@@ -3985,25 +4125,31 @@ fn sync_v2_to_device(
     }
 
     // Honest device readback check: confirms bytes actually persisted on the keyboard filesystem.
-    let (readback_state_sha256, persisted_verified, persisted_error) = match device.get_file(remote_state) {
-        Ok(rb) => {
-            let rb_sha = sha256_hex_bytes(&rb);
-            if rb_sha == expected_state_sha256 {
-                (Some(rb_sha), true, None)
-            } else {
-                (
-                    Some(rb_sha),
-                    false,
-                    Some("device modules_state.json readback did not match uploaded bytes".to_string()),
-                )
+    let (readback_state_sha256, persisted_verified, persisted_error) =
+        match device.get_file(remote_state) {
+            Ok(rb) => {
+                let rb_sha = sha256_hex_bytes(&rb);
+                if rb_sha == expected_state_sha256 {
+                    (Some(rb_sha), true, None)
+                } else {
+                    (
+                        Some(rb_sha),
+                        false,
+                        Some(
+                            "device modules_state.json readback did not match uploaded bytes"
+                                .to_string(),
+                        ),
+                    )
+                }
             }
-        }
-        Err(e) => (
-            None,
-            false,
-            Some(format!("failed to read back device modules_state.json: {e}")),
-        ),
-    };
+            Err(e) => (
+                None,
+                false,
+                Some(format!(
+                    "failed to read back device modules_state.json: {e}"
+                )),
+            ),
+        };
 
     Ok(KeyboardSyncReport {
         uploaded_files: acc.uploaded_files,
@@ -4091,12 +4237,9 @@ async fn ingest_media_stream(
 
     // Stream ended or closed -> only send close if we ever actually went live!
     if announced_live {
-        let _ = state.device.send_media_frame(
-            &name,
-            codec,
-            &[],
-            keyglass_bus::FLAG_STREAM_CLOSE,
-        );
+        let _ = state
+            .device
+            .send_media_frame(&name, codec, &[], keyglass_bus::FLAG_STREAM_CLOSE);
         let _ = state.v2.broker.publish(
             format!("modules/streams/{name}"),
             json!({ "active": false, "codec": "closed", "name": name }),
@@ -4161,7 +4304,10 @@ async fn keyboard_read_file(
     match res {
         Ok(bytes) => {
             let text = String::from_utf8_lossy(&bytes).into_owned();
-            (StatusCode::OK, Json(json!({ "ok": true, "bytes": bytes.len(), "text": text })))
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "bytes": bytes.len(), "text": text })),
+            )
         }
         Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
     }
@@ -4328,11 +4474,31 @@ fn parse_sd_plugin_dir(plugin_dir: &std::path::Path) -> Option<Value> {
         .and_then(|v| v.as_str())
         .unwrap_or(&plugin_id)
         .to_string();
-    let author = m.get("Author").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let version = m.get("Version").and_then(|v| v.as_str()).unwrap_or("1.0").to_string();
-    let description = m.get("Description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let author = m
+        .get("Author")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let version = m
+        .get("Version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("1.0")
+        .to_string();
+    let description = m
+        .get("Description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    // Stream Deck manifests name per-OS entry points; prefer this OS's, then the generic one.
+    let os_code_path = if cfg!(target_os = "macos") {
+        "CodePathMac"
+    } else if cfg!(windows) {
+        "CodePathWin"
+    } else {
+        "CodePathLin"
+    };
     let code_path = m
-        .get("CodePathMac")
+        .get(os_code_path)
         .or_else(|| m.get("CodePath"))
         .and_then(|v| v.as_str())
         .map(str::to_string);
@@ -4361,8 +4527,11 @@ fn parse_sd_plugin_dir(plugin_dir: &std::path::Path) -> Option<Value> {
                                 .and_then(|v| v.as_str())
                         })
                         .unwrap_or("");
-                    let icon_file = find_sd_icon_file(plugin_dir, icon_stem)
-                        .and_then(|p| p.strip_prefix(plugin_dir).ok().map(|r| r.to_string_lossy().into_owned()));
+                    let icon_file = find_sd_icon_file(plugin_dir, icon_stem).and_then(|p| {
+                        p.strip_prefix(plugin_dir)
+                            .ok()
+                            .map(|r| r.to_string_lossy().into_owned())
+                    });
                     let states: Vec<Value> = a
                         .get("States")
                         .and_then(|v| v.as_array())
@@ -4413,7 +4582,8 @@ async fn get_streamdeck_state_api(State(state): State<Arc<ApiState>>) -> impl In
     // Also scan standard macOS Elgato Stream Deck Plugins folder so users can import with 1 click!
     let mut elgato_detected = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
-        let elgato_dir = PathBuf::from(home).join("Library/Application Support/com.elgato.StreamDeck/Plugins");
+        let elgato_dir =
+            PathBuf::from(home).join("Library/Application Support/com.elgato.StreamDeck/Plugins");
         if let Ok(rd) = std::fs::read_dir(&elgato_dir) {
             for entry in rd.flatten() {
                 let p = entry.path();
@@ -4467,7 +4637,10 @@ async fn import_streamdeck_plugin_api(
 ) -> impl IntoResponse {
     let src = PathBuf::from(body.path.trim());
     if !src.exists() {
-        return err_resp(StatusCode::BAD_REQUEST, format!("path not found: {}", src.display()));
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("path not found: {}", src.display()),
+        );
     }
     let root = streamdeck_root(&state);
     let plugins_dir = root.join("plugins");
@@ -4517,12 +4690,20 @@ async fn import_streamdeck_plugin_api(
         };
         let mut archive = match zip::ZipArchive::new(file) {
             Ok(a) => a,
-            Err(e) => return err_resp(StatusCode::BAD_REQUEST, format!("not a valid .streamDeckPlugin zip: {e}")),
+            Err(e) => {
+                return err_resp(
+                    StatusCode::BAD_REQUEST,
+                    format!("not a valid .streamDeckPlugin zip: {e}"),
+                )
+            }
         };
-        let tmp_extract = std::env::temp_dir().join(format!("keyglass-sd-{}", keyglass_bus::now_unix_ms()));
+        let tmp_extract =
+            std::env::temp_dir().join(format!("keyglass-sd-{}", keyglass_bus::now_unix_ms()));
         let _ = std::fs::create_dir_all(&tmp_extract);
         for i in 0..archive.len() {
-            let Ok(mut entry) = archive.by_index(i) else { continue };
+            let Ok(mut entry) = archive.by_index(i) else {
+                continue;
+            };
             let Some(enclosed) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
                 continue;
             };
@@ -4555,7 +4736,10 @@ async fn import_streamdeck_plugin_api(
             });
         let Some(sd_src) = found_sd else {
             let _ = std::fs::remove_dir_all(&tmp_extract);
-            return err_resp(StatusCode::BAD_REQUEST, "archive does not contain a valid .sdPlugin/manifest.json");
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "archive does not contain a valid .sdPlugin/manifest.json",
+            );
         };
         let raw_name = sd_src
             .file_name()
@@ -4604,7 +4788,10 @@ async fn import_streamdeck_plugin_api(
         }
     }
 
-    (StatusCode::OK, Json(json!({ "ok": true, "plugin": parsed })))
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "plugin": parsed })),
+    )
 }
 
 async fn delete_streamdeck_plugin_api(
@@ -4681,7 +4868,10 @@ async fn put_streamdeck_buttons_api(
             }
         });
     }
-    (StatusCode::OK, Json(json!({ "ok": true, "buttons": body.buttons })))
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "buttons": body.buttons })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -4791,7 +4981,11 @@ async fn serve_streamdeck_plugin_asset_api(
         return err_resp(StatusCode::NOT_FOUND, "plugin asset not found").into_response();
     };
     if !canon_file.starts_with(&canon_pdir) || !canon_file.is_file() {
-        return err_resp(StatusCode::FORBIDDEN, "plugin asset path escapes plugin directory").into_response();
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "plugin asset path escapes plugin directory",
+        )
+        .into_response();
     }
     let Ok(bytes) = std::fs::read(&canon_file) else {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "failed to read asset").into_response();
@@ -4819,7 +5013,9 @@ async fn serve_streamdeck_plugin_asset_api(
     // Property Inspector HTML (`pi_boot=1`) AND HTML-based `.sdPlugin` runtimes (`plugin_boot=1`,
     // like Task Timer's `index.html`), rewriting relative JS/CSS/fetch URLs with `?token=` so
     // WKWebView ITP never blocks sub-resources!
-    if (lower.ends_with(".html") || lower.ends_with(".htm")) && (q.pi_boot == Some(1) || q.plugin_boot == Some(1)) {
+    if (lower.ends_with(".html") || lower.ends_with(".htm"))
+        && (q.pi_boot == Some(1) || q.plugin_boot == Some(1))
+    {
         if let Some(ws_port) = q.ws_port {
             let mut html = String::from_utf8_lossy(&bytes).into_owned();
             if let Some(tok) = q.token.as_deref().filter(|t| !t.is_empty()) {
@@ -4870,7 +5066,8 @@ window.addEventListener('load', function() {{
 </script>"#,
                     ws_port = ws_port,
                     pid_js = serde_json::to_string(&clean_id).unwrap_or_else(|_| "\"\"".into()),
-                    info_js = serde_json::to_string(&info_json.to_string()).unwrap_or_else(|_| "\"{}\"".into()),
+                    info_js = serde_json::to_string(&info_json.to_string())
+                        .unwrap_or_else(|_| "\"{}\"".into()),
                 )
             } else {
                 let btn_id = q.btn_id.unwrap_or_default();
@@ -4913,8 +5110,10 @@ window.addEventListener('load', function() {{
 </script>"#,
                     ws_port = ws_port,
                     btn_id_js = serde_json::to_string(&btn_id).unwrap_or_else(|_| "\"\"".into()),
-                    info_js = serde_json::to_string(&info_json.to_string()).unwrap_or_else(|_| "\"{}\"".into()),
-                    action_info_js = serde_json::to_string(&action_info_json.to_string()).unwrap_or_else(|_| "\"{}\"".into()),
+                    info_js = serde_json::to_string(&info_json.to_string())
+                        .unwrap_or_else(|_| "\"{}\"".into()),
+                    action_info_js = serde_json::to_string(&action_info_json.to_string())
+                        .unwrap_or_else(|_| "\"{}\"".into()),
                 )
             };
             if let Some(pos) = html.rfind("</body>") {
@@ -5003,11 +5202,15 @@ async fn put_layer_names_api(
         obj.insert("layer_names".into(), val.clone());
     }
     state.v2.save_display_prefs(&prefs);
-    let _ = state
-        .v2
-        .broker
-        .publish("keyboard/layer_names", val.clone(), PublishOptions::retained());
-    (StatusCode::OK, Json(json!({ "ok": true, "layer_names": val })))
+    let _ = state.v2.broker.publish(
+        "keyboard/layer_names",
+        val.clone(),
+        PublishOptions::retained(),
+    );
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "layer_names": val })),
+    )
 }
 
 async fn get_profiles_api(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
@@ -5073,7 +5276,10 @@ async fn select_profile_api(
                 .broker
                 .get_retained("profiles/active")
                 .map(|m| m.payload);
-            (StatusCode::OK, Json(json!({ "ok": true, "active": active })))
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "active": active })),
+            )
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
@@ -5107,7 +5313,10 @@ async fn put_context_rules(
     Json(body): Json<ContextRulesFile>,
 ) -> impl IntoResponse {
     match state.v2.save_context_rules(&body) {
-        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true, "rules": body.rules }))),
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "rules": body.rules })),
+        ),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -5182,7 +5391,10 @@ async fn put_display_parallax(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     state.v2.publish_parallax_from_settings(&body);
-    (StatusCode::OK, Json(json!({ "ok": true, "parallax": state.v2.load_display_prefs()["parallax"] })))
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "parallax": state.v2.load_display_prefs()["parallax"] })),
+    )
 }
 
 /// Normalizes physical top-bar hardware attachment slots (`0..4` bays) and computes exact
@@ -5211,8 +5423,16 @@ fn build_attachments_bus_payload(raw: Option<&Value>) -> Value {
         .map(|arr| {
             arr.iter()
                 .map(|b| {
-                    let pos = b.get("pos").and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(0.0, 3.5);
-                    let span = b.get("span").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.5, 4.0);
+                    let pos = b
+                        .get("pos")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 3.5);
+                    let span = b
+                        .get("span")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(1.0)
+                        .clamp(0.5, 4.0);
                     let kind = b
                         .get("kind")
                         .and_then(|v| v.as_str())
@@ -5274,8 +5494,8 @@ fn build_attachments_bus_payload(raw: Option<&Value>) -> Value {
             }));
             let h0 = ((pos * 2.0).round() as isize).clamp(0, 8) as usize;
             let h1 = (((pos + span) * 2.0).round() as isize).clamp(0, 8) as usize;
-            for h in h0..h1 {
-                blocked_halves[h] = true;
+            for half in blocked_halves.iter_mut().take(h1).skip(h0) {
+                *half = true;
             }
         }
     }
@@ -5322,7 +5542,10 @@ async fn put_display_attachments(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let payload = state.v2.publish_attachments(&body);
-    (StatusCode::OK, Json(json!({ "ok": true, "attachments": payload })))
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "attachments": payload })),
+    )
 }
 
 async fn put_display_power(
@@ -5330,7 +5553,10 @@ async fn put_display_power(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     state.v2.publish_power_prefs(&body);
-    (StatusCode::OK, Json(json!({ "ok": true, "power": state.v2.load_display_prefs()["power"] })))
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "power": state.v2.load_display_prefs()["power"] })),
+    )
 }
 
 /// Authenticates EVERY `/v2/*` HTTP and WebSocket request:
@@ -5439,7 +5665,12 @@ async fn v2_perf_api(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
         .get_retained("host/display/state")
         .map(|m| m.payload);
     let bus_latest_seq = state.v2.broker.latest_seq();
-    let retained_count = state.v2.broker.query_retained("#").map(|v| v.len()).unwrap_or(0);
+    let retained_count = state
+        .v2
+        .broker
+        .query_retained("#")
+        .map(|v| v.len())
+        .unwrap_or(0);
     let usb_connected = state.device.is_v2_mux_active();
     let saved = state.v2.registry.load_state();
     let enabled_count = saved.modules.values().filter(|m| m.enabled).count();
@@ -5477,24 +5708,48 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v2/display/prefs", get(get_display_prefs))
         .route("/v2/display/parallax", put(put_display_parallax))
         .route("/v2/display/power", put(put_display_power))
-        .route("/v2/display/attachments", get(get_display_attachments).put(put_display_attachments))
-        .route("/v2/host/identity", get(get_host_identity_api).put(put_host_identity_api))
+        .route(
+            "/v2/display/attachments",
+            get(get_display_attachments).put(put_display_attachments),
+        )
+        .route(
+            "/v2/host/identity",
+            get(get_host_identity_api).put(put_host_identity_api),
+        )
         .route("/v2/profiles", get(get_profiles_api).put(put_profiles_api))
         .route("/v2/profiles/select", post(select_profile_api))
         .route("/v2/streamdeck/state", get(get_streamdeck_state_api))
         .route("/v2/streamdeck/import", post(import_streamdeck_plugin_api))
-        .route("/v2/streamdeck/plugins/:id", delete(delete_streamdeck_plugin_api))
-        .route("/v2/streamdeck/plugin-asset/:plugin_id/*rel", get(serve_streamdeck_plugin_asset_api))
+        .route(
+            "/v2/streamdeck/plugins/:id",
+            delete(delete_streamdeck_plugin_api),
+        )
+        .route(
+            "/v2/streamdeck/plugin-asset/:plugin_id/*rel",
+            get(serve_streamdeck_plugin_asset_api),
+        )
         .route("/v2/streamdeck/buttons", put(put_streamdeck_buttons_api))
-        .route("/v2/context/rules", get(get_context_rules).put(put_context_rules))
-        .route("/v2/keyboard/software-status", get(get_keyboard_software_status))
-        .route("/v2/keyboard/return-to-stock", post(return_keyboard_to_stock))
+        .route(
+            "/v2/context/rules",
+            get(get_context_rules).put(put_context_rules),
+        )
+        .route(
+            "/v2/keyboard/software-status",
+            get(get_keyboard_software_status),
+        )
+        .route(
+            "/v2/keyboard/return-to-stock",
+            post(return_keyboard_to_stock),
+        )
         .route("/v2/logs", get(get_all_logs_api))
         .route("/v2/vial/status", get(vial_status_api))
         .route("/v2/vial/xfer", post(vial_xfer_api))
         .route("/v2/vial/actions", get(vial_actions_api))
         .route("/v2/vial/sync", post(vial_sync_api))
-        .route("/v2/keymap/layer-names", get(get_layer_names_api).put(put_layer_names_api))
+        .route(
+            "/v2/keymap/layer-names",
+            get(get_layer_names_api).put(put_layer_names_api),
+        )
         .route("/v2/bus/pub", post(bus_pub))
         .route("/v2/bus/retained", get(bus_retained))
         .route("/v2/bus/events", get(bus_events_poll))
@@ -5506,7 +5761,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v2/modules/fork", post(fork_module))
         .route("/v2/modules/inspect", post(inspect_module_api))
         .route("/v2/modules/install", post(install_module_api))
-        .route("/v2/modules/:id", get(get_module_detail).delete(uninstall_module_api))
+        .route(
+            "/v2/modules/:id",
+            get(get_module_detail).delete(uninstall_module_api),
+        )
         .route("/v2/modules/:id/update", post(update_module_api))
         .route("/v2/modules/:id/migrate", post(migrate_module_api))
         .route("/v2/modules/:id/state", put(update_module_state))
@@ -5520,7 +5778,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v2/media/library", get(list_media_library_api))
         .route("/v2/media/import", post(import_media_file_api))
         .route("/v2/media/file", get(serve_media_file_api))
-        .route("/v2/streams/:name", post(ingest_media_stream).delete(close_media_stream))
+        .route(
+            "/v2/streams/:name",
+            post(ingest_media_stream).delete(close_media_stream),
+        )
         .route("/v2/lists", get(list_curated_lists).post(add_curated_list))
         .route("/v2/lists/browse", get(browse_curated_list))
         .route("/v2/lists/:id", delete(remove_curated_list))
@@ -5626,7 +5887,9 @@ mod sync_tests {
             Ok(())
         }
         fn get_file(&self, path: &str) -> Result<Vec<u8>, String> {
-            if self.rollback_state_on_readback && path == "/home/root/keyglass/v2/modules_state.json" {
+            if self.rollback_state_on_readback
+                && path == "/home/root/keyglass/v2/modules_state.json"
+            {
                 return Ok(br#"{"modules":{}}"#.to_vec());
             }
             self.files
@@ -5838,19 +6101,18 @@ publishes = []
         );
 
         // 1. First sync skips already-identical script.lua and uploads module.toml + modules_state.json + sync_meta.json
-        let r1 = sync_v2_to_device(&dev, &discovered, &mut kb_state, &state_path, "host-1").unwrap();
+        let r1 =
+            sync_v2_to_device(&dev, &discovered, &mut kb_state, &state_path, "host-1").unwrap();
         assert!(r1.persisted_verified);
         assert!(r1.persisted_error.is_none());
         assert_eq!(r1.skipped_unchanged, 1);
         assert_eq!(r1.uploaded_files.len(), 3);
-        assert!(!r1
-            .uploaded_files
-            .iter()
-            .any(|p| p.ends_with("script.lua")));
+        assert!(!r1.uploaded_files.iter().any(|p| p.ends_with("script.lua")));
 
         // 2. Second sync with no changes writes ZERO files!
         dev.put_calls.lock().unwrap().clear();
-        let r2 = sync_v2_to_device(&dev, &discovered, &mut kb_state, &state_path, "host-1").unwrap();
+        let r2 =
+            sync_v2_to_device(&dev, &discovered, &mut kb_state, &state_path, "host-1").unwrap();
         assert!(r2.persisted_verified);
         assert_eq!(r2.uploaded_files.len(), 0);
         assert_eq!(r2.skipped_unchanged, 4);
@@ -5862,7 +6124,8 @@ publishes = []
             b"-- stale bytes on another keyboard\n".to_vec(),
         );
         dev.put_calls.lock().unwrap().clear();
-        let r_oob = sync_v2_to_device(&dev, &discovered, &mut kb_state, &state_path, "host-1").unwrap();
+        let r_oob =
+            sync_v2_to_device(&dev, &discovered, &mut kb_state, &state_path, "host-1").unwrap();
         assert!(r_oob.persisted_verified);
         assert_eq!(r_oob.uploaded_files.len(), 1);
         assert!(r_oob.uploaded_files[0].ends_with("script.lua"));
@@ -5870,31 +6133,58 @@ publishes = []
         // 4. Simulated ext4 journal rollback on readback MUST report persisted_verified = false!
         let mut rb_dev = FakeKeyboardDevice::new();
         rb_dev.rollback_state_on_readback = true;
-        let r3 = sync_v2_to_device(&rb_dev, &discovered, &mut kb_state, &state_path, "host-1").unwrap();
+        let r3 =
+            sync_v2_to_device(&rb_dev, &discovered, &mut kb_state, &state_path, "host-1").unwrap();
         assert!(!r3.persisted_verified);
         assert!(r3.persisted_error.is_some());
 
         // 5. Genuine USB transport read error (not ENOENT) fails fast instead of blindly writing!
         struct TransportErrDevice;
         impl DeviceSink for TransportErrDevice {
-            fn is_connected(&self) -> (bool, bool) { (true, true) }
-            fn versions(&self) -> serde_json::Value { json!({}) }
-            fn send_live_json(&self, _: &serde_json::Value) -> Result<(), String> { Ok(()) }
-            fn set_active_profile(&self, _: u32) -> Result<(), String> { Ok(()) }
-            fn set_language(&self, _: u32) -> Result<(), String> { Ok(()) }
-            fn set_platform(&self, _: u32) -> Result<(), String> { Ok(()) }
-            fn save_config_dir(&self, _: &serde_json::Value) -> Result<(), String> { Ok(()) }
-            fn get_file(&self, _: &str) -> Result<Vec<u8>, String> { Err("OFV2 bulk RPC timed out".into()) }
-            fn put_file(&self, _: &str, _: &[u8]) -> Result<(), String> { panic!("must not write after transport error") }
+            fn is_connected(&self) -> (bool, bool) {
+                (true, true)
+            }
+            fn versions(&self) -> serde_json::Value {
+                json!({})
+            }
+            fn send_live_json(&self, _: &serde_json::Value) -> Result<(), String> {
+                Ok(())
+            }
+            fn set_active_profile(&self, _: u32) -> Result<(), String> {
+                Ok(())
+            }
+            fn set_language(&self, _: u32) -> Result<(), String> {
+                Ok(())
+            }
+            fn set_platform(&self, _: u32) -> Result<(), String> {
+                Ok(())
+            }
+            fn save_config_dir(&self, _: &serde_json::Value) -> Result<(), String> {
+                Ok(())
+            }
+            fn get_file(&self, _: &str) -> Result<Vec<u8>, String> {
+                Err("OFV2 bulk RPC timed out".into())
+            }
+            fn put_file(&self, _: &str, _: &[u8]) -> Result<(), String> {
+                panic!("must not write after transport error")
+            }
         }
-        let err = sync_v2_to_device(&TransportErrDevice, &discovered, &mut kb_state, &state_path, "host-1").unwrap_err();
+        let err = sync_v2_to_device(
+            &TransportErrDevice,
+            &discovered,
+            &mut kb_state,
+            &state_path,
+            "host-1",
+        )
+        .unwrap_err();
         assert!(err.contains("OFV2 bulk RPC timed out"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
-    fn profile_matching_prioritizes_exact_app_id_reports_conflicts_and_filters_studio_from_recent() {
+    fn profile_matching_prioritizes_exact_app_id_reports_conflicts_and_filters_studio_from_recent()
+    {
         let tmp = std::env::temp_dir().join(format!(
             "keyglass-profile-match-{}",
             std::time::SystemTime::now()
@@ -5969,7 +6259,10 @@ publishes = []
         let active = v2.broker.get_retained("profiles/active").unwrap().payload;
         assert_eq!(active["profile_id"], "exact_wow");
         assert_eq!(active["active_match"]["match_kind"], "exact_app_id");
-        assert_eq!(active["active_match"]["matched_rule"], "com.blizzard.worldofwarcraft");
+        assert_eq!(
+            active["active_match"]["matched_rule"],
+            "com.blizzard.worldofwarcraft"
+        );
         let conflicts = active["active_match"]["conflicts"].as_array().unwrap();
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0]["profile_id"], "broad_game");
@@ -6146,11 +6439,23 @@ publishes = []
             .collect();
         assert_eq!(stack_ids, vec!["default", "windows", "gaming-pc", "wow"]);
         assert_eq!(active["qmk_layer"], 1);
-        assert_eq!(active["field_sources"]["qmk_layer"]["profile_id"], "windows");
-        assert_eq!(active["field_sources"]["bg-media.bg_dimming"]["profile_id"], "gaming-pc");
-        assert_eq!(active["field_sources"]["wow-key-faces.visibility"]["profile_id"], "wow");
+        assert_eq!(
+            active["field_sources"]["qmk_layer"]["profile_id"],
+            "windows"
+        );
+        assert_eq!(
+            active["field_sources"]["bg-media.bg_dimming"]["profile_id"],
+            "gaming-pc"
+        );
+        assert_eq!(
+            active["field_sources"]["wow-key-faces.visibility"]["profile_id"],
+            "wow"
+        );
         assert_eq!(active["module_overrides"]["bg-media"]["bg_dimming"], 25);
-        assert_eq!(active["module_overrides"]["wow-key-faces"]["visibility"], "Always show");
+        assert_eq!(
+            active["module_overrides"]["wow-key-faces"]["visibility"],
+            "Always show"
+        );
 
         // 3. Pinning WoW manually STILL preserves Windows (Layer 1) & Gaming PC underneath!
         let _ = v2.broker.publish(

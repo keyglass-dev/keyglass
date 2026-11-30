@@ -40,7 +40,7 @@ fn install_signal_handlers() {
         fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
     }
     unsafe {
-        signal(2, handle_sig);  // SIGINT
+        signal(2, handle_sig); // SIGINT
         signal(15, handle_sig); // SIGTERM
     }
 }
@@ -155,21 +155,22 @@ fn main() {
             }
         };
 
-        log_diag(&format!("Starting pure-v2 {DISPLAY_VERSION} ({width}x{height})"));
+        log_diag(&format!(
+            "Starting pure-v2 {DISPLAY_VERSION} ({width}x{height})"
+        ));
 
         // Ensure backlight wakes cleanly if a prior sleep left it off.
-        let mut saved_backlight_brightness: u32 =
-            std::fs::read_to_string(SAVED_BRIGHTNESS_PATH)
-                .ok()
-                .and_then(|s| s.trim().parse::<u32>().ok())
-                .filter(|&v| v > 0)
-                .or_else(|| {
-                    std::fs::read_to_string(BACKLIGHT_BRIGHTNESS_PATH)
-                        .ok()
-                        .and_then(|s| s.trim().parse::<u32>().ok())
-                        .filter(|&v| v > 0)
-                })
-                .unwrap_or(200);
+        let mut saved_backlight_brightness: u32 = std::fs::read_to_string(SAVED_BRIGHTNESS_PATH)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&v| v > 0)
+            .or_else(|| {
+                std::fs::read_to_string(BACKLIGHT_BRIGHTNESS_PATH)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .filter(|&v| v > 0)
+            })
+            .unwrap_or(200);
         apply_panel_sleep(false, &mut saved_backlight_brightness, &mut log_diag);
 
         let mut gpu = match WaylandGpuPresenter::open(width, height, "keyglass-display") {
@@ -180,7 +181,10 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let _ = std::fs::write(DISPLAY_ACTIVE_MARKER_DEFAULT, format!("{}\n", std::process::id()));
+        let _ = std::fs::write(
+            DISPLAY_ACTIVE_MARKER_DEFAULT,
+            format!("{}\n", std::process::id()),
+        );
 
         let v2_font_bytes: Option<Vec<u8>> = [
             "/usr/lib/keyglass/display/assets/fonts/Montserrat-Medium.ttf",
@@ -318,7 +322,12 @@ fn main() {
             // 4. Apply pure-v2 display power (brightness + monotonic idle sleep + match host display sleep)
             v2.poll_power_and_host_state();
             if let Some(pct) = v2.pending_brightness_pct.take() {
-                apply_brightness_pct(pct, cached_suspended, &mut saved_backlight_brightness, &mut log_diag);
+                apply_brightness_pct(
+                    pct,
+                    cached_suspended,
+                    &mut saved_backlight_brightness,
+                    &mut log_diag,
+                );
             }
             let susp = v2.is_display_asleep();
             if susp != cached_suspended {
@@ -475,7 +484,9 @@ fn main() {
                                 let rel_ms = pend.pts_ms.saturating_sub(rkmpp_first_pts_ms);
                                 let due = epoch + Duration::from_millis(rel_ms);
                                 if now_inst + Duration::from_millis(2) >= due {
-                                    if now_inst.saturating_duration_since(due) > Duration::from_millis(250) {
+                                    if now_inst.saturating_duration_since(due)
+                                        > Duration::from_millis(250)
+                                    {
                                         rkmpp_first_pts_ms = pend.pts_ms;
                                         rkmpp_epoch_inst = Some(now_inst);
                                     }
@@ -623,7 +634,8 @@ fn apply_brightness_pct(
         .and_then(|s| s.trim().parse::<u32>().ok())
         .filter(|&v| v > 0)
         .unwrap_or(255);
-    let target = (((pct.clamp(5, 100) as f64 / 100.0) * max_b as f64).round() as u32).clamp(1, max_b);
+    let target =
+        (((pct.clamp(5, 100) as f64 / 100.0) * max_b as f64).round() as u32).clamp(1, max_b);
     *saved_brightness = target;
     if !cached_suspended {
         let bl = Path::new(BACKLIGHT_BRIGHTNESS_PATH);
@@ -663,7 +675,9 @@ fn apply_panel_sleep(sleep: bool, saved_brightness: &mut u32, log_diag: &mut dyn
         let _ = std::fs::write(bl_power, "0\n");
         let _ = std::fs::write(bl_bright, format!("{restore}\n"));
         let _ = std::fs::remove_file(SAVED_BRIGHTNESS_PATH);
-        log_diag(&format!("Panel wake: backlight restored ({restore}/{max_b})"));
+        log_diag(&format!(
+            "Panel wake: backlight restored ({restore}/{max_b})"
+        ));
     }
 }
 
@@ -702,9 +716,17 @@ fn write_soc_stats(
     if let Ok(mi) = std::fs::read_to_string("/proc/meminfo") {
         for line in mi.lines() {
             if let Some(rest) = line.strip_prefix("MemTotal:") {
-                mem_tot_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                mem_tot_kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
             } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-                mem_avail_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                mem_avail_kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
             }
         }
     }
@@ -719,7 +741,14 @@ fn write_soc_stats(
                 if name.contains("gpu") {
                     for leaf in ["utilisation", "load"] {
                         if let Ok(s) = std::fs::read_to_string(ent.path().join(leaf)) {
-                            if let Ok(v) = s.trim().split('@').next().unwrap_or("").trim().parse::<f64>() {
+                            if let Ok(v) = s
+                                .trim()
+                                .split('@')
+                                .next()
+                                .unwrap_or("")
+                                .trim()
+                                .parse::<f64>()
+                            {
                                 gpu_pct = Some(v.clamp(0.0, 100.0));
                                 break;
                             }
@@ -729,7 +758,9 @@ fn write_soc_stats(
             }
         }
     }
-    let gpu_json = gpu_pct.map(|v| format!("{v:.1}")).unwrap_or_else(|| "null".into());
+    let gpu_json = gpu_pct
+        .map(|v| format!("{v:.1}"))
+        .unwrap_or_else(|| "null".into());
     let p = Path::new(log_dir).join("soc_stats.json");
     let p_tmp = Path::new(log_dir).join("soc_stats.json.tmp");
     let body = format!(

@@ -1,6 +1,6 @@
 # Base Keymap Legends
 
-`v2.1.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.1.1` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![Base Keymap Legends preview](preview.png)
 
@@ -10,8 +10,10 @@ Tap dances show the single-tap action as their main legend. A small corner marke
 
 ## Settings
 
+- **Modifier Key Style** (`os_layout`, select): automatic, macOS, Windows or Linux. Automatic mode uses the profile or connected host; with neither, GUI/Alt are shown without an OS-specific shortcut icon.
 - **Lowercase Letters When Unshifted** (`lowercase_default`, boolean)
 - **Base Keycap Legends** (`legend_visibility`, select)
+- **Active Layer Badge**: `layer_badge_enabled`, `layer_badge_hide_base`, `layer_badge_x`, `layer_badge_y`, and `layer_badge_color`.
 
 ## Runtime & Permissions
 
@@ -19,4 +21,4 @@ Tap dances show the single-tap action as their main legend. A small corner marke
 
 ## Installing & Customizing
 
-- Ships built into **Keyglass Studio**. Toggle it under **Manage Modules**, or click **Fork to Local** to customize its code under `~/.local/share/keyglass/v2/modules/local/`.
+- Ships built into **Keyglass Studio**. Toggle it under **Manage Modules**, or click **Fork to Local** to create an editable copy in the local module library.

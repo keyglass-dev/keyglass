@@ -255,8 +255,10 @@ impl V2MuxClient {
                                 | (px[2] as u32),
                         );
                     }
-                    self.streams
-                        .insert(name.to_string(), LiveMediaSlot::Jpeg(Some((w as i32, h as i32, argb))));
+                    self.streams.insert(
+                        name.to_string(),
+                        LiveMediaSlot::Jpeg(Some((w as i32, h as i32, argb))),
+                    );
                     if is_new {
                         events.push((name.to_string(), true, "jpeg"));
                     }

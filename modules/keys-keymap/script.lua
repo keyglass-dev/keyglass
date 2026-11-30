@@ -5,13 +5,13 @@
 local last_caps = false
 local hw_keymap = nil
 local resolved_keys = nil
-local host_platform = "macos"
+local host_platform = nil
 local active_profile = nil
 local layer_names = {}
 local tap_dances = {} -- zero-based Vial index -> keyboard/tap_dances entry
 local active_layer_bits = 1
 local default_layer_bits = 1
-local action_slots = {} -- numeric slot (0..95) -> system/actions entry
+local action_slots = {} -- numeric slot -> system/actions entry
 
 local function normalize_os(val)
   if type(val) ~= "string" then return nil end
@@ -27,11 +27,6 @@ local function effective_os()
   local explicit = normalize_os(cfg.os_layout)
   if explicit then return explicit end
   if type(active_profile) == "table" then
-    local ov = active_profile.module_overrides
-    if type(ov) == "table" and type(ov["keys-keymap"]) == "table" then
-      local pov = normalize_os(ov["keys-keymap"].os_layout)
-      if pov then return pov end
-    end
     if type(active_profile.tags) == "table" then
       for _, t in ipairs(active_profile.tags) do
         local tos = normalize_os(t)
@@ -39,17 +34,18 @@ local function effective_os()
       end
     end
   end
-  return normalize_os(host_platform) or "macos"
+  return normalize_os(host_platform) or "unknown"
 end
 
 local function os_mod_entry(kind, os_name)
   if kind == "gui" then
     if os_name == "windows" then return { "Win", nil, "kbd_win" } end
     if os_name == "linux" then return { "Super", nil, "kbd_win" } end
-    return { "Cmd", nil, "kbd_cmd" }
+    if os_name == "macos" then return { "Cmd", nil, "kbd_cmd" } end
+    return { "GUI" }
   elseif kind == "alt" then
-    if os_name == "windows" or os_name == "linux" then return { "Alt", nil, nil } end
-    return { "Opt", nil, "kbd_opt" }
+    if os_name == "macos" then return { "Opt", nil, "kbd_opt" } end
+    return { "Alt" }
   end
   return nil
 end
@@ -83,7 +79,7 @@ local function resolve_action_image(entry, icon_str)
   if not (lower:match("%.png$") or lower:match("%.jpg$") or lower:match("%.jpeg$") or lower:match("%.svg$")) then
     return nil
   end
-  if string.sub(icon_str, 1, 1) == "/" or string.sub(icon_str, 1, 9) == "module://" or string.sub(icon_str, 1, 8) == "media://" then
+  if string.sub(icon_str, 1, 1) == "/" or icon_str:match("^%a:[/\\]") or string.sub(icon_str, 1, 9) == "module://" or string.sub(icon_str, 1, 8) == "media://" then
     return icon_str
   end
   local mid = tostring(entry.module_id or "")
@@ -159,7 +155,7 @@ local MOD_ICONS = { [1] = "kbd_ctrl", [2] = "kbd_shift", [4] = "kbd_opt", [8] = 
 
 local function mod_short(m, os_name)
   local b = m & 0x0F
-  local gui = (os_name == "macos" and "Cmd") or (os_name == "linux" and "Sup") or "Win"
+  local gui = (os_name == "macos" and "Cmd") or (os_name == "linux" and "Sup") or (os_name == "windows" and "Win") or "GUI"
   local alt = os_name == "macos" and "Opt" or "Alt"
   if b == 1 then return "Ctrl" end
   if b == 2 then return "Shift" end
@@ -269,7 +265,7 @@ local function rule_from_qmk_keycode(ki, kc, src_layer, lower_default, os_name)
     local r = rule_from_qmk_keycode(ki, tap, src_layer, lower_default, os_name) or { key = ki, label = "Tap" }
     local mods = (kc >> 8) & 0x1F
     local mod_icon = MOD_ICONS[mods & 0x0F]
-    if mod_icon and os_name ~= "windows" and os_name ~= "linux" then
+    if mod_icon and os_name == "macos" then
       -- The keycap font has no ⌃⇧⌥⌘ glyphs; use the renderer's vector modifier icons.
       r.corners = { tr = { icon = mod_icon } }
     else
@@ -638,7 +634,7 @@ function on_event(topic, payload)
         bus.publish("keys/providers/keymap-caps", {
           priority = 90,
           mode = "badge",
-          rules = { { key = 46, color = "#58f29c" } },
+          rules = { { binding = 0x39, key = "KC_CAPS", color = "#58f29c" } },
         }, true)
       else
         bus.publish("keys/providers/keymap-caps", nil, true)
@@ -684,14 +680,7 @@ function on_render(ctx, stage)
   if nx < 0.04 then nx = 0.04 elseif nx > 0.96 then nx = 0.96 end
   if ny < 0.03 then ny = 0.03 elseif ny > 0.96 then ny = 0.96 end
 
-  local accent = parse_color and parse_color(cfg.layer_badge_color or "#5ce1ff") or nil
-  local r, g, b = 0.36, 0.88, 1.0
-  local hex = tostring(cfg.layer_badge_color or "#5ce1ff"):gsub("^#", "")
-  if #hex == 6 then
-    r = (tonumber(hex:sub(1, 2), 16) or 92) / 255.0
-    g = (tonumber(hex:sub(3, 4), 16) or 225) / 255.0
-    b = (tonumber(hex:sub(5, 6), 16) or 255) / 255.0
-  end
+  local r, g, b = table.unpack(module.color("layer_badge_color", "#5ce1ff"))
   if is_overlay then
     -- Subtle warm highlight when on a toggled/momentary layer above base
     r, g, b = 0.35, 0.95, 0.62

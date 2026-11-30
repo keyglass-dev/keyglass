@@ -1,12 +1,12 @@
 id = "widget-clock"
 name = "Clock Widget"
-version = "2.0.0"
+version = "2.0.1"
 description = "Classic v1-style sleek digital clock with large centered time, AM/PM, and uppercase date"
 author = "Keyglass"
 category = "widget"
 tags = ["clock", "time", "standalone", "top-bar"]
 stages = ["tile"]
-host_requirement = "none"
+host_requirement = "optional"
 slot_capable = true
 stackable = true
 
@@ -14,7 +14,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/widget-clock"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "Core Keyglass v2 built-in module."
+changelog = "v2.0.1: Document optional host time synchronization and the standalone local-clock fallback."
 
 maturity = "stable"
 

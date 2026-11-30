@@ -364,10 +364,14 @@ impl ModuleManifest {
             )));
         }
         if self.name.trim().is_empty() {
-            return Err(ManifestError::Invalid("module name must not be empty".into()));
+            return Err(ManifestError::Invalid(
+                "module name must not be empty".into(),
+            ));
         }
         if self.version.trim().is_empty() {
-            return Err(ManifestError::Invalid("module version must not be empty".into()));
+            return Err(ManifestError::Invalid(
+                "module version must not be empty".into(),
+            ));
         }
         for (field, ep) in [
             ("entrypoints.script", self.entrypoints.script.as_deref()),
@@ -396,7 +400,8 @@ impl ModuleManifest {
                             field.key
                         )));
                     }
-                    if let Some(nested) = field.fields.iter().find(|f| f.kind == SettingKind::List) {
+                    if let Some(nested) = field.fields.iter().find(|f| f.kind == SettingKind::List)
+                    {
                         return Err(ManifestError::Invalid(format!(
                             "list setting {:?}: row field {:?} cannot itself be a list",
                             field.key, nested.key
@@ -422,9 +427,8 @@ impl ModuleManifest {
                     ManifestError::Invalid(format!("publish pattern {topic:?}: {e}"))
                 })?;
             } else {
-                keyglass_bus::validate_topic(topic).map_err(|e| {
-                    ManifestError::Invalid(format!("publish topic {topic:?}: {e}"))
-                })?;
+                keyglass_bus::validate_topic(topic)
+                    .map_err(|e| ManifestError::Invalid(format!("publish topic {topic:?}: {e}")))?;
             }
         }
         Ok(())

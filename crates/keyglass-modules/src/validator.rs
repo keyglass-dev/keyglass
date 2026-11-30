@@ -5,14 +5,14 @@
 //! its declared `entrypoints.host` script).
 //!
 //! [`validate_module_behavior`] verifies a module against the real [`ModuleRuntime`] and canonical
-//! `keyglass-bus` fixtures across every lifecycle hook (`on_init`, `on_event`, `on_tick`, and
+//! `keyglass-bus` fixtures across every lifecycle hook (`on_init`, `on_event`, `on_update`, and
 //! `on_render` for every declared stage).
 
 use crate::lua_runtime::ModuleRuntime;
 use crate::registry::{DiscoveredModule, ModuleInstanceState};
 use keyglass_bus::{
-    Broker, FrameLayout, HostConnectionState, KeyEvent, KeyEventKind, KeyboardGeometry,
-    KeyboardState, PublishOptions, SystemMetrics, topics,
+    topics, Broker, FrameLayout, HostConnectionState, KeyEvent, KeyEventKind, KeyboardGeometry,
+    KeyboardState, PublishOptions, SystemMetrics,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -28,7 +28,7 @@ pub struct ModuleValidationReport {
 /// 1. Manifest schema validation.
 /// 2. Filesystem existence check for every declared entrypoint (`script`, `host`, `shader`).
 /// 3. Live Lua execution inside an isolated [`ModuleRuntime`] with canonical bus fixtures,
-///    verifying `on_init`, `on_event` (for canonical topics), `on_tick`, and `on_render` across
+///    verifying `on_init`, `on_event` (for canonical topics), `on_update`, and `on_render` across
 ///    every declared render stage with zero Lua runtime errors.
 pub fn validate_module_behavior(
     discovered: &DiscoveredModule,
@@ -50,7 +50,10 @@ pub fn validate_module_behavior(
     if let Some(script_rel) = &m.entrypoints.script {
         let p = discovered.path.join(script_rel);
         if !p.is_file() {
-            errors.push(format!("declared script entrypoint missing: {}", p.display()));
+            errors.push(format!(
+                "declared script entrypoint missing: {}",
+                p.display()
+            ));
         }
     }
     if let Some(host_rel) = &m.entrypoints.host {
@@ -62,7 +65,10 @@ pub fn validate_module_behavior(
     if let Some(shader_rel) = &m.entrypoints.shader {
         let p = discovered.path.join(shader_rel);
         if !p.is_file() {
-            errors.push(format!("declared shader entrypoint missing: {}", p.display()));
+            errors.push(format!(
+                "declared shader entrypoint missing: {}",
+                p.display()
+            ));
         }
     }
     if !errors.is_empty() {
@@ -136,7 +142,11 @@ pub fn validate_module_behavior(
 }
 
 fn seed_canonical_fixtures(broker: &Broker, geometry: &KeyboardGeometry) {
-    let _ = broker.publish_typed(topics::KEYBOARD_GEOMETRY, geometry, PublishOptions::retained());
+    let _ = broker.publish_typed(
+        topics::KEYBOARD_GEOMETRY,
+        geometry,
+        PublishOptions::retained(),
+    );
     let _ = broker.publish_typed(
         topics::KEYBOARD_STATE,
         &KeyboardState::default(),
@@ -221,7 +231,12 @@ fn seed_canonical_fixtures(broker: &Broker, geometry: &KeyboardGeometry) {
     );
 }
 
-fn make_key_event(key_index: u16, kind: KeyEventKind, timestamp_ms: u64, geometry: &KeyboardGeometry) -> KeyEvent {
+fn make_key_event(
+    key_index: u16,
+    kind: KeyEventKind,
+    timestamp_ms: u64,
+    geometry: &KeyboardGeometry,
+) -> KeyEvent {
     let k = geometry.keys.get(key_index as usize);
     KeyEvent {
         key_index,
@@ -236,7 +251,11 @@ fn make_key_event(key_index: u16, kind: KeyEventKind, timestamp_ms: u64, geometr
         row: k.map(|x| x.row).unwrap_or(0),
         col: k.map(|x| x.col).unwrap_or(0),
         depth_um: if kind == KeyEventKind::Press { 2000 } else { 0 },
-        velocity_um_s: if kind == KeyEventKind::Press { 12000 } else { -8000 },
+        velocity_um_s: if kind == KeyEventKind::Press {
+            12000
+        } else {
+            -8000
+        },
         color: None,
     }
 }
@@ -247,7 +266,11 @@ fn publish_canonical_events(broker: &Broker, geometry: &KeyboardGeometry) -> usi
     let _ = broker.publish_typed(topics::INPUT_KEYS_EVENT, &press, PublishOptions::default());
     n += 1;
     let release = make_key_event(13, KeyEventKind::Release, 1_700_000_000_120, geometry);
-    let _ = broker.publish_typed(topics::INPUT_KEYS_EVENT, &release, PublishOptions::default());
+    let _ = broker.publish_typed(
+        topics::INPUT_KEYS_EVENT,
+        &release,
+        PublishOptions::default(),
+    );
     n += 1;
     let _ = broker.publish(
         "ui/toast",

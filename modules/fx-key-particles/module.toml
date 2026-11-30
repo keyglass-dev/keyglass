@@ -1,6 +1,6 @@
 id = "fx-key-particles"
 name = "Key-Bouncing & Refracting Particles"
-version = "2.0.0"
+version = "2.0.1"
 description = "Sparks burst upward, ricochet inside clear keycaps, then fall, pile up and spill off the sides"
 author = "Keyglass"
 category = "effect"
@@ -14,7 +14,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/fx-key-particles"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "Core Keyglass v2 built-in module with open-cup key bounce physics."
+changelog = "v2.0.1: Bound pending visual bursts per frame and ignore malformed input without interrupting the effect."
 
 maturity = "stable"
 

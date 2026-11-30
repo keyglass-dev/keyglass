@@ -1,6 +1,6 @@
 id = "dock-top-bar"
 name = "Top Bar Dock"
-version = "2.0.0"
+version = "2.0.1"
 description = "Provides the top-bar widget slot layout, optional frosted module dimming backdrop for readability, and vertical slot dividers (pure module—fork or replace for custom layouts!)"
 author = "Keyglass"
 category = "widget"
@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/dock-top-bar"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "Core Keyglass v2 built-in module."
+changelog = "v2.0.1: Recalculate slot counts on profile changes and identify the active dock as the region owner."
 
 maturity = "stable"
 
@@ -29,7 +29,7 @@ builtin_view = "top_bar"
 script = "script.lua"
 
 [channels]
-subscribes = ["keyboard/geometry", "layout/top_bar/occupancy"]
+subscribes = ["keyboard/geometry", "layout/top_bar/occupancy", "profiles/active"]
 publishes = ["layout/slots/top-bar", "layout/regions/dock-top-bar"]
 
 [[settings]]

@@ -3,6 +3,16 @@
 
 local pending_bursts = {}
 local held_keys = {}
+local key_count = 0
+local MAX_BURSTS_PER_FRAME = 12 -- discard excess visual impulses rather than replaying stale input
+
+function on_init()
+  key_count = #keyboard.layout().keys
+end
+
+local function queue_burst(burst)
+  if #pending_bursts < MAX_BURSTS_PER_FRAME then pending_bursts[#pending_bursts + 1] = burst end
+end
 local accents = {
   { 1.00, 0.43, 0.65, 0.95 }, -- pink
   { 0.73, 0.52, 1.00, 0.95 }, -- violet
@@ -30,10 +40,12 @@ local function burst_count(average)
 end
 
 function on_event(topic, payload)
+  if type(payload) ~= "table" then return end
   if topic == "input/keys/event" then
     local id = payload.key_index
-    if payload.kind == "press" and payload.x_px and payload.y_px then
-      table.insert(pending_bursts, { x = payload.x_px, y = payload.y_px, scale = 1.0, from_key = true })
+    if math.type(id) ~= "integer" or id < 0 or id >= key_count then return end
+    if payload.kind == "press" and type(payload.x_px) == "number" and type(payload.y_px) == "number" then
+      queue_burst({ x = payload.x_px, y = payload.y_px, scale = 1.0, from_key = true })
       if id ~= nil then
         held_keys[id] = { x = payload.x_px, y = payload.y_px, scale = 0.55, from_key = true }
       end
@@ -41,7 +53,7 @@ function on_event(topic, payload)
       held_keys[id] = nil
     end
   elseif topic == "fx/surface/impulse" then
-    table.insert(pending_bursts, { x = payload.x or 960, y = payload.y or 540, scale = (payload.force or 0.8) * 0.85 })
+    queue_burst({ x = tonumber(payload.x) or 960, y = tonumber(payload.y) or 540, scale = (tonumber(payload.force) or 0.8) * 0.85 })
   end
 end
 
@@ -52,7 +64,7 @@ function on_update(_, now_ms)
     if not key.next_burst_ms then
       key.next_burst_ms = now_ms + 350
     elseif now_ms >= key.next_burst_ms and budget > 0 then
-      table.insert(pending_bursts, key)
+      queue_burst(key)
       budget = budget - 1
       key.next_burst_ms = now_ms + math.random(425, 500)
     end

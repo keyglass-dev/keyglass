@@ -1328,10 +1328,26 @@ impl WaylandGpuPresenter {
                 self.tex_ov_uv = t[1];
                 for tex in t {
                     (self.gl.gl_bind_texture)(GL_TEXTURE_2D, tex);
-                    (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR as i32);
-                    (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR as i32);
-                    (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE as i32);
-                    (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE as i32);
+                    (self.gl.gl_tex_parameteri)(
+                        GL_TEXTURE_2D,
+                        GL_TEXTURE_MIN_FILTER,
+                        GL_LINEAR as i32,
+                    );
+                    (self.gl.gl_tex_parameteri)(
+                        GL_TEXTURE_2D,
+                        GL_TEXTURE_MAG_FILTER,
+                        GL_LINEAR as i32,
+                    );
+                    (self.gl.gl_tex_parameteri)(
+                        GL_TEXTURE_2D,
+                        GL_TEXTURE_WRAP_S,
+                        GL_CLAMP_TO_EDGE as i32,
+                    );
+                    (self.gl.gl_tex_parameteri)(
+                        GL_TEXTURE_2D,
+                        GL_TEXTURE_WRAP_T,
+                        GL_CLAMP_TO_EDGE as i32,
+                    );
                 }
             }
             (self.gl.gl_active_texture)(GL_TEXTURE0);
@@ -1399,7 +1415,13 @@ impl WaylandGpuPresenter {
         let y_len = (w as usize) * (h as usize);
         let idx = self.nv12_idx ^ 1;
         self.nv12_idx = idx;
-        let align = if (w & 7) == 0 { 8 } else if (w & 3) == 0 { 4 } else { 1 };
+        let align = if (w & 7) == 0 {
+            8
+        } else if (w & 3) == 0 {
+            4
+        } else {
+            1
+        };
         unsafe {
             (self.gl.gl_pixel_storei)(GL_UNPACK_ALIGNMENT, align);
             (self.gl.gl_active_texture)(GL_TEXTURE0);
@@ -1861,7 +1883,9 @@ impl WaylandGpuPresenter {
     }
 
     unsafe fn get_or_compile_v2_program(&mut self, shader_path: &str) -> Option<u32> {
-        let mtime = std::fs::metadata(shader_path).ok().and_then(|m| m.modified().ok());
+        let mtime = std::fs::metadata(shader_path)
+            .ok()
+            .and_then(|m| m.modified().ok());
         let needs_build = match self.v2_custom_programs.get(shader_path) {
             None => true,
             Some(c) => c.mtime != mtime,
@@ -1877,7 +1901,10 @@ impl WaylandGpuPresenter {
                 Err(_) => {
                     self.v2_custom_programs.insert(
                         shader_path.to_string(),
-                        CachedV2Program { mtime, program: None },
+                        CachedV2Program {
+                            mtime,
+                            program: None,
+                        },
                     );
                     return None;
                 }
@@ -1905,7 +1932,9 @@ impl WaylandGpuPresenter {
             let compiled = match build_program(&self.gl, shader_path, VS_QUAD, &frag) {
                 Ok(prog) => Some(prog),
                 Err(e) => {
-                    eprintln!("[keyglass-display] module shader compile error ({shader_path}): {e}");
+                    eprintln!(
+                        "[keyglass-display] module shader compile error ({shader_path}): {e}"
+                    );
                     None
                 }
             };
@@ -1917,7 +1946,9 @@ impl WaylandGpuPresenter {
                 },
             );
         }
-        self.v2_custom_programs.get(shader_path).and_then(|c| c.program)
+        self.v2_custom_programs
+            .get(shader_path)
+            .and_then(|c| c.program)
     }
 
     unsafe fn run_v2_custom_shader(
@@ -2049,7 +2080,9 @@ impl WaylandGpuPresenter {
                     0
                 };
                 let run_bg_shaders = !has_bg_media && !background_shaders.is_empty();
-                let need_ping_pong = run_bg_shaders || !distortion_shaders.is_empty() || !under_key_shaders.is_empty();
+                let need_ping_pong = run_bg_shaders
+                    || !distortion_shaders.is_empty()
+                    || !under_key_shaders.is_empty();
 
                 let mut final_bg_mode = raw_bg_mode;
                 let mut final_rgba_tex = self.tex_bg_rgba;
@@ -2065,17 +2098,59 @@ impl WaylandGpuPresenter {
                     (self.gl.gl_use_program)(self.prog_v2_refract);
                     (self.gl.gl_active_texture)(GL_TEXTURE0);
                     (self.gl.gl_bind_texture)(GL_TEXTURE_2D, self.tex_y[self.nv12_idx]);
-                    (self.gl.gl_uniform1i)((self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_tex_y".as_ptr()), 0);
+                    (self.gl.gl_uniform1i)(
+                        (self.gl.gl_get_uniform_location)(
+                            self.prog_v2_refract,
+                            c"u_tex_y".as_ptr(),
+                        ),
+                        0,
+                    );
                     (self.gl.gl_active_texture)(GL_TEXTURE1);
                     (self.gl.gl_bind_texture)(GL_TEXTURE_2D, self.tex_uv[self.nv12_idx]);
-                    (self.gl.gl_uniform1i)((self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_tex_uv".as_ptr()), 1);
+                    (self.gl.gl_uniform1i)(
+                        (self.gl.gl_get_uniform_location)(
+                            self.prog_v2_refract,
+                            c"u_tex_uv".as_ptr(),
+                        ),
+                        1,
+                    );
                     (self.gl.gl_active_texture)(GL_TEXTURE0 + 2);
                     (self.gl.gl_bind_texture)(GL_TEXTURE_2D, self.tex_bg_rgba);
-                    (self.gl.gl_uniform1i)((self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_tex_rgba".as_ptr()), 2);
-                    (self.gl.gl_uniform1i)((self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_bg_mode".as_ptr()), raw_bg_mode);
-                    (self.gl.gl_uniform1f)((self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_wave_enabled".as_ptr()), 0.0);
-                    (self.gl.gl_uniform1f)((self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_bg_dim".as_ptr()), 0.0);
-                    (self.gl.gl_uniform4f)((self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_tint".as_ptr()), 0.0, 0.0, 0.0, 0.0);
+                    (self.gl.gl_uniform1i)(
+                        (self.gl.gl_get_uniform_location)(
+                            self.prog_v2_refract,
+                            c"u_tex_rgba".as_ptr(),
+                        ),
+                        2,
+                    );
+                    (self.gl.gl_uniform1i)(
+                        (self.gl.gl_get_uniform_location)(
+                            self.prog_v2_refract,
+                            c"u_bg_mode".as_ptr(),
+                        ),
+                        raw_bg_mode,
+                    );
+                    (self.gl.gl_uniform1f)(
+                        (self.gl.gl_get_uniform_location)(
+                            self.prog_v2_refract,
+                            c"u_wave_enabled".as_ptr(),
+                        ),
+                        0.0,
+                    );
+                    (self.gl.gl_uniform1f)(
+                        (self.gl.gl_get_uniform_location)(
+                            self.prog_v2_refract,
+                            c"u_bg_dim".as_ptr(),
+                        ),
+                        0.0,
+                    );
+                    (self.gl.gl_uniform4f)(
+                        (self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_tint".as_ptr()),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    );
                     self.draw_fullscreen_quad(self.prog_v2_refract);
 
                     // Stage 1b: Custom module `background` shaders (when no media video/image overrides)
@@ -2083,7 +2158,12 @@ impl WaylandGpuPresenter {
                         for cmd in background_shaders {
                             let next = 1 - cur;
                             (self.gl.gl_bind_framebuffer)(GL_FRAMEBUFFER, self.v2_ping_fbo[next]);
-                            if self.run_v2_custom_shader(cmd, self.v2_ping_tex[cur], time_sec, dt_sec) {
+                            if self.run_v2_custom_shader(
+                                cmd,
+                                self.v2_ping_tex[cur],
+                                time_sec,
+                                dt_sec,
+                            ) {
                                 cur = next;
                             }
                         }
@@ -2141,7 +2221,10 @@ impl WaylandGpuPresenter {
                     time_sec,
                 );
                 (self.gl.gl_uniform1f)(
-                    (self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_refract_px".as_ptr()),
+                    (self.gl.gl_get_uniform_location)(
+                        self.prog_v2_refract,
+                        c"u_refract_px".as_ptr(),
+                    ),
                     refract_px,
                 );
                 (self.gl.gl_uniform1f)(
@@ -2149,7 +2232,10 @@ impl WaylandGpuPresenter {
                     specular,
                 );
                 (self.gl.gl_uniform1f)(
-                    (self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_wave_enabled".as_ptr()),
+                    (self.gl.gl_get_uniform_location)(
+                        self.prog_v2_refract,
+                        c"u_wave_enabled".as_ptr(),
+                    ),
                     if wave_enabled { 1.0 } else { 0.0 },
                 );
                 (self.gl.gl_uniform1f)(
@@ -2194,20 +2280,38 @@ impl WaylandGpuPresenter {
                         GL_ONE_MINUS_SRC_ALPHA,
                     );
                     (self.gl.gl_use_program)(self.prog_v2_glow);
-                    let loc_scr = (self.gl.gl_get_uniform_location)(self.prog_v2_glow, c"u_screen".as_ptr());
-                    let loc_rect = (self.gl.gl_get_uniform_location)(self.prog_v2_glow, c"u_rect".as_ptr());
-                    let loc_par = (self.gl.gl_get_uniform_location)(self.prog_v2_glow, c"u_params".as_ptr());
-                    let loc_col = (self.gl.gl_get_uniform_location)(self.prog_v2_glow, c"u_color".as_ptr());
+                    let loc_scr =
+                        (self.gl.gl_get_uniform_location)(self.prog_v2_glow, c"u_screen".as_ptr());
+                    let loc_rect =
+                        (self.gl.gl_get_uniform_location)(self.prog_v2_glow, c"u_rect".as_ptr());
+                    let loc_par =
+                        (self.gl.gl_get_uniform_location)(self.prog_v2_glow, c"u_params".as_ptr());
+                    let loc_col =
+                        (self.gl.gl_get_uniform_location)(self.prog_v2_glow, c"u_color".as_ptr());
                     (self.gl.gl_uniform2f)(loc_scr, self.width as f32, self.height as f32);
 
                     for g in glows {
                         (self.gl.gl_uniform4f)(loc_rect, g.cx, g.cy, g.w, g.h);
-                        (self.gl.gl_uniform4f)(loc_par, g.shape, g.radius_px, g.thickness_px, g.intensity);
-                        (self.gl.gl_uniform4f)(loc_col, g.color[0], g.color[1], g.color[2], g.color[3]);
+                        (self.gl.gl_uniform4f)(
+                            loc_par,
+                            g.shape,
+                            g.radius_px,
+                            g.thickness_px,
+                            g.intensity,
+                        );
+                        (self.gl.gl_uniform4f)(
+                            loc_col, g.color[0], g.color[1], g.color[2], g.color[3],
+                        );
                         let expand = g.radius_px * 2.5 + g.thickness_px + 24.0;
                         let hx = g.w * 0.5 + expand;
                         let hy = g.h * 0.5 + expand;
-                        self.draw_bounds_quad(self.prog_v2_glow, g.cx - hx, g.cy - hy, g.cx + hx, g.cy + hy);
+                        self.draw_bounds_quad(
+                            self.prog_v2_glow,
+                            g.cx - hx,
+                            g.cy - hy,
+                            g.cx + hx,
+                            g.cy + hy,
+                        );
                     }
                 }
 
@@ -2238,10 +2342,26 @@ impl WaylandGpuPresenter {
                         if is_new {
                             (self.gl.gl_gen_textures)(1, &mut tex);
                             (self.gl.gl_bind_texture)(GL_TEXTURE_2D, tex);
-                            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                            (self.gl.gl_tex_parameteri)(
+                                GL_TEXTURE_2D,
+                                GL_TEXTURE_MIN_FILTER,
+                                GL_LINEAR,
+                            );
+                            (self.gl.gl_tex_parameteri)(
+                                GL_TEXTURE_2D,
+                                GL_TEXTURE_MAG_FILTER,
+                                GL_LINEAR,
+                            );
+                            (self.gl.gl_tex_parameteri)(
+                                GL_TEXTURE_2D,
+                                GL_TEXTURE_WRAP_S,
+                                GL_CLAMP_TO_EDGE,
+                            );
+                            (self.gl.gl_tex_parameteri)(
+                                GL_TEXTURE_2D,
+                                GL_TEXTURE_WRAP_T,
+                                GL_CLAMP_TO_EDGE,
+                            );
                             (self.gl.gl_tex_image_2d)(
                                 GL_TEXTURE_2D,
                                 0,
@@ -2289,7 +2409,10 @@ impl WaylandGpuPresenter {
                         );
                         (self.gl.gl_use_program)(self.prog_v2_overlay);
                         (self.gl.gl_uniform1i)(
-                            (self.gl.gl_get_uniform_location)(self.prog_v2_overlay, c"u_tex".as_ptr()),
+                            (self.gl.gl_get_uniform_location)(
+                                self.prog_v2_overlay,
+                                c"u_tex".as_ptr(),
+                            ),
                             0,
                         );
                         self.draw_fullscreen_quad(self.prog_v2_overlay);
@@ -2348,31 +2471,47 @@ impl WaylandGpuPresenter {
                 // Pass 4: Bounded Live `CH_MEDIA` Stream Popups (e.g. Prusa camera popup card!)
                 // Drawn directly via hardware NV12 shader inside each requested `(x, y, w, h)` rect
                 // so the background ocean waves & top bar stay cleanly visible behind the popup!
-                if !stream_overlay_rects.is_empty() && self.tex_ov_y != 0 && self.ov_nv12_dims.0 > 0 {
+                if !stream_overlay_rects.is_empty() && self.tex_ov_y != 0 && self.ov_nv12_dims.0 > 0
+                {
                     (self.gl.gl_disable)(GL_BLEND);
                     (self.gl.gl_use_program)(self.prog_v2_refract);
                     (self.gl.gl_active_texture)(GL_TEXTURE0);
                     (self.gl.gl_bind_texture)(GL_TEXTURE_2D, self.tex_ov_y);
                     (self.gl.gl_uniform1i)(
-                        (self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_tex_y".as_ptr()),
+                        (self.gl.gl_get_uniform_location)(
+                            self.prog_v2_refract,
+                            c"u_tex_y".as_ptr(),
+                        ),
                         0,
                     );
                     (self.gl.gl_active_texture)(GL_TEXTURE1);
                     (self.gl.gl_bind_texture)(GL_TEXTURE_2D, self.tex_ov_uv);
                     (self.gl.gl_uniform1i)(
-                        (self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_tex_uv".as_ptr()),
+                        (self.gl.gl_get_uniform_location)(
+                            self.prog_v2_refract,
+                            c"u_tex_uv".as_ptr(),
+                        ),
                         1,
                     );
                     (self.gl.gl_uniform1i)(
-                        (self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_bg_mode".as_ptr()),
+                        (self.gl.gl_get_uniform_location)(
+                            self.prog_v2_refract,
+                            c"u_bg_mode".as_ptr(),
+                        ),
                         1,
                     );
                     (self.gl.gl_uniform1f)(
-                        (self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_wave_enabled".as_ptr()),
+                        (self.gl.gl_get_uniform_location)(
+                            self.prog_v2_refract,
+                            c"u_wave_enabled".as_ptr(),
+                        ),
                         0.0,
                     );
                     (self.gl.gl_uniform1f)(
-                        (self.gl.gl_get_uniform_location)(self.prog_v2_refract, c"u_bg_dim".as_ptr()),
+                        (self.gl.gl_get_uniform_location)(
+                            self.prog_v2_refract,
+                            c"u_bg_dim".as_ptr(),
+                        ),
                         0.0,
                     );
                     (self.gl.gl_uniform4f)(

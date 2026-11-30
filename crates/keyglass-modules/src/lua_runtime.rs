@@ -7,11 +7,11 @@ use crate::ir::{
 };
 use crate::manifest::CompositorStage;
 use crate::registry::{DiscoveredModule, ModuleInstanceState};
+use keyglass_bus::{Broker, KeyboardGeometry, PublishOptions, SubscribeOptions, Subscription};
 use mlua::{
     Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, StdLib, Table, UserData, UserDataMethods,
     Value as LuaValue, VmState,
 };
-use keyglass_bus::{Broker, KeyboardGeometry, PublishOptions, SubscribeOptions, Subscription};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{BTreeMap, VecDeque};
@@ -51,6 +51,10 @@ impl LogBuffer {
 
 pub fn parse_hex_color(hex: &str, fallback: [f32; 4]) -> [f32; 4] {
     let s = hex.trim().trim_start_matches('#');
+    // Byte slicing below assumes one byte per character; a user-typed colour may not be ASCII.
+    if !s.is_ascii() {
+        return fallback;
+    }
     match s.len() {
         6 => {
             let r = u8::from_str_radix(&s[0..2], 16).ok();
@@ -98,6 +102,36 @@ fn lua_color(val: Option<LuaValue>, fallback: [f32; 4]) -> [f32; 4] {
     }
 }
 
+/// Portable image references name the effective module, not its install tier or a host path.
+#[derive(Clone, Default)]
+struct AssetLibrary {
+    modules: Arc<RwLock<BTreeMap<String, PathBuf>>>,
+    media: Option<PathBuf>,
+}
+
+impl AssetLibrary {
+    fn resolve(&self, reference: &str) -> Option<PathBuf> {
+        let (root, relative) = if let Some(name) = reference.strip_prefix("media://") {
+            (self.media.clone()?, name)
+        } else {
+            let (id, path) = reference.strip_prefix("module://")?.split_once('/')?;
+            (self.modules.read().unwrap().get(id)?.clone(), path)
+        };
+        // URI paths use '/' on every platform. Only resolve real files under the selected root,
+        // including after resolving symlinks. Do not fall through to a shadowed module tier.
+        if relative.contains(['\\', ':', '\0'])
+            || relative
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return None;
+        }
+        let root = root.canonicalize().ok()?;
+        let file = root.join(relative).canonicalize().ok()?;
+        (file.starts_with(root) && file.is_file()).then_some(file)
+    }
+}
+
 /// Per-frame render context handed to a Lua module's `on_render(ctx, stage)`.
 struct RenderCtxHandle {
     module_id: String,
@@ -141,20 +175,19 @@ impl UserData for RenderCtxHandle {
                 Ok(())
             },
         );
+        type RoundRectArgs = (
+            f32,
+            f32,
+            f32,
+            f32,
+            f32,
+            Option<LuaValue>,
+            Option<f32>,
+            Option<LuaValue>,
+        );
         methods.add_method(
             "round_rect",
-            |_,
-             this,
-             (x, y, w, h, radius, color, stroke_width, stroke_color): (
-                f32,
-                f32,
-                f32,
-                f32,
-                f32,
-                Option<LuaValue>,
-                Option<f32>,
-                Option<LuaValue>,
-            )| {
+            |_, this, (x, y, w, h, radius, color, stroke_width, stroke_color): RoundRectArgs| {
                 this.push_draw(DrawCommand::RoundRect {
                     x,
                     y,
@@ -247,7 +280,16 @@ impl UserData for RenderCtxHandle {
         );
         methods.add_method(
             "pie",
-            |_, this, (cx, cy, r, start_deg, end_deg, color): (f32, f32, f32, f32, f32, Option<LuaValue>)| {
+            |_,
+             this,
+             (cx, cy, r, start_deg, end_deg, color): (
+                f32,
+                f32,
+                f32,
+                f32,
+                f32,
+                Option<LuaValue>,
+            )| {
                 this.push_draw(DrawCommand::Pie {
                     cx,
                     cy,
@@ -289,9 +331,7 @@ impl UserData for RenderCtxHandle {
         );
         methods.add_method(
             "image",
-            |_,
-             this,
-             (x, y, w, h, path, tint): (f32, f32, f32, f32, String, Option<LuaValue>)| {
+            |_, this, (x, y, w, h, path, tint): (f32, f32, f32, f32, String, Option<LuaValue>)| {
                 let resolved = if Path::new(&path).is_absolute() {
                     path
                 } else {
@@ -402,11 +442,22 @@ impl UserData for RenderCtxHandle {
         });
         methods.add_method(
             "shader",
-            |_, this, (rel_path, p0, p1, p2, p3): (String, Option<Table>, Option<Table>, Option<Table>, Option<Table>)| {
+            |_,
+             this,
+             (rel_path, p0, p1, p2, p3): (
+                String,
+                Option<Table>,
+                Option<Table>,
+                Option<Table>,
+                Option<Table>,
+            )| {
                 let full_path = if Path::new(&rel_path).is_absolute() {
                     rel_path
                 } else {
-                    this.module_dir.join(rel_path).to_string_lossy().into_owned()
+                    this.module_dir
+                        .join(rel_path)
+                        .to_string_lossy()
+                        .into_owned()
                 };
                 let to_vec4 = |t: Option<Table>| -> [f32; 4] {
                     match t {
@@ -534,6 +585,7 @@ impl LoadedLuaModule {
         broker: Broker,
         geometry: Arc<RwLock<KeyboardGeometry>>,
         host_network_enabled: bool,
+        assets: AssetLibrary,
     ) -> Self {
         let logs = LogBuffer::default();
         let subscriptions: Arc<Mutex<Vec<Subscription>>> = Arc::new(Mutex::new(Vec::new()));
@@ -559,7 +611,13 @@ impl LoadedLuaModule {
             // Force `load()` to text-only ("t") so untrusted modules cannot supply crafted Lua bytecode.
             if let Ok(orig_load) = g.get::<Function>("load") {
                 if let Ok(safe_load) = lua.create_function(
-                    move |_, (chunk, chunkname, _mode, env): (LuaValue, Option<String>, Option<String>, Option<LuaValue>)| {
+                    move |_,
+                          (chunk, chunkname, _mode, env): (
+                        LuaValue,
+                        Option<String>,
+                        Option<String>,
+                        Option<LuaValue>,
+                    )| {
                         match env {
                             Some(e) => orig_load.call::<LuaValue>((chunk, chunkname, "t", e)),
                             None => orig_load.call::<LuaValue>((chunk, chunkname, "t")),
@@ -581,7 +639,14 @@ impl LoadedLuaModule {
                 }
             }
             if let Ok(os_tbl) = g.get::<Table>("os") {
-                for forbidden in ["execute", "remove", "rename", "tmpname", "exit", "setlocale"] {
+                for forbidden in [
+                    "execute",
+                    "remove",
+                    "rename",
+                    "tmpname",
+                    "exit",
+                    "setlocale",
+                ] {
                     let _ = os_tbl.set(forbidden, LuaValue::Nil);
                 }
                 // Restrict `os.getenv` strictly to user base dir vars (never secrets/tokens).
@@ -642,7 +707,7 @@ impl LoadedLuaModule {
             events_last: 0,
         };
 
-        if let Err(e) = loaded.init_bindings(broker, geometry, host_network_enabled) {
+        if let Err(e) = loaded.init_bindings(broker, geometry, host_network_enabled, assets) {
             loaded.record_error(format!("init_bindings failed: {e}"));
             return loaded;
         }
@@ -694,6 +759,7 @@ impl LoadedLuaModule {
         broker: Broker,
         geometry: Arc<RwLock<KeyboardGeometry>>,
         host_network_enabled: bool,
+        assets: AssetLibrary,
     ) -> mlua::Result<()> {
         let globals = self.lua.globals();
         #[cfg(feature = "host-net")]
@@ -760,11 +826,12 @@ impl LoadedLuaModule {
             // Drops this module's runtime subscription to exactly `pattern` (manifest
             // `channels.subscribes` patterns can't be dropped). Returns whether one was removed.
             let subs_ref = self.subscriptions.clone();
-            let manifest_patterns: Vec<String> = self.discovered.manifest.channels.subscribes.clone();
+            let manifest_patterns: Vec<String> =
+                self.discovered.manifest.channels.subscribes.clone();
             bus_tbl.set(
                 "unsubscribe",
                 self.lua.create_function(move |_, pattern: String| {
-                    if manifest_patterns.iter().any(|p| *p == pattern) {
+                    if manifest_patterns.contains(&pattern) {
                         return Ok(false);
                     }
                     let mut subs = subs_ref.lock().unwrap();
@@ -818,31 +885,29 @@ impl LoadedLuaModule {
             let geom_ref = geometry.clone();
             kb_tbl.set(
                 "nearest_key",
-                self.lua
-                    .create_function(move |lua, (x, y): (f32, f32)| {
-                        let g = geom_ref.read().unwrap();
-                        match g.nearest_key(x, y) {
-                            Some(k) => lua.to_value(k),
-                            None => Ok(LuaValue::Nil),
-                        }
-                    })?,
+                self.lua.create_function(move |lua, (x, y): (f32, f32)| {
+                    let g = geom_ref.read().unwrap();
+                    match g.nearest_key(x, y) {
+                        Some(k) => lua.to_value(k),
+                        None => Ok(LuaValue::Nil),
+                    }
+                })?,
             )?;
         }
         {
             let geom_ref = geometry.clone();
             kb_tbl.set(
                 "sample_sdf",
-                self.lua
-                    .create_function(move |lua, (x, y): (f32, f32)| {
-                        let g = geom_ref.read().unwrap();
-                        let s = g.sample_key_sdf(x, y);
-                        let t = lua.create_table()?;
-                        t.set("dist", s.signed_distance_px)?;
-                        t.set("nx", s.normal_x)?;
-                        t.set("ny", s.normal_y)?;
-                        t.set("key_index", s.nearest_key_index)?;
-                        Ok(t)
-                    })?,
+                self.lua.create_function(move |lua, (x, y): (f32, f32)| {
+                    let g = geom_ref.read().unwrap();
+                    let s = g.sample_key_sdf(x, y);
+                    let t = lua.create_table()?;
+                    t.set("dist", s.signed_distance_px)?;
+                    t.set("nx", s.normal_x)?;
+                    t.set("ny", s.normal_y)?;
+                    t.set("key_index", s.nearest_key_index)?;
+                    Ok(t)
+                })?,
             )?;
         }
         globals.set("keyboard", kb_tbl)?;
@@ -901,9 +966,9 @@ impl LoadedLuaModule {
                             }
                         }
                     }
-                    Ok(LuaValue::String(
-                        lua.create_string(format!("no sandboxed Lua module '{modname}'"))?,
-                    ))
+                    Ok(LuaValue::String(lua.create_string(format!(
+                        "no sandboxed Lua module '{modname}'"
+                    ))?))
                 })?;
                 let _ = searchers.set(2, confined_searcher);
                 let _ = searchers.set(3, LuaValue::Nil);
@@ -927,10 +992,21 @@ impl LoadedLuaModule {
         let cfg_clone = merged_cfg.clone();
         let cfg_base_clone = merged_cfg.clone();
 
-        mod_tbl.set("id", self.lua.create_function(move |_, ()| Ok(mod_id.clone()))?)?;
+        mod_tbl.set(
+            "id",
+            self.lua.create_function(move |_, ()| Ok(mod_id.clone()))?,
+        )?;
         mod_tbl.set(
             "dir",
             self.lua.create_function(move |_, ()| Ok(mod_dir.clone()))?,
+        )?;
+        mod_tbl.set(
+            "resolve_asset",
+            self.lua.create_function(move |_, reference: String| {
+                Ok(assets
+                    .resolve(&reference)
+                    .map(|p| p.to_string_lossy().into_owned()))
+            })?,
         )?;
         // Profile-aware `module.config()`: automatically overlays any per-profile setting
         // overrides from `profiles/active.module_overrides[mod_id]` on top of global config
@@ -960,12 +1036,19 @@ impl LoadedLuaModule {
         }
         mod_tbl.set(
             "base_config",
-            self.lua.create_function(move |lua, ()| lua.to_value(&cfg_base_clone))?,
+            self.lua
+                .create_function(move |lua, ()| lua.to_value(&cfg_base_clone))?,
         )?;
         let slot_idx = slot_pos.map(|p| p.floor() as u8);
         mod_tbl.set("slot", self.lua.create_function(move |_, ()| Ok(slot_idx))?)?;
-        mod_tbl.set("slot_pos", self.lua.create_function(move |_, ()| Ok(slot_pos))?)?;
-        mod_tbl.set("slot_span", self.lua.create_function(move |_, ()| Ok(slot_span))?)?;
+        mod_tbl.set(
+            "slot_pos",
+            self.lua.create_function(move |_, ()| Ok(slot_pos))?,
+        )?;
+        mod_tbl.set(
+            "slot_span",
+            self.lua.create_function(move |_, ()| Ok(slot_span))?,
+        )?;
         {
             let broker_slot = broker.clone();
             let my_mod_id = self.discovered.manifest.id.clone();
@@ -985,14 +1068,17 @@ impl LoadedLuaModule {
                                 .and_then(|v| v.as_array())
                                 .and_then(|arr| {
                                     arr.iter().find_map(|entry| {
-                                        let eid = entry.get("module_id").and_then(|v| v.as_str())?;
+                                        let eid =
+                                            entry.get("module_id").and_then(|v| v.as_str())?;
                                         if eid == my_mod_id {
-                                            let p = entry.get("pos").and_then(|v| v.as_f64())? as f32;
+                                            let p =
+                                                entry.get("pos").and_then(|v| v.as_f64())? as f32;
                                             let sp = entry
                                                 .get("span")
                                                 .and_then(|v| v.as_f64())
                                                 .unwrap_or(1.0)
-                                                .clamp(0.5, 4.0) as f32;
+                                                .clamp(0.5, 4.0)
+                                                as f32;
                                             Some((Some(p), sp))
                                         } else {
                                             None
@@ -1010,7 +1096,14 @@ impl LoadedLuaModule {
                     // Exact pixel rect from `dock-top-bar`'s `layout/slots/top-bar`,
                     // supporting half-slot positioning (`0.0, 0.5, 1.0, ...`) and `0.5..4.0` spans!
                     if let Some(pos) = eff_pos {
-                        let compute_rect = |hx: f32, hy: f32, hw: f32, hh: f32, count: f32, gap: f32, sw: f32| -> keyglass_bus::RectPx {
+                        let compute_rect = |hx: f32,
+                                            hy: f32,
+                                            hw: f32,
+                                            hh: f32,
+                                            count: f32,
+                                            gap: f32,
+                                            sw: f32|
+                         -> keyglass_bus::RectPx {
                             let start = pos.clamp(0.0, (count - 0.5).max(0.0));
                             let end = (start + eff_span).min(count);
                             let span = (end - start).max(0.5);
@@ -1045,14 +1138,28 @@ impl LoadedLuaModule {
                         };
 
                         if let Some(msg) = broker_slot.get_retained("layout/slots/top-bar") {
-                            let gap = msg.payload.get("gap").and_then(|v| v.as_f64()).unwrap_or(89.4) as f32;
-                            let sw = msg.payload.get("slot_w").and_then(|v| v.as_f64()).unwrap_or(408.9) as f32;
-                            let count = msg.payload.get("slot_count").and_then(|v| v.as_f64()).unwrap_or(4.0) as f32;
+                            let gap = msg
+                                .payload
+                                .get("gap")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(89.4) as f32;
+                            let sw = msg
+                                .payload
+                                .get("slot_w")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(408.9) as f32;
+                            let count = msg
+                                .payload
+                                .get("slot_count")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(4.0) as f32;
                             if let Some(hr) = msg.payload.get("header_rect") {
                                 let hx = hr.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
                                 let hy = hr.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                                let hw = hr.get("w").and_then(|v| v.as_f64()).unwrap_or(1904.0) as f32;
-                                let hh = hr.get("h").and_then(|v| v.as_f64()).unwrap_or(180.0) as f32;
+                                let hw =
+                                    hr.get("w").and_then(|v| v.as_f64()).unwrap_or(1904.0) as f32;
+                                let hh =
+                                    hr.get("h").and_then(|v| v.as_f64()).unwrap_or(180.0) as f32;
                                 return lua.to_value(&compute_rect(hx, hy, hw, hh, count, gap, sw));
                             }
                         }
@@ -1084,16 +1191,14 @@ impl LoadedLuaModule {
                             .as_deref()
                             .map(|h| parse_hex_color(h, [1.0, 1.0, 1.0, 1.0]))
                             .unwrap_or([1.0, 1.0, 1.0, 1.0]);
-                        let prof_hex = broker_col
-                            .get_retained("profiles/active")
-                            .and_then(|m| {
-                                m.payload
-                                    .get("module_overrides")
-                                    .and_then(|o| o.get(&my_id_col))
-                                    .and_then(|o| o.get(&key))
-                                    .and_then(|v| v.as_str())
-                                    .map(str::to_string)
-                            });
+                        let prof_hex = broker_col.get_retained("profiles/active").and_then(|m| {
+                            m.payload
+                                .get("module_overrides")
+                                .and_then(|o| o.get(&my_id_col))
+                                .and_then(|o| o.get(&key))
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string)
+                        });
                         let hex_opt = prof_hex
                             .as_deref()
                             .or_else(|| cfg_for_col.get(&key).and_then(|v| v.as_str()));
@@ -1165,15 +1270,21 @@ impl LoadedLuaModule {
         push_root(std::path::PathBuf::from("/home/root/keyglass/v2/modules"));
         push_root(std::path::PathBuf::from("/home/root/keyglass/shortcuts"));
         push_root(std::path::PathBuf::from("/home/root/keyglass/media"));
-        push_root(std::path::PathBuf::from("/usr/lib/keyglass/display/modules"));
-        push_root(std::path::PathBuf::from("/usr/lib/keyglass/display/shortcuts"));
+        push_root(std::path::PathBuf::from(
+            "/usr/lib/keyglass/display/modules",
+        ));
+        push_root(std::path::PathBuf::from(
+            "/usr/lib/keyglass/display/shortcuts",
+        ));
         // Host data & bundled app asset roots (explicitly NEVER `config/`!)
         if let Ok(home) = std::env::var("HOME") {
             let h = std::path::PathBuf::from(&home);
             push_root(h.join(".local/share/keyglass/v2/modules"));
             push_root(h.join(".local/share/keyglass/assets/shortcuts"));
             push_root(h.join(".local/share/keyglass/media"));
-            push_root(h.join("Applications/Keyglass Studio.app/Contents/Resources/assets/shortcuts"));
+            push_root(
+                h.join("Applications/Keyglass Studio.app/Contents/Resources/assets/shortcuts"),
+            );
             push_root(h.join("Applications/Keyglass Studio.app/Contents/Resources/modules"));
         }
         if let Ok(la) = std::env::var("LOCALAPPDATA") {
@@ -1194,13 +1305,16 @@ impl LoadedLuaModule {
         }
         let mut allowed_exact_files: Vec<std::path::PathBuf> = Vec::new();
         for f in [
-            Some(std::path::PathBuf::from("/home/root/keyglass/v2/custom_shortcuts.json")),
-            std::env::var("HOME")
-                .ok()
-                .map(|h| std::path::PathBuf::from(h).join(".local/share/keyglass/config/custom_shortcuts.json")),
-            std::env::var("LOCALAPPDATA")
-                .ok()
-                .map(|la| std::path::PathBuf::from(la).join("keyglass/config/custom_shortcuts.json")),
+            Some(std::path::PathBuf::from(
+                "/home/root/keyglass/v2/custom_shortcuts.json",
+            )),
+            std::env::var("HOME").ok().map(|h| {
+                std::path::PathBuf::from(h)
+                    .join(".local/share/keyglass/config/custom_shortcuts.json")
+            }),
+            std::env::var("LOCALAPPDATA").ok().map(|la| {
+                std::path::PathBuf::from(la).join("keyglass/config/custom_shortcuts.json")
+            }),
         ]
         .into_iter()
         .flatten()
@@ -1219,7 +1333,7 @@ impl LoadedLuaModule {
                     return None;
                 }
                 let canon = std::fs::canonicalize(raw).ok()?;
-                if roots.iter().any(|r| canon.starts_with(r)) || files.iter().any(|f| canon == *f) {
+                if roots.iter().any(|r| canon.starts_with(r)) || files.contains(&canon) {
                     Some(canon)
                 } else {
                     None
@@ -1303,7 +1417,12 @@ impl LoadedLuaModule {
                 "id",
                 self.lua.create_function(move |_, ()| {
                     Ok(b.get_retained("profiles/active")
-                        .and_then(|m| m.payload.get("profile_id").and_then(|v| v.as_str()).map(str::to_string))
+                        .and_then(|m| {
+                            m.payload
+                                .get("profile_id")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string)
+                        })
                         .unwrap_or_else(|| "default".to_string()))
                 })?,
             )?;
@@ -1314,7 +1433,12 @@ impl LoadedLuaModule {
                 "name",
                 self.lua.create_function(move |_, ()| {
                     Ok(b.get_retained("profiles/active")
-                        .and_then(|m| m.payload.get("profile_name").and_then(|v| v.as_str()).map(str::to_string))
+                        .and_then(|m| {
+                            m.payload
+                                .get("profile_name")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string)
+                        })
                         .unwrap_or_else(|| "Default".to_string()))
                 })?,
             )?;
@@ -1351,8 +1475,7 @@ impl LoadedLuaModule {
                         .and_then(|m| m.payload.get("tags").and_then(|v| v.as_array()).cloned())
                         .map(|arr| {
                             arr.iter().any(|v| {
-                                v.as_str()
-                                    .is_some_and(|s| s.eq_ignore_ascii_case(&needle))
+                                v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(&needle))
                             })
                         })
                         .unwrap_or(false);
@@ -1382,19 +1505,21 @@ impl LoadedLuaModule {
             let my_id = self.discovered.manifest.id.clone();
             prof_tbl.set(
                 "data",
-                self.lua.create_function(move |lua, (key, fallback): (String, Option<LuaValue>)| {
-                    if let Some(msg) = b.get_retained("profiles/active") {
-                        if let Some(val) = msg
-                            .payload
-                            .get("module_overrides")
-                            .and_then(|m| m.get(&my_id))
-                            .and_then(|m| m.get(&key))
-                        {
-                            return lua.to_value(val);
+                self.lua.create_function(
+                    move |lua, (key, fallback): (String, Option<LuaValue>)| {
+                        if let Some(msg) = b.get_retained("profiles/active") {
+                            if let Some(val) = msg
+                                .payload
+                                .get("module_overrides")
+                                .and_then(|m| m.get(&my_id))
+                                .and_then(|m| m.get(&key))
+                            {
+                                return lua.to_value(val);
+                            }
                         }
-                    }
-                    Ok(fallback.unwrap_or(LuaValue::Nil))
-                })?,
+                        Ok(fallback.unwrap_or(LuaValue::Nil))
+                    },
+                )?,
             )?;
         }
         globals.set("profile", prof_tbl)?;
@@ -1431,6 +1556,7 @@ pub struct RuntimeModuleStatus {
 /// Manages all enabled Lua visual/reactive modules, pumping bus events, hot-reloading changed
 /// scripts, and producing a unified `FrameScene` for the GPU compositor each frame.
 pub struct ModuleRuntime {
+    assets: AssetLibrary,
     broker: Broker,
     geometry: Arc<RwLock<KeyboardGeometry>>,
     modules: BTreeMap<String, LoadedLuaModule>,
@@ -1449,6 +1575,7 @@ impl ModuleRuntime {
         Self {
             broker,
             geometry: Arc::new(RwLock::new(geometry)),
+            assets: AssetLibrary::default(),
             modules: BTreeMap::new(),
             host_network_enabled: false,
             elapsed_sec: 0.0,
@@ -1468,15 +1595,21 @@ impl ModuleRuntime {
         self
     }
 
+    /// The media library used for `media://` references, selected by the runtime's owner.
+    pub fn with_media_dir(mut self, dir: PathBuf) -> Self {
+        self.assets.media = Some(dir);
+        self
+    }
+
     pub fn geometry(&self) -> KeyboardGeometry {
         self.geometry.read().unwrap().clone()
     }
 
     /// Returns true if any healthy loaded module declares the given capability role in `provides`.
     pub fn has_role(&self, role: &str) -> bool {
-        self.modules.values().any(|m| {
-            m.healthy && m.discovered.manifest.provides.iter().any(|r| r == role)
-        })
+        self.modules
+            .values()
+            .any(|m| m.healthy && m.discovered.manifest.provides.iter().any(|r| r == role))
     }
 
     /// Returns true if a specific module ID is currently loaded and healthy.
@@ -1502,6 +1635,10 @@ impl ModuleRuntime {
         discovered: &BTreeMap<String, DiscoveredModule>,
         states: &BTreeMap<String, ModuleInstanceState>,
     ) {
+        *self.assets.modules.write().unwrap() = discovered
+            .iter()
+            .map(|(id, dm)| (id.clone(), dm.path.clone()))
+            .collect();
         // Remove disabled or deleted modules and purge their Erlang/MQTT LWT retained claims!
         let keep_ids: Vec<String> = discovered
             .keys()
@@ -1545,6 +1682,7 @@ impl ModuleRuntime {
                     self.broker.clone(),
                     self.geometry.clone(),
                     self.host_network_enabled,
+                    self.assets.clone(),
                 );
                 self.modules.insert(id, loaded);
             }
@@ -1607,6 +1745,7 @@ impl ModuleRuntime {
                     self.broker.clone(),
                     self.geometry.clone(),
                     self.host_network_enabled,
+                    self.assets.clone(),
                 );
                 self.modules.insert(id.clone(), loaded);
                 reloaded.push(id);
@@ -1629,6 +1768,7 @@ impl ModuleRuntime {
                 self.broker.clone(),
                 self.geometry.clone(),
                 self.host_network_enabled,
+                self.assets.clone(),
             );
             self.modules.insert(id.to_string(), loaded);
             true
@@ -1660,7 +1800,12 @@ impl ModuleRuntime {
             };
             loaded.events_last = events.len() as u32;
             if !events.is_empty() {
-                if loaded.discovered.manifest.stages.contains(&CompositorStage::Tile) {
+                if loaded
+                    .discovered
+                    .manifest
+                    .stages
+                    .contains(&CompositorStage::Tile)
+                {
                     self.tiles_dirty = true;
                 }
                 if let Ok(on_event) = loaded.lua.globals().get::<Function>("on_event") {
@@ -1736,7 +1881,10 @@ impl ModuleRuntime {
         ];
 
         let cur_ctx_seq = (
-            self.broker.get_retained("profiles/active").map(|m| m.seq).unwrap_or(0),
+            self.broker
+                .get_retained("profiles/active")
+                .map(|m| m.seq)
+                .unwrap_or(0),
             self.broker
                 .get_retained("layout/top_bar/context_override")
                 .map(|m| m.seq)
@@ -1761,7 +1909,8 @@ impl ModuleRuntime {
                 if self.cached_tile_top_fade > s.top_fade {
                     s.top_fade = self.cached_tile_top_fade;
                 }
-                s.stream_overlays.extend(self.cached_tile_streams.iter().cloned());
+                s.stream_overlays
+                    .extend(self.cached_tile_streams.iter().cloned());
                 continue;
             }
             let stage_name = match stage {
@@ -1840,7 +1989,11 @@ impl ModuleRuntime {
                 s
             })
             .collect();
-        out.sort_by(|a, b| b.max_us.cmp(&a.max_us).then_with(|| b.avg_us.cmp(&a.avg_us)));
+        out.sort_by(|a, b| {
+            b.max_us
+                .cmp(&a.max_us)
+                .then_with(|| b.avg_us.cmp(&a.avg_us))
+        });
         out
     }
 
@@ -1864,5 +2017,18 @@ impl ModuleRuntime {
             .get(id)
             .map(|m| m.logs.snapshot())
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod hex_color_tests {
+    use super::parse_hex_color;
+
+    #[test]
+    fn a_non_ascii_colour_falls_back_instead_of_panicking() {
+        let fb = [0.1, 0.2, 0.3, 1.0];
+        assert_eq!(parse_hex_color("#ééé", fb), fb);
+        assert_eq!(parse_hex_color("#ff00€", fb), fb);
+        assert_eq!(parse_hex_color("#ff0000", fb), [1.0, 0.0, 0.0, 1.0]);
     }
 }

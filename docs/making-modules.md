@@ -256,6 +256,7 @@ local mathx = require("lib.mathx")
 
 - **`module.id()`** → module ID string.
 - **`module.dir()`** → absolute path to this module’s folder on disk.
+- **`module.resolve_asset(reference)`** → local absolute path to an existing file, or `nil` when unavailable. Publish portable references (`module://my-module/icons/play.png` or `media://portrait.png`) on the bus; resolve them where you draw, **not** on the publishing host. The runtime uses the selected module tier and the local media library. Use `/` separators on every OS; absolute paths and `..` are not URI components.
 - **`module.config()`** → table of merged manifest defaults + user setting overrides.
 - **`module.color(key, fallback_hex)`** → `{ r, g, b, a }` in `0.0..1.0` parsed from a `#rrggbb` setting.
 - **`module.slot()` / `module.slot_pos()` / `module.slot_span()`** → assigned slot info (`nil` if unplaced).
@@ -340,7 +341,7 @@ function on_init()
         key = "KC_F1",                       -- keycode name or physical index 0..84
         when = { app = "obs,zoom" },         -- optional app/profile/layer/fn predicate
         label = "Mute",
-        icon = "mic",                        -- built-in vector icon, or `image = "icons/mute.png"`
+        icon = "mic",                        -- built-in vector icon, or `image = "module://my-macros/icons/mute.png"`
         color = "#ff5c7c",
       },
       {
@@ -356,6 +357,8 @@ end
 ```
 
 When your module is disabled or crashes, Keyglass’s Last-Will cleanup (`purge_origin`) removes `keys/providers/my-macros` automatically so keys revert cleanly.
+
+To follow the **binding** instead of decorating a fixed position, use `{ binding = 0x06, key = "KC_C", mods = 1, label = "Copy" }`. `binding` is a numeric resolved QMK keycode; all positions currently sending it match, even on a remapped or transparent layer. `key` supplies a name for legacy maps or an offline preview.
 
 Besides `label`, `icon`/`image` and `color`, a rule can carry extra detail. All of it is centered on the key or inset from its edge, because anything at a keycap's edge makes parallax and viewing-angle offsets obvious.
 
@@ -408,11 +411,16 @@ end
 
 Declare `host = "host/worker.py"` in `[entrypoints]`. Keyglass starts your process automatically when the module is enabled and restarts it if its settings change, injecting:
 
-- `KEYGLASS_BUS_URL` — local daemon URL (e.g. `https://127.0.0.1:52323`)
+- `KEYGLASS_BUS_URL` — local daemon URL for the bus (`http://127.0.0.1:52324`)
+- `KEYGLASS_BUS_TOKEN` — bearer token for `KEYGLASS_BUS_URL`
 - `KEYGLASS_CONFIG_JSON` — JSON object of the module’s current settings
 - `KEYGLASS_MODULE_ID` / `KEYGLASS_MODULE_DIR`
+- `KEYGLASS_MODULE_DATA_DIR` — `<module dir>/data`, kept across updates: put the module's own user data here
+- `KEYGLASS_DATA_DIR` — Keyglass's data folder on this computer (don't hard-code `~/.local/share/keyglass`; it differs per OS)
+- `KEYGLASS_FFMPEG` — the FFmpeg bundled with Keyglass, when present; use it before looking on `PATH`
+- `PATH` — your session's PATH plus the usual package-manager folders (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`), because a daemon started at login otherwise gets a minimal one. Find other tools (`python3`, `node`, `yt-dlp`) through it, and print what to install when one is missing.
 
-Your script can publish to the bus (`POST /v2/bus/pub`), subscribe to keyboard events (`GET /v2/bus/events?pattern=input/keys/event` or `WS /v2/bus/ws`), or stream live hardware-decoded video straight to the keyboard via `POST /v2/streams/<name>` (`Content-Type: video/h264` chunked Annex-B, or `Content-Type: image/jpeg`). Anything printed to stdout/stderr appears in Studio’s live module log viewer.
+Your script can publish to the bus (`POST /v2/bus/pub`), subscribe to bus events (`GET /v2/bus/events` or `WS /v2/bus/ws`), or stream live hardware-decoded video straight to the keyboard via `POST /v2/streams/<name>` (`Content-Type: video/h264` chunked Annex-B, or `Content-Type: image/jpeg`). Anything printed to stdout/stderr appears in Studio’s live module log viewer.
 
 ---
 
@@ -421,9 +429,10 @@ Your script can publish to the bus (`POST /v2/bus/pub`), subscribe to keyboard e
 | Topic | Retained | Payload Shape |
 |---|---|---|
 | `input/keys/event` | No | `{ key_index, kind: "press"\|"release", x_px, y_px, w_px, h_px, row, col, depth_um, velocity_um_s }`; `x_px, y_px` is where the key appears (parallax-corrected center) |
-| `input/keys/analog` | No | `{ timestamp_ms, samples: [{ key_index, depth_um, velocity_um_s, x_px, y_px }] }` |
+| `input/keys/analog` | No | `{ timestamp_ms, samples: [{ key_index, depth_um, velocity_um_s, depth_norm, velocity_norm, x_px, y_px }] }` — `depth_norm` is 0..1 of full travel, `velocity_norm` is -1..1 (positive pressing) |
 | `keyboard/state` | Yes | `{ caps_lock, num_lock, scroll_lock, active_layer_bitfield, idle_ms }` |
 | `keyboard/keymap` | Yes | Active hardware keymap layers & `keyActions` |
+| `host/app/shortcuts` | Yes | Active host pack with `overlays: [{ keyCode, usage, mods, label, icon }]`. `usage` is the USB keyboard usage; older hosts may send just `keyCode`. |
 | `host/app/active` | Yes | `{ app_id, process_name, window_title, profile_index, profile_id, profile_name }` |
 | `host/system/metrics` | Yes | `{ cpu_percent, gpu_percent, memory_used_gb, memory_total_gb, vram_used_gb, net_up, net_down }` |
 | `host/weather/current` | Yes | `{ city, temp, high, low, condition, is_day, aqi, sunrise, sunset, hourly: [...] }` |

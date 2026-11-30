@@ -1,6 +1,6 @@
 # OSD Toast & Volume HUD
 
-`v2.0.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.0.1` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![OSD Toast & Volume HUD preview](preview.png)
 
@@ -24,4 +24,4 @@ Bind any of these actions to a physical key in **Keyglass Studio → QMK Keymap 
 
 ## Installing & Customizing
 
-- Ships built into **Keyglass Studio**. Toggle it under **Manage Modules**, or click **Fork to Local** to customize its code under `~/.local/share/keyglass/v2/modules/local/`.
+- Ships built into **Keyglass Studio**. Toggle it under **Manage Modules**, or click **Fork to Local** to create an editable copy in the local module library.

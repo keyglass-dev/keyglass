@@ -22,7 +22,7 @@ impl Display {
         let registry = ModuleRegistry::new(modules, PathBuf::new(), PathBuf::new(), PathBuf::new());
         let mut runtime =
             ModuleRuntime::new(bus.clone(), KeyboardGeometry::build(FrameLayout::Ansi));
-        let states = ["keys-keymap", "keys-renderer"].map(|id| {
+        let states = ["keys-keymap", "keys-renderer", "keys-shortcuts"].map(|id| {
             (
                 id.to_owned(),
                 ModuleInstanceState {
@@ -180,4 +180,68 @@ fn layer_keys_keep_their_operation_as_well_as_their_target() {
     {
         assert_eq!(display.face(key as u16)["label"], label);
     }
+}
+
+#[test]
+fn shortcuts_and_caps_badges_follow_the_resolved_keys_not_their_factory_positions() {
+    let bus = Broker::new("fixture");
+    retained(
+        &bus,
+        "host/connection",
+        json!({"connected":true,"host_platform":"linux"}),
+    );
+    retained(&bus, "host/app/active", json!({"app_id":"example.editor"}));
+    retained(
+        &bus,
+        "host/app/shortcuts",
+        json!({"app":"example.editor", "overlays":[{"keyCode":"KC_C", "usage":6,"mods":1,"label":"Clip"}]}),
+    );
+    retained(
+        &bus,
+        "keyboard/state",
+        json!({"qmk_state_valid":true,"effective_mods":1,"caps_lock":true}),
+    );
+    retained(
+        &bus,
+        "keyboard/resolved_keys",
+        json!({"keys":[{"keycode":6},{"keycode":6},{"keycode":0x39}]}),
+    );
+    let mut display = Display::start(bus.clone());
+    assert_eq!(display.face(0)["label"], "Clip");
+    assert_eq!(display.face(1)["label"], "Clip");
+    assert!(display.face(2)["corners"]["tr"]["dot"] == true);
+    assert!(display.face(63)["label"].is_null()); // factory C now types something else
+    retained(&bus, "host/app/active", json!({"app_id":"elsewhere"}));
+    assert_eq!(display.face(0)["label"], "c");
+    retained(
+        &bus,
+        "keyboard/resolved_keys",
+        json!({"keys":[{"keycode":0x39},{"keycode":4}]}),
+    );
+    assert!(display.face(0)["corners"]["tr"]["dot"] == true);
+    assert!(display.face(2)["corners"].is_null());
+}
+
+#[test]
+fn custom_position_names_still_follow_the_layer_zero_map() {
+    let bus = Broker::new("fixture");
+    retained(
+        &bus,
+        "keyboard/keymap",
+        json!({"layers":[{"keyActions":[{"keyCode":"KC_B"},{"keyCode":"KC_A"}]}]}),
+    );
+    retained(
+        &bus,
+        "keys/providers/custom-example",
+        json!({"priority":100,"rules":[{"key":"KC_A","label":"Named position"}]}),
+    );
+    let mut display = Display::start(bus.clone());
+    assert_eq!(display.face(1)["label"], "Named position");
+    retained(
+        &bus,
+        "keyboard/keymap",
+        json!({"layers":[{"keyActions":[{"keyCode":"KC_A"},{"keyCode":"KC_B"}]}]}),
+    );
+    assert_eq!(display.face(0)["label"], "Named position");
+    assert_eq!(display.face(1)["label"], "b");
 }

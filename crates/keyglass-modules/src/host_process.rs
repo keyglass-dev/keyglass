@@ -18,6 +18,7 @@ use crate::registry::{DiscoveredModule, ModuleInstanceState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -81,6 +82,7 @@ struct RunningHostModule {
 pub struct HostProcessManager {
     bus_url: String,
     bus_token: Option<String>,
+    data_dir: Option<PathBuf>,
     running: BTreeMap<String, RunningHostModule>,
     failures: BTreeMap<String, String>,
 }
@@ -90,6 +92,7 @@ impl HostProcessManager {
         Self {
             bus_url: bus_url.into(),
             bus_token: None,
+            data_dir: None,
             running: BTreeMap::new(),
             failures: BTreeMap::new(),
         }
@@ -97,6 +100,12 @@ impl HostProcessManager {
 
     pub fn with_bus_token(mut self, token: Option<String>) -> Self {
         self.bus_token = token.filter(|t| !t.trim().is_empty());
+        self
+    }
+
+    /// keyglassd's data root, handed to helpers as `KEYGLASS_DATA_DIR`.
+    pub fn with_data_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.data_dir = Some(dir.into());
         self
     }
 
@@ -121,7 +130,9 @@ impl HostProcessManager {
         let code_sig = format!(
             "{}@{:?}",
             discovered.manifest.version,
-            std::fs::metadata(&entry_path).and_then(|m| m.modified()).ok()
+            std::fs::metadata(&entry_path)
+                .and_then(|m| m.modified())
+                .ok()
         );
 
         // Keep an already-running host process alive when its config and code are unchanged.
@@ -152,6 +163,16 @@ impl HostProcessManager {
             .stderr(Stdio::piped());
         if let Some(tok) = &self.bus_token {
             cmd.env("KEYGLASS_BUS_TOKEN", tok);
+        }
+        cmd.env("KEYGLASS_MODULE_DATA_DIR", discovered.path.join("data"));
+        if let Some(dir) = &self.data_dir {
+            cmd.env("KEYGLASS_DATA_DIR", dir);
+        }
+        if let Some(ffmpeg) = helper_ffmpeg() {
+            cmd.env("KEYGLASS_FFMPEG", ffmpeg);
+        }
+        if let Some(path) = helper_path(std::env::var_os("PATH"), std::env::var_os("HOME")) {
+            cmd.env("PATH", path);
         }
 
         #[cfg(unix)]
@@ -307,6 +328,52 @@ fn kill_child_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// The FFmpeg helpers should use: `KEYGLASS_HOST_FFMPEG`, else the `keyglass-ffmpeg` installed
+/// next to keyglassd.
+fn helper_ffmpeg() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("KEYGLASS_HOST_FFMPEG").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let name = if cfg!(windows) {
+        "keyglass-ffmpeg.exe"
+    } else {
+        "keyglass-ffmpeg"
+    };
+    let p = std::env::current_exe().ok()?.parent()?.join(name);
+    p.is_file().then_some(p)
+}
+
+/// The PATH helpers run with. A daemon started by launchd or systemd gets a minimal PATH
+/// without the usual package-manager directories, so tools users installed (python3, node,
+/// yt-dlp) would not be found; those directories are appended when missing.
+pub fn helper_path(
+    current: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<std::ffi::OsString> {
+    if cfg!(windows) {
+        return None;
+    }
+    let mut dirs: Vec<PathBuf> = current
+        .as_ref()
+        .map(|p| std::env::split_paths(p).collect())
+        .unwrap_or_default();
+    let mut extra = vec![
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/bin"),
+    ];
+    if let Some(h) = home.filter(|h| !h.is_empty()) {
+        extra.push(PathBuf::from(h).join(".local/bin"));
+    }
+    for d in extra {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    std::env::join_paths(dirs).ok()
+}
+
 fn build_host_command(entry: &std::path::Path) -> Command {
     let ext = entry
         .extension()
@@ -363,4 +430,47 @@ fn spawn_log_reader<R: std::io::Read + Send + 'static>(
             });
         }
     });
+}
+
+#[cfg(all(test, unix))]
+mod helper_env_tests {
+    use super::helper_path;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_launchd_minimal_path_gains_the_usual_tool_directories_without_duplicates() {
+        let out = helper_path(
+            Some(OsString::from("/usr/bin:/bin:/usr/sbin:/sbin")),
+            Some(OsString::from("/Users/someone")),
+        )
+        .unwrap();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&out).collect();
+        assert_eq!(
+            dirs[..4],
+            [
+                PathBuf::from("/usr/bin"),
+                "/bin".into(),
+                "/usr/sbin".into(),
+                "/sbin".into()
+            ]
+        );
+        for want in [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/Users/someone/.local/bin",
+        ] {
+            assert_eq!(
+                dirs.iter().filter(|d| **d == PathBuf::from(want)).count(),
+                1,
+                "{want}"
+            );
+        }
+        assert_eq!(
+            dirs.iter()
+                .filter(|d| **d == PathBuf::from("/usr/bin"))
+                .count(),
+            1
+        );
+    }
 }

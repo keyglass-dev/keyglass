@@ -1,10 +1,10 @@
 # App & OS Shortcuts
 
-`v2.0.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.1.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![App & OS Shortcuts preview](preview.png)
 
-Classic v1 dynamic shortcut icons (Copy, Paste, Cut, Undo, Save, Find, plus active-app shortcut packs) when holding Cmd/Ctrl/Alt
+When you hold the modifiers of a single-stroke shortcut, its label appears on the keys that type it on the current layer. These are hints, not extra key bindings. Studio edits, active profiles, and app matching are resolved once by keyglassd and delivered over `host/app/shortcuts`; no pack directories or helper programs are needed. Without an active pack the module can show common shortcuts for the last known OS. Without OS information it does not guess.
 
 ## Settings
 
@@ -16,4 +16,4 @@ Classic v1 dynamic shortcut icons (Copy, Paste, Cut, Undo, Save, Find, plus acti
 
 ## Installing & Customizing
 
-- Ships built into **Keyglass Studio**. Toggle it under **Manage Modules**, or click **Fork to Local** to customize its code under `~/.local/share/keyglass/v2/modules/local/`.
+- Ships built into **Keyglass Studio**. Toggle it under **Manage Modules**, or click **Fork to Local** to create an editable copy in the local module library.

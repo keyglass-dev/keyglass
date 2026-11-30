@@ -222,7 +222,10 @@ fn roles_dependencies_lua_require_archive_install_update_uninstall_and_rich_pres
     let forked = reg
         .fork_module("keys-renderer", "my-custom-keys", Some("My Custom Keys"))
         .expect("fork keys-renderer");
-    assert!(forked.manifest.provides.contains(&"keys_renderer".to_string()));
+    assert!(forked
+        .manifest
+        .provides
+        .contains(&"keys_renderer".to_string()));
 
     let broker = Broker::new("test");
     let geom = KeyboardGeometry::build(FrameLayout::Ansi);
@@ -392,10 +395,8 @@ fn all_bundled_modules_pass_sandboxed_runtime_contract_validation() {
 
 #[test]
 fn host_process_manager_reports_missing_crashed_and_cleans_up_on_drop() {
-    let tmp = std::env::temp_dir().join(format!(
-        "keyglass-host-sup-{}",
-        keyglass_bus::now_unix_ms()
-    ));
+    let tmp =
+        std::env::temp_dir().join(format!("keyglass-host-sup-{}", keyglass_bus::now_unix_ms()));
     let mod_dir = tmp.join("mod-host-test");
     std::fs::create_dir_all(&mod_dir).unwrap();
 
@@ -470,7 +471,10 @@ host = "missing.sh"
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        assert!(!alive, "child process {pid} leaked after HostProcessManager drop");
+        assert!(
+            !alive,
+            "child process {pid} leaked after HostProcessManager drop"
+        );
     }
 
     let _ = std::fs::remove_dir_all(&tmp);
@@ -493,8 +497,20 @@ fn module_registry_blocks_path_traversal_on_uninstall_fork_and_scaffold() {
         tmp.join("v2/state.json"),
     );
 
-    for bad_id in ["", ".", "..", "../../..", "../escape", "foo/bar", "a\\b", "BadCaps"] {
-        assert!(reg.uninstall_module(bad_id).is_err(), "uninstall({bad_id:?}) must fail");
+    for bad_id in [
+        "",
+        ".",
+        "..",
+        "../../..",
+        "../escape",
+        "foo/bar",
+        "a\\b",
+        "BadCaps",
+    ] {
+        assert!(
+            reg.uninstall_module(bad_id).is_err(),
+            "uninstall({bad_id:?}) must fail"
+        );
         assert!(
             reg.scaffold_local(bad_id, keyglass_modules::ModuleCategory::Widget, None)
                 .is_err(),
@@ -505,7 +521,10 @@ fn module_registry_blocks_path_traversal_on_uninstall_fork_and_scaffold() {
             "fork({bad_id:?}) must fail"
         );
     }
-    assert!(sentinel.is_file(), "sentinel outside modules dir must never be deleted");
+    assert!(
+        sentinel.is_file(),
+        "sentinel outside modules dir must never be deleted"
+    );
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -535,7 +554,10 @@ script = "script.lua"
     .unwrap();
     std::fs::write(
         exec_dir.join("script.lua"),
-        format!("function on_init() os.execute('touch {}') end\n", pwn_file.display()),
+        format!(
+            "function on_init() os.execute('touch {}') end\n",
+            pwn_file.display()
+        ),
     )
     .unwrap();
 
@@ -587,7 +609,10 @@ script = "script.lua"
     let _ = rt.step_frame(0.016, 1000);
     let elapsed = t0.elapsed();
 
-    assert!(!pwn_file.exists(), "os.execute must be stripped from Lua sandbox");
+    assert!(
+        !pwn_file.exists(),
+        "os.execute must be stripped from Lua sandbox"
+    );
     assert!(
         elapsed < std::time::Duration::from_secs(2),
         "infinite loop must be aborted by watchdog quickly, took {elapsed:?}"
@@ -690,7 +715,10 @@ end
 
     // 1. Default profile: base config dimming=0.2, placed at slot 0
     let _ = rt.step_frame(0.016, 1000);
-    let obs1 = broker.get_retained("test/profile-observed").unwrap().payload;
+    let obs1 = broker
+        .get_retained("test/profile-observed")
+        .unwrap()
+        .payload;
     assert_eq!(obs1["profile_id"], "default");
     assert_eq!(obs1["dimming"], 0.2);
     assert_eq!(obs1["has_slot"], true);
@@ -720,7 +748,10 @@ end
         PublishOptions::retained(),
     );
     let _ = rt.step_frame(0.016, 1016);
-    let obs2 = broker.get_retained("test/profile-observed").unwrap().payload;
+    let obs2 = broker
+        .get_retained("test/profile-observed")
+        .unwrap()
+        .payload;
     assert_eq!(obs2["profile_id"], "coding");
     assert_eq!(obs2["has_dev_tag"], true);
     assert_eq!(obs2["dimming"], 0.65);
@@ -738,7 +769,10 @@ end
         PublishOptions::retained(),
     );
     let _ = rt.step_frame(0.016, 1032);
-    let obs3 = broker.get_retained("test/profile-observed").unwrap().payload;
+    let obs3 = broker
+        .get_retained("test/profile-observed")
+        .unwrap()
+        .payload;
     assert_eq!(obs3["has_slot"], false);
 
     let _ = std::fs::remove_dir_all(&tmp);
@@ -780,7 +814,11 @@ publishes = []
 "#,
     )
     .unwrap();
-    std::fs::write(old_up.join("script.lua"), "function on_render(ctx, stage) end\n").unwrap();
+    std::fs::write(
+        old_up.join("script.lua"),
+        "function on_render(ctx, stage) end\n",
+    )
+    .unwrap();
 
     std::fs::write(
         new_up.join("module.toml"),
@@ -802,7 +840,11 @@ publishes = []
 "#,
     )
     .unwrap();
-    std::fs::write(new_up.join("script.lua"), "function on_render(ctx, stage) end\n").unwrap();
+    std::fs::write(
+        new_up.join("script.lua"),
+        "function on_render(ctx, stage) end\n",
+    )
+    .unwrap();
 
     let reg = ModuleRegistry::new(
         tmp.join("bundled"),
@@ -859,7 +901,10 @@ publishes = []
     let u = &updates[0];
     assert!(u.deprecated);
     assert_eq!(u.replaced_by.as_deref(), Some("widget-new-name"));
-    assert_eq!(u.moved_to.as_deref(), Some(new_up.to_string_lossy().as_ref()));
+    assert_eq!(
+        u.moved_to.as_deref(),
+        Some(new_up.to_string_lossy().as_ref())
+    );
 
     // 3. Migrate via staged snapshot -> new module installed, old removed, user config & slot preserved!
     let staged = keyglass_modules::stage_module_source(
@@ -963,14 +1008,20 @@ end
         },
     )]);
     rt.sync_modules(&discovered, &states);
-    let obs0 = broker.get_retained("test/parallax-observed").unwrap().payload;
+    let obs0 = broker
+        .get_retained("test/parallax-observed")
+        .unwrap()
+        .payload;
     assert_eq!(obs0["dx"], json!(0.0));
 
     // Apply live optical parallax WITHOUT reloading the Lua module!
     geom.apply_parallax(false, 0.0, 0.0, 425.0, 8.0, 12.5, -18.25);
     rt.update_geometry(geom);
     let _ = rt.step_frame(0.016, 100);
-    let obs1 = broker.get_retained("test/parallax-observed").unwrap().payload;
+    let obs1 = broker
+        .get_retained("test/parallax-observed")
+        .unwrap()
+        .payload;
     assert!((obs1["dx"].as_f64().unwrap() - 12.5).abs() < 0.01);
     assert!((obs1["dy"].as_f64().unwrap() - (-18.25)).abs() < 0.01);
     assert!((obs1["vr_x"].as_f64().unwrap() - (orig_x as f64 + 12.5)).abs() < 0.01);
@@ -1058,14 +1109,39 @@ end
     rt.sync_modules(&discovered, &states);
     let res = broker
         .get_retained("test/sec")
-        .unwrap_or_else(|| panic!("no test/sec published; discovered={:?} statuses={:?}", discovered.keys().collect::<Vec<_>>(), rt.statuses()))
+        .unwrap_or_else(|| {
+            panic!(
+                "no test/sec published; discovered={:?} statuses={:?}",
+                discovered.keys().collect::<Vec<_>>(),
+                rt.statuses()
+            )
+        })
         .payload;
     assert_eq!(res["own"], json!("ALLOWED_OWN_FILE"));
-    assert!(res["outside"].is_null(), "must block fs.read_text outside allowed roots");
-    assert_eq!(res["outside_exists"], json!(false), "must block fs.exists outside allowed roots");
-    assert_eq!(res["bc_ok"], json!(false), "must block binary Lua bytecode in load()");
-    assert_eq!(res["has_c_searcher"], json!(false), "must strip C searchers [3]/[4]");
-    assert_eq!(res["has_loadlib"], json!(false), "must strip package.loadlib");
+    assert!(
+        res["outside"].is_null(),
+        "must block fs.read_text outside allowed roots"
+    );
+    assert_eq!(
+        res["outside_exists"],
+        json!(false),
+        "must block fs.exists outside allowed roots"
+    );
+    assert_eq!(
+        res["bc_ok"],
+        json!(false),
+        "must block binary Lua bytecode in load()"
+    );
+    assert_eq!(
+        res["has_c_searcher"],
+        json!(false),
+        "must strip C searchers [3]/[4]"
+    );
+    assert_eq!(
+        res["has_loadlib"],
+        json!(false),
+        "must strip package.loadlib"
+    );
     assert_eq!(res["has_path_env"], json!(false), "must restrict os.getenv");
     assert_eq!(res["cpath"], json!(""), "package.cpath must be empty");
 
@@ -1211,7 +1287,9 @@ end
     // Disclosure check
     let disc = keyglass_modules::inspect_module_dir(&with_net_dir).unwrap();
     assert!(
-        disc.warnings.iter().any(|w| w.contains("outbound host network")),
+        disc.warnings
+            .iter()
+            .any(|w| w.contains("outbound host network")),
         "expected outbound host network disclosure warning, got: {:?}",
         disc.warnings
     );
@@ -1222,12 +1300,27 @@ end
         .with_host_network(true);
     let discovered = reg.discover();
     let states = BTreeMap::from([
-        ("no-net".into(), ModuleInstanceState { enabled: true, ..Default::default() }),
-        ("with-net".into(), ModuleInstanceState { enabled: true, ..Default::default() }),
+        (
+            "no-net".into(),
+            ModuleInstanceState {
+                enabled: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "with-net".into(),
+            ModuleInstanceState {
+                enabled: true,
+                ..Default::default()
+            },
+        ),
     ]);
     rt.sync_modules(&discovered, &states);
 
-    assert_eq!(broker.get_retained("test/no-net").unwrap().payload["has_net"], json!(false));
+    assert_eq!(
+        broker.get_retained("test/no-net").unwrap().payload["has_net"],
+        json!(false)
+    );
     for i in 0..40 {
         rt.step_frame(0.016, 100 + i * 16);
         if broker
@@ -1241,7 +1334,11 @@ end
     let res = broker.get_retained("test/with-net").unwrap().payload;
     assert_eq!(res["connected"], json!(true), "tcp_connect failed: {res}");
     assert_eq!(res["sent"], json!(8));
-    assert_eq!(res["echo_match"], json!(true), "binary TCP roundtrip mismatch: {res}");
+    assert_eq!(
+        res["echo_match"],
+        json!(true),
+        "binary TCP roundtrip mismatch: {res}"
+    );
     assert_eq!(res["http_ok"], json!(true), "http failed: {res}");
     assert_eq!(res["http_status"], json!(200));
     assert_eq!(res["http_body"], json!("{\"pong\":true}"));
@@ -1267,7 +1364,8 @@ end
 /// validation and called out in the install disclosure.
 #[test]
 fn a_module_cannot_tie_a_feature_to_a_physical_key_outside_the_keymap() {
-    let tmp = std::env::temp_dir().join(format!("keyglass-keybind-{}", keyglass_bus::now_unix_ms()));
+    let tmp =
+        std::env::temp_dir().join(format!("keyglass-keybind-{}", keyglass_bus::now_unix_ms()));
     let dir = tmp.join("peeky");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -1294,18 +1392,102 @@ default = 13
 "#,
     )
     .unwrap();
-    std::fs::write(dir.join("script.lua"), "function on_event(topic, payload) end\n").unwrap();
+    std::fs::write(
+        dir.join("script.lua"),
+        "function on_event(topic, payload) end\n",
+    )
+    .unwrap();
 
     let manifest = keyglass_modules::ModuleManifest::load_from_dir(&dir).expect("manifest parses");
-    let dm = keyglass_modules::DiscoveredModule { manifest, tier: ModuleTier::Local, path: dir.clone() };
-    let errs = keyglass_modules::validate_module_behavior(&dm).expect_err("key-bound feature must be refused");
-    assert!(errs.iter().any(|e| e.contains("trigger_key") && e.contains("[[actions]]")), "{errs:?}");
+    let dm = keyglass_modules::DiscoveredModule {
+        manifest,
+        tier: ModuleTier::Local,
+        path: dir.clone(),
+    };
+    let errs = keyglass_modules::validate_module_behavior(&dm)
+        .expect_err("key-bound feature must be refused");
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("trigger_key") && e.contains("[[actions]]")),
+        "{errs:?}"
+    );
 
     let report = keyglass_modules::inspect_module_dir(&dir).expect("disclosure");
     assert!(
-        report.warnings.iter().any(|w| w.contains("physical key outside your keymap") && w.contains("trigger_key")),
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("physical key outside your keymap") && w.contains("trigger_key")),
         "{:?}",
         report.warnings
     );
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn gamepad_profiles_tune_the_controller_without_selecting_a_keyboard_layer() {
+    let registry = ModuleRegistry::new(
+        repo_bundled_modules(),
+        PathBuf::new(),
+        PathBuf::new(),
+        PathBuf::new(),
+    );
+    let bus = Broker::new("gamepad-test");
+    let mut rt = ModuleRuntime::new(bus.clone(), KeyboardGeometry::build(FrameLayout::Ansi));
+    let mut config = BTreeMap::new();
+    config.insert("mode".into(), json!("xinput")); // the old reserved mode always enumerated HID
+    config.insert("linked_apps".into(), json!("my-game"));
+    config.insert("linked_layer".into(), json!(2));
+    bus.publish(
+        "host/app/active",
+        json!({"process_name":"my-game"}),
+        PublishOptions::retained(),
+    )
+    .unwrap();
+    bus.publish(
+        "keyboard/layer_override",
+        json!({"layer":5}),
+        PublishOptions::retained(),
+    )
+    .unwrap();
+    rt.sync_modules(
+        &registry.discover(),
+        &[(
+            "analog-gamepad".into(),
+            ModuleInstanceState {
+                enabled: true,
+                config,
+                ..Default::default()
+            },
+        )]
+        .into(),
+    );
+    rt.step_frame(0.016, 16);
+    let controller = || bus.get_retained("gamepad/config").unwrap().payload;
+    assert_eq!(controller()["mode"], "hid");
+    assert_eq!(
+        bus.get_retained("keyboard/layer_override").unwrap().payload,
+        json!({"layer":5})
+    );
+    bus.publish(
+        "modules/analog-gamepad/cycle_mode",
+        json!({"cycle":true}),
+        PublishOptions::default(),
+    )
+    .unwrap();
+    rt.step_frame(0.016, 32);
+    assert_eq!(controller()["mode"], "off");
+    bus.publish(
+        "profiles/active",
+        json!({"module_overrides":{"analog-gamepad":{"deadzone_mm":0.6}}}),
+        PublishOptions::retained(),
+    )
+    .unwrap();
+    rt.step_frame(0.016, 48);
+    assert_eq!(controller()["deadzone_um"], 600);
+    assert_eq!(
+        controller()["mode"],
+        "off",
+        "a tuning-only profile change must not undo a mode action"
+    );
 }

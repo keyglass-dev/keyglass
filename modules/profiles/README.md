@@ -1,6 +1,6 @@
 # Profiles
 
-`v2.0.0` · **Core Built-In** · **Beta** · Sandboxed Lua (runs on keyboard)
+`v2.0.1` · **Core Built-In** · **Beta** · Native keyglassd profile service
 
 First-class context & profile engine with inheritance fall-through, per-profile module overrides, multi-computer host awareness, Top Bar Touch Bar layouts, and automatic QMK keybinding layer switching
 
@@ -12,10 +12,6 @@ Bind any of these actions to a physical key in **Keyglass Studio → QMK Keymap 
 - **Previous Profile** (`prev`, tap)
 - **Auto Profile Mode** (`auto`, tap)
 
-## Runtime & Permissions
+## Runtime & customization
 
-- **Sandboxed Lua 5.4 only** — runs directly on the keyboard with a 150 ms execution watchdog and no shell or filesystem write access.
-
-## Installing & Customizing
-
-- Ships built into **Keyglass Studio**. Toggle it under **Manage Modules**, or click **Fork to Local** to customize its code under `~/.local/share/keyglass/v2/modules/local/`.
+This package declares the actions and Studio view. It has no Lua script or host helper. Profile selection, editing, and responding to the actions require a connected host running keyglassd. The profile service publishes `profiles/active` with the effective settings. Use Studio’s Profiles view or the `/v2/profiles` API to edit them; forking this manifest does not fork the native engine.

@@ -664,7 +664,8 @@ impl LiveRkmppDecoder {
                         continue;
                     }
                     let mut pkt: *mut c_void = std::ptr::null_mut();
-                    if (mpp.mpp_packet_init)(&mut pkt, chunk.as_ptr() as *mut c_void, chunk.len()) != 0
+                    if (mpp.mpp_packet_init)(&mut pkt, chunk.as_ptr() as *mut c_void, chunk.len())
+                        != 0
                         || pkt.is_null()
                     {
                         continue;

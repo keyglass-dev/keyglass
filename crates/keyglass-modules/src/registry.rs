@@ -1,7 +1,9 @@
 //! Three-tier module registry (bundled defaults < installed < local overrides),
 //! zero-upload local scaffolding, fork/duplicate protection, curated lists, and preset sharing.
 
-use crate::disclosure::{diff_disclosure, inspect_module_dir, DisclosureReport, UpdateDisclosureDiff};
+use crate::disclosure::{
+    diff_disclosure, inspect_module_dir, DisclosureReport, UpdateDisclosureDiff,
+};
 use crate::installer::{
     check_module_dependencies, origin_from_staged, stage_module_source, DependencyIssue,
     ModuleOrigin,
@@ -219,7 +221,9 @@ pub struct ModuleRegistry {
 /// Prevents path traversal (`..`, `/`, `\`, empty `""`) from ever escaping `local_dir`/`installed_dir`.
 pub fn validate_module_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > 64 {
-        return Err(format!("invalid module id {id:?}: must be 1..=64 characters"));
+        return Err(format!(
+            "invalid module id {id:?}: must be 1..=64 characters"
+        ));
     }
     let bytes = id.as_bytes();
     if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
@@ -359,9 +363,11 @@ impl ModuleRegistry {
         // so updating stateful modules (like `wow-key-faces` imported layouts) never wipes user data!
         let existing_data = dest.join("data");
         let preserved_data = if existing_data.is_dir() {
-            let tmp_data = self
-                .installed_dir
-                .join(format!(".{}.data-preserve-{}", manifest.id, std::process::id()));
+            let tmp_data = self.installed_dir.join(format!(
+                ".{}.data-preserve-{}",
+                manifest.id,
+                std::process::id()
+            ));
             let _ = std::fs::remove_dir_all(&tmp_data);
             if std::fs::rename(&existing_data, &tmp_data).is_ok() {
                 Some(tmp_data)
@@ -483,10 +489,11 @@ impl ModuleRegistry {
             state_dirty = true;
         }
         // Remove persisted state entry only if no lower-tier fallback remains.
-        if !self.bundled_dir.join(id).is_dir() && !self.installed_dir.join(id).is_dir() {
-            if state.modules.remove(id).is_some() {
-                state_dirty = true;
-            }
+        if !self.bundled_dir.join(id).is_dir()
+            && !self.installed_dir.join(id).is_dir()
+            && state.modules.remove(id).is_some()
+        {
+            state_dirty = true;
         }
         if state_dirty {
             let _ = self.save_state(&state);
@@ -517,7 +524,9 @@ impl ModuleRegistry {
                 state.modules.entry(new_id.clone()).or_insert(prev);
             }
             state.modules.remove(old_id);
-            state.removed_sources.retain(|r| r.id != old_id && r.id != new_id);
+            state
+                .removed_sources
+                .retain(|r| r.id != old_id && r.id != new_id);
             let _ = self.save_state(&state);
             // Preserve per-module `data/` across migration before removing the old module directory.
             let old_data = old_inst_path.join("data");
@@ -635,7 +644,8 @@ impl ModuleRegistry {
         let mut catalog_by_id: BTreeMap<String, Vec<(String, String, CuratedListEntry)>> =
             BTreeMap::new();
         for sub in &state.curated_lists {
-            let is_bundled_fallback = sub.id == "official" && sub.source.ends_with("official-list.json");
+            let is_bundled_fallback =
+                sub.id == "official" && sub.source.ends_with("official-list.json");
             if let Ok(doc) = crate::installer::fetch_curated_list_document(&sub.source) {
                 for entry in doc.entries {
                     let list = catalog_by_id.entry(entry.id.clone()).or_default();
@@ -677,14 +687,14 @@ impl ModuleRegistry {
                 })
             });
             if let Some((_, list_name, entry)) = matching_entry {
-                let version_newer =
-                    Self::compare_versions(&entry.version, &inst_manifest.version)
-                        == std::cmp::Ordering::Greater;
+                let version_newer = Self::compare_versions(&entry.version, &inst_manifest.version)
+                    == std::cmp::Ordering::Greater;
                 let sha_diff = entry
                     .sha256
                     .as_deref()
                     .is_some_and(|s| !s.is_empty() && s != current_sha);
-                let has_update = version_newer || (entry.version == inst_manifest.version && sha_diff);
+                let has_update =
+                    version_newer || (entry.version == inst_manifest.version && sha_diff);
                 let deprecated = entry.deprecated
                     || inst_manifest.deprecated
                     || matches!(
@@ -724,7 +734,8 @@ impl ModuleRegistry {
                     source: entry.source.clone(),
                     list_name: Some(list_name.clone()),
                     runs_host_process: entry.runs_host_process,
-                    host_changed: entry.runs_host_process != inst_manifest.entrypoints.host.is_some(),
+                    host_changed: entry.runs_host_process
+                        != inst_manifest.entrypoints.host.is_some(),
                     maturity,
                     deprecated,
                     deprecation_message,
@@ -743,8 +754,8 @@ impl ModuleRegistry {
                         let up_sha = Self::compute_dir_sha256(&staged.module_dir);
                         let has_update =
                             up_manifest.version != inst_manifest.version || up_sha != current_sha;
-                        let host_changed =
-                            up_manifest.entrypoints.host.is_some() != inst_manifest.entrypoints.host.is_some();
+                        let host_changed = up_manifest.entrypoints.host.is_some()
+                            != inst_manifest.entrypoints.host.is_some();
                         let deprecated = up_manifest.deprecated
                             || inst_manifest.deprecated
                             || matches!(
@@ -757,11 +768,12 @@ impl ModuleRegistry {
                                 crate::manifest::ModuleMaturity::Deprecated
                                     | crate::manifest::ModuleMaturity::Abandoned
                             );
-                        let maturity = if up_manifest.maturity != crate::manifest::ModuleMaturity::Stable {
-                            up_manifest.maturity
-                        } else {
-                            inst_manifest.maturity
-                        };
+                        let maturity =
+                            if up_manifest.maturity != crate::manifest::ModuleMaturity::Stable {
+                                up_manifest.maturity
+                            } else {
+                                inst_manifest.maturity
+                            };
                         let deprecation_message = up_manifest
                             .deprecation_message
                             .or_else(|| inst_manifest.deprecation_message.clone());
@@ -895,12 +907,16 @@ impl ModuleRegistry {
         let dest = safe_child_dir(&self.local_dir, id)?;
         self.ensure_dirs().map_err(|e| e.to_string())?;
         if dest.exists() {
-            return Err(format!("module {id:?} already exists at {}", dest.display()));
+            return Err(format!(
+                "module {id:?} already exists at {}",
+                dest.display()
+            ));
         }
         std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
         let display_name = name.unwrap_or(id);
 
-        let (manifest_toml, script_lua, extra_files) = scaffold_templates(id, display_name, category);
+        let (manifest_toml, script_lua, extra_files) =
+            scaffold_templates(id, display_name, category);
         std::fs::write(dest.join("module.toml"), manifest_toml).map_err(|e| e.to_string())?;
         if let Some(lua) = script_lua {
             std::fs::write(dest.join("script.lua"), lua).map_err(|e| e.to_string())?;
@@ -958,7 +974,10 @@ impl ModuleRegistry {
 
     /// Imports a preset into the user's module state (preserving any existing local secret values)
     /// and returns a detailed report listing any missing modules with their declared sources/versions.
-    pub fn import_preset_detailed(&self, preset: &SetupPreset) -> Result<PresetImportReport, String> {
+    pub fn import_preset_detailed(
+        &self,
+        preset: &SetupPreset,
+    ) -> Result<PresetImportReport, String> {
         let mut current = self.load_state();
         let discovered = self.discover();
         let mut missing_modules = Vec::new();
@@ -978,7 +997,9 @@ impl ModuleRegistry {
                 for secret_key in dm.manifest.secret_keys() {
                     if !merged.config.contains_key(secret_key) {
                         if let Some(old_val) = prev.config.get(secret_key) {
-                            merged.config.insert(secret_key.to_string(), old_val.clone());
+                            merged
+                                .config
+                                .insert(secret_key.to_string(), old_val.clone());
                         }
                     }
                 }

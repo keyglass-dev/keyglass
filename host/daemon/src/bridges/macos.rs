@@ -274,7 +274,8 @@ impl MacOsBridge {
     fn query_media_control(&mut self) -> Option<MediaSnapshot> {
         if let Some(at) = self.cached_mc.at {
             if at.elapsed() < Duration::from_millis(1200) {
-                return (!self.cached_mc.snap.title.is_empty()).then(|| self.cached_mc.snap.clone());
+                return (!self.cached_mc.snap.title.is_empty())
+                    .then(|| self.cached_mc.snap.clone());
             }
         }
         let bin = [

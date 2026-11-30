@@ -107,7 +107,7 @@ pub struct WorkerLoopState {
     pub last_idle_sample_at: Option<Instant>,
     pub next_versions_retry_at: Option<Instant>,
     pub pull_backoff_secs: u64,
-    pub cached_pack_name: Option<String>,
+    shortcut_context: Option<ShortcutContext>,
     pub cached_pack_overlays: Vec<serde_json::Value>,
     /// Where the keyboard's clock stands; reset when the bridge disconnects.
     pub clock_sync: Option<ClockSync>,
@@ -117,6 +117,15 @@ pub struct WorkerLoopState {
     pub v2_bus_sub: Option<keyglass_bus::Subscription>,
     pub last_bus_poll_at: Option<Instant>,
     pub firmware_sync: FirmwareSync,
+}
+
+#[derive(PartialEq)]
+struct ShortcutContext {
+    profile_pack: String,
+    app_id: String,
+    process_name: String,
+    platform: u32,
+    revision: u64,
 }
 
 /// State known to be applied to one particular attachment, not just to a USB port.
@@ -194,7 +203,7 @@ impl FirmwareSync {
                 }
             }
         }
-        // Push v2 `keyboard/layer_override` (App Linking!) -> RP2040 `FW_CMD_SET_LAYER_OVERRIDE (0x75)`
+        // Push v2 `keyboard/layer_override` (Profiles) -> RP2040 `FW_CMD_SET_LAYER_OVERRIDE (0x75)`
         if let Some(msg) = v2.broker.get_retained("keyboard/layer_override") {
             if self.layer_override.as_ref() != Some(&msg.payload) {
                 let layer = msg
@@ -557,10 +566,8 @@ fn read_host_audio_volume() -> Option<(f32, bool)> {
     }
     #[link(name = "CoreAudio", kind = "framework")]
     extern "C" {
-        fn AudioObjectHasProperty(
-            object_id: u32,
-            address: *const AudioObjectPropertyAddress,
-        ) -> u8;
+        fn AudioObjectHasProperty(object_id: u32, address: *const AudioObjectPropertyAddress)
+            -> u8;
         fn AudioObjectGetPropertyData(
             object_id: u32,
             address: *const AudioObjectPropertyAddress,
@@ -603,7 +610,11 @@ fn read_host_audio_volume() -> Option<(f32, bool)> {
         }
         let mut vol: f32 = 0.0;
         let mut got_vol = false;
-        for (sel, elem) in [(K_VIRTUAL_MAIN_VOL, 0), (K_VOL_SCALAR, 0), (K_VOL_SCALAR, 1)] {
+        for (sel, elem) in [
+            (K_VIRTUAL_MAIN_VOL, 0),
+            (K_VOL_SCALAR, 0),
+            (K_VOL_SCALAR, 1),
+        ] {
             let a = AudioObjectPropertyAddress {
                 m_selector: sel,
                 m_scope: K_SCOPE_OUT,
@@ -664,7 +675,9 @@ fn read_host_audio_volume_com(
     use windows::Win32::Media::Audio::{eMultimedia, eRender};
     use windows::Win32::System::Com::CLSCTX_ALL;
     unsafe {
-        let dev = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+        let dev = enumerator
+            .GetDefaultAudioEndpoint(eRender, eMultimedia)
+            .ok()?;
         let ep: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).ok()?;
         let vol = ep.GetMasterVolumeLevelScalar().ok()?;
         let muted = ep.GetMute().ok().map(|b| b.as_bool()).unwrap_or(false);
@@ -686,7 +699,8 @@ fn spawn_host_audio_volume_watcher(state: Arc<ApiState>, running: Arc<AtomicBool
                     CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
                 };
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()
+                CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .ok()
             };
 
             let read_now = || -> Option<(f32, bool)> {
@@ -769,7 +783,10 @@ fn spawn_host_telemetry_publisher(state: Arc<ApiState>, running: Arc<AtomicBool>
                         keyglass_bus::PublishOptions::retained().with_origin("host-telemetry"),
                     );
                 }
-                if last_time_pub.map(|t| t.elapsed() >= Duration::from_secs(30)).unwrap_or(true) {
+                if last_time_pub
+                    .map(|t| t.elapsed() >= Duration::from_secs(30))
+                    .unwrap_or(true)
+                {
                     last_time_pub = Some(Instant::now());
                     let hc = HostClock::current();
                     let unix_sec = std::time::SystemTime::now()
@@ -802,8 +819,8 @@ fn spawn_host_telemetry_publisher(state: Arc<ApiState>, running: Arc<AtomicBool>
                         memory_total_gb: hw.mem_total_gb as f32,
                         gpu_percent: hw.gpu_pct as f32,
                         gpu_unified: hw.gpu_unified_mem,
-                        vram_used_gb: hw.vram_used_gb.map(|v| v as f32),
-                        vram_total_gb: hw.vram_total_gb.map(|v| v as f32),
+                        vram_used_gb: hw.vram_used_gb,
+                        vram_total_gb: hw.vram_total_gb,
                         net_down: hw.net_down.clone(),
                         net_up: hw.net_up.clone(),
                         net_down_kbps: 0.0,
@@ -2369,7 +2386,7 @@ pub fn reconcile_tick_with_state(
     }
     let mut live_json = build_live_data_json(&hw, &media, weather_snap.as_ref());
     {
-        let mut active_pack = {
+        let profile_pack = {
             let g = state.inner.lock().unwrap();
             // Mirror the real active hardware keymap onto the host v2 bus so Studio preview
             // matches your exact remapped keys (e.g. Cmd on key 74, Fn on key 79).
@@ -2398,89 +2415,68 @@ pub fn reconcile_tick_with_state(
                 .and_then(|p| p.shortcut_pack.clone())
                 .unwrap_or_default()
         };
-        // Auto-select a matching v1/custom shortcut pack for the foreground app when the profile leaves it blank!
-        // Ignore transient None probes or macOS switcher overlays (Dock/WindowServer/Spotlight)
-        // so shortcuts NEVER flash back and forth!
-        if active_pack.is_empty() {
-            let fg_app = win.as_ref().map(|w| w.app_id.as_str()).unwrap_or("");
-            let fg_proc = win.as_ref().map(|w| w.process_name.as_str()).unwrap_or("");
-            let fg_l = format!("{fg_app} {fg_proc}").to_ascii_lowercase();
-            let is_transient = (fg_app.is_empty() && fg_proc.is_empty())
-                || fg_l.contains("com.apple.dock")
-                || fg_l.contains("windowserver")
-                || fg_l.contains("spotlight")
-                || fg_l.contains("notificationcenter")
-                || fg_l.contains("controlcenter");
-            if is_transient {
-                if let Some(ref prev_key) = wstate.cached_pack_name {
-                    if let Some((prev_pack, _)) = prev_key.rsplit_once(':') {
-                        active_pack = prev_pack.to_string();
+        // Focus-watch owns foreground app changes in OFV2; the legacy USB probe need not run.
+        let focus = state
+            .v2
+            .broker
+            .get_retained(keyglass_bus::topics::HOST_APP_ACTIVE);
+        let focus_field = |name: &str| {
+            focus
+                .as_ref()
+                .and_then(|m| m.payload[name].as_str())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let mut ctx = ShortcutContext {
+            profile_pack,
+            app_id: focus_field("app_id"),
+            process_name: focus_field("process_name"),
+            platform: platform_code,
+            revision: state.shortcut_revision.load(Ordering::Acquire),
+        };
+        // Don't switch packs for transient focus loss / the macOS app switcher.
+        let transient = (ctx.app_id.is_empty() && ctx.process_name.is_empty())
+            || matches!(
+                ctx.app_id.to_ascii_lowercase().as_str(),
+                "com.apple.dock"
+                    | "com.apple.spotlight"
+                    | "com.apple.notificationcenterui"
+                    | "com.apple.controlcenter"
+            )
+            || ctx.process_name == "WindowServer";
+        if transient {
+            if let Some(prev) = &wstate.shortcut_context {
+                ctx.app_id.clone_from(&prev.app_id);
+                ctx.process_name.clone_from(&prev.process_name);
+            }
+        }
+        if wstate.shortcut_context.as_ref() != Some(&ctx) {
+            let pack = if ctx.profile_pack.is_empty() {
+                crate::api::shortcuts::match_pack_for_app(
+                    state,
+                    &ctx.app_id,
+                    &ctx.process_name,
+                    platform_code,
+                )
+                .unwrap_or_else(|| {
+                    match platform_code {
+                        PLATFORM_MACOS => "macos.json",
+                        1 => "windows.json",
+                        _ => "",
                     }
-                }
-            }
-        }
-        if active_pack.is_empty() {
-            let fg_app = win.as_ref().map(|w| w.app_id.as_str()).unwrap_or("");
-            let fg_proc = win.as_ref().map(|w| w.process_name.as_str()).unwrap_or("");
-            if let Some(matched) =
-                crate::api::shortcuts::match_pack_for_app(state, fg_app, fg_proc, platform_code)
-            {
-                active_pack = matched;
+                    .to_owned()
+                })
             } else {
-                let fg_l = format!("{fg_app} {fg_proc}").to_ascii_lowercase();
-                active_pack = if fg_l.contains("chrome") {
-                    "chrome.json".into()
-                } else if fg_l.contains("safari") {
-                    "safari.json".into()
-                } else if fg_l.contains("firefox") {
-                    "firefox.json".into()
-                } else if fg_l.contains("vscode")
-                    || fg_l.contains("visual studio code")
-                    || fg_l.contains("cursor")
-                {
-                    "vscode.json".into()
-                } else if fg_l.contains("finder") {
-                    "finder.json".into()
-                } else if fg_l.contains("slack") {
-                    "slack.json".into()
-                } else if fg_l.contains("discord") {
-                    "discord.json".into()
-                } else if fg_l.contains("figma") {
-                    "figma.json".into()
-                } else if fg_l.contains("zoom") {
-                    "zoom.json".into()
-                } else if fg_l.contains("blender") {
-                    "blender.json".into()
-                } else if fg_l.contains("photoshop") {
-                    "photoshop.json".into()
-                } else if fg_l.contains("terminal")
-                    || fg_l.contains("iterm")
-                    || fg_l.contains("ghostty")
-                    || fg_l.contains("warp")
-                    || fg_l.contains("wezterm")
-                {
-                    "macos-terminal.json".into()
-                } else if platform_code == 2 {
-                    "macos.json".into()
-                } else {
-                    "windows.json".into()
-                };
-            }
-        }
-        let cache_key = format!("{active_pack}:{platform_code}");
-        if wstate.cached_pack_name.as_deref() != Some(cache_key.as_str()) {
-            wstate.cached_pack_name = Some(cache_key);
-            let pack_rows = crate::api::shortcuts::overlay_rows(state, &active_pack);
-            wstate.cached_pack_overlays = shortcut_overlays(platform_code, &pack_rows);
+                ctx.profile_pack.clone()
+            };
+            let rows = crate::api::shortcuts::overlay_rows(state, &pack);
+            wstate.cached_pack_overlays = shortcut_overlays(platform_code, &rows);
             let _ = state.v2.broker.publish(
                 keyglass_bus::topics::HOST_APP_SHORTCUTS,
-                serde_json::json!({
-                    "pack": active_pack,
-                    "platform_code": platform_code,
-                    "overlays": wstate.cached_pack_overlays,
-                }),
+                serde_json::json!({ "pack": pack, "platform_code": platform_code, "app": if ctx.app_id.is_empty() { &ctx.process_name } else { &ctx.app_id }, "overlays": wstate.cached_pack_overlays }),
                 keyglass_bus::PublishOptions::retained(),
             );
+            wstate.shortcut_context = Some(ctx);
         }
         if let Some(obj) = live_json.as_object_mut() {
             obj.insert(
@@ -2620,7 +2616,7 @@ fn shortcut_overlays(
         1 => (MOD_ALT, "KC_F4"),
         _ => (MOD_CTRL, "KC_Q"),
     };
-    let overlay = |mods: u64, key: &str, label: &str, icon: &str| serde_json::json!({"mods": mods, "keyCode": key, "label": label, "icon": icon});
+    let overlay = |mods: u64, key: &str, label: &str, icon: &str| serde_json::json!({"mods": mods, "keyCode": key, "usage": crate::codecs::keycodes::keyboard_usage(key), "label": label, "icon": icon});
     let mut merged = vec![
         overlay(primary, "KC_C", "Copy", ""),
         overlay(primary, "KC_V", "Paste", ""),
@@ -2636,7 +2632,12 @@ fn shortcut_overlays(
         overlay(quit_mods, quit_key, "Quit", ""),
         overlay(primary, "KC_R", "Reload", ""),
     ];
-    let prefix = if mac { "mac" } else { "win" };
+    let mut custom: Vec<serde_json::Value> = Vec::new();
+    let prefix = match platform_code {
+        PLATFORM_MACOS => "mac",
+        1 => "win",
+        _ => "linux",
+    };
     let (key_field, key2_field, mods_field) = (
         format!("{prefix}KeyCode"),
         format!("{prefix}KeyCode2"),
@@ -2658,16 +2659,37 @@ fn shortcut_overlays(
             continue;
         }
         let icon = r.get("icon").and_then(|v| v.as_str()).unwrap_or("");
-        if let Some(pos) = merged.iter().position(|e| {
+        let entries = if r["custom"].as_bool() == Some(true) {
+            &mut custom
+        } else {
+            &mut merged
+        };
+        if let Some(pos) = entries.iter().position(|e| {
             e.get("mods").and_then(|v| v.as_u64()) == Some(mods)
                 && e.get("keyCode").and_then(|v| v.as_str()) == Some(kc)
         }) {
-            merged[pos] = overlay(mods, kc, lbl, icon);
-        } else if merged.len() < 64 {
-            merged.push(overlay(mods, kc, lbl, icon));
+            entries[pos] = overlay(mods, kc, lbl, icon);
+        } else if entries.len() < 64 {
+            entries.push(overlay(mods, kc, lbl, icon));
         }
     }
-    merged
+    // Keep the wire format's 64-entry budget, but don't let a large factory pack crowd out
+    // a shortcut the user explicitly added. User rows also win on identical chords.
+    if custom.is_empty() {
+        return merged;
+    }
+    for row in merged {
+        if custom.len() == 64 {
+            break;
+        }
+        if !custom
+            .iter()
+            .any(|e| e["keyCode"] == row["keyCode"] && e["mods"] == row["mods"])
+        {
+            custom.push(row);
+        }
+    }
+    custom
 }
 
 #[cfg(test)]
@@ -2775,6 +2797,7 @@ mod tests {
             "label": "Save As", "icon": "save.png",
             "macKeyCode": "KC_S", "macKeyCode2": null, "macModifiers": 0x0A,
             "winKeyCode": "KC_F12", "winKeyCode2": null, "winModifiers": 0,
+            "linuxKeyCode": "KC_S", "linuxModifiers": 3,
         })];
         let find = |o: &[serde_json::Value], label: &str| {
             o.iter().find(|e| e["label"] == label).map(|e| {
@@ -2796,8 +2819,56 @@ mod tests {
         assert_eq!(find(&windows, "Quit"), Some((MOD_ALT, "KC_F4".into())));
         // A row without a modifier on this platform isn't an overlay.
         assert_eq!(find(&windows, "Save As"), None);
-        let linux = shortcut_overlays(3, &[]);
+        let linux = shortcut_overlays(3, &rows);
+        assert_eq!(
+            find(&linux, "Save As"),
+            Some((MOD_CTRL | MOD_SHIFT, "KC_S".into()))
+        );
         assert_eq!(find(&linux, "Quit"), Some((MOD_CTRL, "KC_Q".into())));
+    }
+
+    #[tokio::test]
+    async fn saving_a_shortcut_updates_its_visible_face_without_switching_apps() {
+        use crate::api::state::NoopDeviceSink;
+        use axum::{extract::State, response::IntoResponse, Json};
+        let tmp =
+            std::env::temp_dir().join(format!("keyglass-shortcut-edit-{}", std::process::id()));
+        let state = ApiState::with_dirs(
+            Arc::new(NoopDeviceSink),
+            None,
+            Duration::ZERO,
+            tmp.join("icons"),
+        );
+        let mut worker = WorkerLoopState::default();
+        for label in ["Build", "Rebuild"] {
+            let response = crate::api::shortcuts::put_custom(State(state.clone()), Json(serde_json::json!({
+                "shortcuts": [{ "id": "build", "pack": "macos.json", "name": label, "mac": "Cmd+F9" }]
+            }))).await.into_response();
+            assert!(response.status().is_success(), "{}", response.status());
+            reconcile_tick_with_state(
+                &state,
+                &mut DummyBridge,
+                &NoopDeviceSink,
+                PLATFORM_MACOS,
+                &mut worker,
+            );
+            let pack = state
+                .v2
+                .broker
+                .get_retained(keyglass_bus::topics::HOST_APP_SHORTCUTS)
+                .unwrap()
+                .payload;
+            assert_eq!(pack["pack"], "macos.json");
+            let visible = pack["overlays"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["keyCode"] == "KC_F9" && o["mods"] == 8)
+                .expect("bound shortcut");
+            assert_eq!(visible["usage"], 0x42);
+            assert_eq!(visible["label"], label);
+        }
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     struct DummyBridge;

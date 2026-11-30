@@ -8,7 +8,7 @@
     {
       "id": "fx-water-ripple-3d",
       "name": "3D Water Ripple",
-      "version": "2.1.0",
+      "version": "2.1.1",
       "description": "Refracts live video and backgrounds with a 60 Hz viscosity-damped water simulation (Ripple per key or Gentle Swell per key) and warm sunlit glints",
       "author": "Keyglass",
       "license": "MIT OR Apache-2.0",
@@ -28,7 +28,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "Initial standalone Keyglass v2 release.",
+      "changelog": "v2.1.1: Caps queued ripples so a stalled renderer can't build an unbounded backlog. v2.1.0: Initial standalone Keyglass v2 release.",
       "changelog_url": null,
       "maturity": "stable",
       "deprecated": false,
@@ -37,7 +37,7 @@
       "replaced_by": null,
       "preview": "preview.gif",
       "source": "github:keyglass-dev/keyglass-modules//fx-water-ripple-3d",
-      "sha256": "e2a026e04cc51f0a3235bbeab8410c1b159a57e179c641eee6da29aac7def410"
+      "sha256": "573f76b04486f6a2b0c020b77972edb67233fbb48a7b2159206b8fd5a7216cab"
     },
     {
       "id": "fx-analog-depth-glow",
@@ -204,8 +204,8 @@
     {
       "id": "companion-idle-pet",
       "name": "Idle Pet Companion",
-      "version": "2.0.0",
-      "description": "Lives in a top-bar slot, swipes at upper-row typing, gets startled by ripples, and climbs onto keys when idle\u2014sending surface impulses on every paw landing",
+      "version": "2.0.1",
+      "description": "Lives in a top-bar slot, swipes at upper-row typing, gets startled by ripples, and climbs onto keys when idle—sending surface impulses on every paw landing",
       "author": "Keyglass",
       "license": "MIT OR Apache-2.0",
       "category": "companion",
@@ -223,7 +223,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "Initial standalone Keyglass v2 release.",
+      "changelog": "v2.0.1: Declares only the bus topics it uses (dropped keyboard/state and an unpublished state topic). v2.0.0: Initial standalone Keyglass v2 release.",
       "changelog_url": null,
       "maturity": "beta",
       "deprecated": false,
@@ -232,12 +232,12 @@
       "replaced_by": null,
       "preview": "preview.gif",
       "source": "github:keyglass-dev/keyglass-modules//companion-idle-pet",
-      "sha256": "c094c4433875d729bb063cce619352aadd7ac833f4bdb78eb77c1d82e53cc610"
+      "sha256": "591729697382aa6445f15427c29fa9ca4a0e92f192c98f73b46a2f4534ab52b4"
     },
     {
       "id": "bg-stream",
       "name": "Live Stream Background",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Streams live YouTube, Twitch, HLS, or RTSP video onto your keyboard background (100% transparent when idle/offline so your normal background plays underneath!)",
       "author": "Keyglass",
       "license": "MIT OR Apache-2.0",
@@ -257,7 +257,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "Initial standalone Keyglass v2 release.",
+      "changelog": "v2.1.0: The Stop and Reconnect key actions now work, and the helper reports what it is doing on modules/bg-stream/state. Uses the FFmpeg bundled with Keyglass (or FFmpeg on PATH) and says what to install when FFmpeg or yt-dlp is missing. Removed the unused JPEG Quality setting. FFmpeg warnings go to the module log instead of a pipe that could stall long streams. v2.0.0: Initial standalone Keyglass v2 release.",
       "changelog_url": null,
       "maturity": "beta",
       "deprecated": false,
@@ -266,12 +266,12 @@
       "replaced_by": null,
       "preview": null,
       "source": "github:keyglass-dev/keyglass-modules//bg-stream",
-      "sha256": "4def77458b83f4de7314469b75231598983fef92c8dfbb43784e907581ab50e2"
+      "sha256": "4c55c3d40058dca5745200c20bd3c0574acb73dcd5c358483f481ecbee068eee"
     },
     {
       "id": "mqtt-bridge",
       "name": "MQTT Buttons & Status",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "description": "Bind MQTT buttons to any key on any layer, show live MQTT state on the keycaps and a top-bar tile, and appear in Home Assistant as a device with one event entity per button",
       "author": "Keyglass",
       "license": "MIT OR Apache-2.0",
@@ -292,7 +292,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "v0.3.0: Pure Lua: the MQTT client runs in Keyglass itself (host network permission), no Python, so it works on any Mac or Windows PC. v0.2.0: Uses the keycap renderer's built-in glow (needs keys-renderer with rule.glow). v0.1.3: The glow is small and centered on the icon instead of filling the key. v0.1.2: Active keys get a soft back glow that fades in and out (and breathes while a press awaits confirmation) instead of an LED dot and border. v0.1.1: Home Assistant entity ids follow the button id (event.<node>_<id>) via default_entity_id. v0.1.0: First release.",
+      "changelog": "v0.3.1: Node ID docs match the default (keyglass). v0.3.0: Pure Lua: the MQTT client runs in Keyglass itself (host network permission), no Python, so it works on any Mac or Windows PC. v0.2.0: Uses the keycap renderer's built-in glow (needs keys-renderer with rule.glow). v0.1.3: The glow is small and centered on the icon instead of filling the key. v0.1.2: Active keys get a soft back glow that fades in and out (and breathes while a press awaits confirmation) instead of an LED dot and border. v0.1.1: Home Assistant entity ids follow the button id (event.<node>_<id>) via default_entity_id. v0.1.0: First release.",
       "changelog_url": null,
       "maturity": "alpha",
       "deprecated": false,
@@ -301,12 +301,12 @@
       "replaced_by": null,
       "preview": null,
       "source": "github:keyglass-dev/keyglass-modules//mqtt-bridge",
-      "sha256": "b0f3b2c585b92b68f5ad0d5ced0c9a769670f85051d598145b094d2db239761e"
+      "sha256": "00437b75f919dba6bd7120d035e8da0938be3198fcace1ad9c277d820b81158e"
     },
     {
       "id": "widget-media",
       "name": "Now Playing Widget",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "description": "Displays live host media track, artist, animated equalizer, and playback progress",
       "author": "Keyglass",
       "license": "MIT OR Apache-2.0",
@@ -324,7 +324,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "Initial standalone Keyglass v2 release.",
+      "changelog": "v2.0.1: Shows the current track right after loading, and stops showing a playing track when the computer disconnects. v2.0.0: Initial standalone Keyglass v2 release.",
       "changelog_url": null,
       "maturity": "stable",
       "deprecated": false,
@@ -333,12 +333,12 @@
       "replaced_by": null,
       "preview": "preview.png",
       "source": "github:keyglass-dev/keyglass-modules//widget-media",
-      "sha256": "88d2a865f684763c70f4285d70d157595098754c0a55ca81b3835756b4a25ed0"
+      "sha256": "81fe16725de426753bff6c925c043935e0e44d5a760dd5a3e40d41d3284c5608"
     },
     {
       "id": "widget-pomodoro",
       "name": "Pomodoro Timer",
-      "version": "2.0.1",
+      "version": "2.1.0",
       "description": "Keyboard-standalone Pomodoro focus timer that emits a celebratory surface impulse when a session completes",
       "author": "Keyglass",
       "license": "MIT OR Apache-2.0",
@@ -357,7 +357,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "v2.0.1: Sharper session progress pill and verified registry update flow.",
+      "changelog": "v2.1.0: Starts paused, so a session begins only when you press Start / Pause (it no longer counts down, and announces completion, on its own after every restart); Start after a completed session starts a new one; Reset stops the timer; retained modules/widget-pomodoro/state reports ready, running, paused or completed. v2.0.1: Sharper session progress pill and verified registry update flow.",
       "changelog_url": null,
       "maturity": "stable",
       "deprecated": false,
@@ -366,13 +366,13 @@
       "replaced_by": null,
       "preview": "preview.png",
       "source": "github:keyglass-dev/keyglass-modules//widget-pomodoro",
-      "sha256": "877d06bb8d782a82db50788ddbbf848fe2e0deacd17f62011748d8c40c61761d"
+      "sha256": "4e2899806c1b418f1f9345b9f8c3025d3a158a025a1e3e08482fb3cdb94f3e7f"
     },
     {
       "id": "widget-prusa-connect",
       "name": "Prusa Connect",
-      "version": "2.0.0",
-      "description": "Shows live 3D printer telemetry (nozzle, bed, progress, ETA) in a top-bar slot and opens a live camera glance overlay while holding a key",
+      "version": "2.1.1",
+      "description": "Shows live 3D printer telemetry (nozzle, bed, progress, ETA) in a top-bar slot and opens a live camera glance overlay while you hold the key you bind its Camera Glance action to",
       "author": "Keyglass",
       "license": "MIT OR Apache-2.0",
       "category": "widget",
@@ -391,7 +391,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "Initial standalone Keyglass v2 release.",
+      "changelog": "v2.1.1: The LIVE indicator animates again; print-complete and attention toasts show the job and printer name; Camera Glance reacts to its key immediately (the helper follows the peek topic instead of polling it); snapshots resolve as media:// on both the computer and the keyboard; uses the FFmpeg bundled with Keyglass (or FFmpeg on PATH) for RTSP cameras and says what to install when it is missing; FFmpeg can no longer stall on a full error pipe. v2.1.0: Camera Glance only opens from the key you bind its action to in your keymap; the separate hold-to-peek key setting, which watched a physical key behind the keymap, is gone.",
       "changelog_url": null,
       "maturity": "beta",
       "deprecated": false,
@@ -400,15 +400,15 @@
       "replaced_by": null,
       "preview": "preview.png",
       "source": "github:keyglass-dev/keyglass-modules//widget-prusa-connect",
-      "sha256": "aaa9d6a5a44e3673bb598e1ab23dee4ab58e7efb77729ef929fad27382452ac6"
+      "sha256": "c99ddd17ed7137fa1b2fd3fd01ac1c080f975e1e67dfe7f4e02e54ab6c2a8201"
     },
     {
       "id": "streamdeck-bridge",
       "name": "Stream Deck",
-      "version": "2.1.0",
-      "description": "Import Elgato .streamDeckPlugin / .sdPlugin packages or create live programmable Stream Deck buttons and bind them to ANY key on ANY QMK layer (Base, Fn, Gaming, Layer 3+) with live dynamic icons, titles, and multi-state toggles",
-      "author": "KeyGlass",
-      "license": "MIT",
+      "version": "2.2.0",
+      "description": "Import Elgato .streamDeckPlugin / .sdPlugin packages or create programmable Stream Deck buttons, and bind them to any key on any layer with live icons, titles, and multi-state toggles. Plugins run if they ship code for your OS (Elgato plugins target macOS and Windows).",
+      "author": "Keyglass",
+      "license": "MIT OR Apache-2.0",
       "category": "host_service",
       "tags": [
         "streamdeck",
@@ -425,7 +425,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "v2.1.0: Declares its buttons as bindable key actions itself (dynamic_actions), instead of Keyglass special-casing Stream Deck. Needs a Keyglass build with dynamic_actions support.",
+      "changelog": "v2.2.0: Runs each plugin's code for the current OS (CodePathMac, CodePathWin, or CodePath) and reports the real platform to plugins; built-in Open URL, Launch App and Run Command buttons work on Windows and Linux too; finds Keyglass's Stream Deck folder through KEYGLASS_DATA_DIR and node on PATH (with an install hint when missing); plugins' global settings move into the module's data folder; plugin errors appear in the module log. v2.1.0: Declares its buttons as bindable key actions itself (dynamic_actions), instead of Keyglass special-casing Stream Deck. Needs a Keyglass build with dynamic_actions support.",
       "changelog_url": null,
       "maturity": "beta",
       "deprecated": false,
@@ -434,13 +434,13 @@
       "replaced_by": null,
       "preview": null,
       "source": "github:keyglass-dev/keyglass-modules//streamdeck-bridge",
-      "sha256": "a69d9dc26e3dd72b6c7261b518ac051b251176f65877196c5b7bb9c60cb4c43a"
+      "sha256": "4e5a3d59747331823d870b151c8b29becba15bacab69e0f099dba36841bf81e0"
     },
     {
       "id": "widget-system-load",
       "name": "System Load Widget",
-      "version": "2.0.0",
-      "description": "Hybrid CPU, RAM, and GPU telemetry bar that gracefully shows standalone status when host disconnects",
+      "version": "2.0.1",
+      "description": "CPU, RAM, GPU, and network telemetry from your computer, with a clear offline state when the computer disconnects",
       "author": "Keyglass",
       "license": "MIT OR Apache-2.0",
       "category": "widget",
@@ -460,7 +460,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "Initial standalone Keyglass v2 release.",
+      "changelog": "v2.0.1: Shows \\\"Computer not connected\\\" when the computer disconnects instead of freezing the last readings (as the description promised). v2.0.0: Initial standalone Keyglass v2 release.",
       "changelog_url": null,
       "maturity": "stable",
       "deprecated": false,
@@ -469,13 +469,13 @@
       "replaced_by": null,
       "preview": "preview.png",
       "source": "github:keyglass-dev/keyglass-modules//widget-system-load",
-      "sha256": "0f949b90ce6f35eee9605b16620fb7a59218a7e729cb7d5f387137145e2ec911"
+      "sha256": "3fc96fb871cf73ddcfba67e0d3bad3ad63379c5dedd4d73140453b9ffd4711df"
     },
     {
       "id": "host-volume-osd",
       "name": "System Volume HUD",
-      "version": "3.0.0",
-      "description": "Shows a live volume & mute meter pill on the keyboard whenever macOS or Windows system volume changes (pure Lua, zero Python required)",
+      "version": "3.0.1",
+      "description": "Shows a live volume & mute meter pill on the keyboard whenever macOS or Windows system volume changes (pure Lua, no Python). Linux computers do not report volume yet.",
       "author": "Keyglass",
       "license": "MIT OR Apache-2.0",
       "category": "effect",
@@ -494,7 +494,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "3.0.0: Converted to a pure sandboxed Lua module subscribing to native host/audio/volume (zero Python dependency on macOS and Windows).",
+      "changelog": "v3.0.1: README matches the module (pure Lua, macOS and Windows; Linux has no volume source yet). v3.0.0: Converted to a pure sandboxed Lua module subscribing to native host/audio/volume (zero Python dependency on macOS and Windows).",
       "changelog_url": null,
       "maturity": "stable",
       "deprecated": false,
@@ -503,12 +503,12 @@
       "replaced_by": null,
       "preview": null,
       "source": "github:keyglass-dev/keyglass-modules//host-volume-osd",
-      "sha256": "3a3710ea520649f0adec1241b2b4d8aae1f12829297ab6e55076b396704bdba5"
+      "sha256": "41bca1b5bb4f493bc5b57647d754c45baebd1aff7099b5a98d3829301fc0f5b7"
     },
     {
       "id": "widget-weather",
       "name": "Weather Widget",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "description": "Classic v1-style weather tile with city, local time, sunrise/sunset/AQI, temperature, condition icon, and 3-hour forecast",
       "author": "Keyglass",
       "license": "MIT OR Apache-2.0",
@@ -526,7 +526,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "Initial standalone Keyglass v2 release.",
+      "changelog": "v2.0.1: Removed the Optional Custom API Key setting, which nothing used. v2.0.0: Initial standalone Keyglass v2 release.",
       "changelog_url": null,
       "maturity": "stable",
       "deprecated": false,
@@ -535,12 +535,12 @@
       "replaced_by": null,
       "preview": "preview.png",
       "source": "github:keyglass-dev/keyglass-modules//widget-weather",
-      "sha256": "4fd36a45cf390760c6d3ebe8b61e95c125feea868a3e076f78cb604f5dd3c458"
+      "sha256": "0bca2c25f5fabbfb44bcf60906d19e974f5cdafa820d29aa2c4d0b7f7834b249"
     },
     {
       "id": "wow-key-faces",
       "name": "WoW Key Faces",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Show your imported World of Warcraft spell and item icons on the keys they are already bound to",
       "author": "Keyglass",
       "license": "MIT OR Apache-2.0",
@@ -557,7 +557,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "Import existing Myslot bindings as app-scoped, modifier-aware key faces.",
+      "changelog": "v0.1.1: The standalone importer needs an explicit --target instead of writing a local module copy into a hard-coded folder; documents the Python and Pillow requirement. v0.1.0: Import existing Myslot bindings as app-scoped, modifier-aware key faces.",
       "changelog_url": null,
       "maturity": "alpha",
       "deprecated": false,
@@ -566,7 +566,7 @@
       "replaced_by": null,
       "preview": null,
       "source": "github:keyglass-dev/keyglass-modules//wow-key-faces",
-      "sha256": "ea30aae555d40d1090c28b8482a75ff37fc2d7b4cf4d9efc7b9571ddb7442d96"
+      "sha256": "74753514c8a9030d9a57d6f0c186712e89869f54ba16772a6c0ccd535968f279"
     }
   ]
 }

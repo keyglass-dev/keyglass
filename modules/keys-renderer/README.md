@@ -1,10 +1,10 @@
 # Key Legends & Icons Renderer
 
-`v2.2.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.3.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![Key Legends & Icons Renderer preview](preview.png)
 
-Core modular key-face compositor: resolves all `keys/providers/#` claims (keymap, Shift case, v1 shortcuts, game ability decks) in one atomic zero-flash frame with full parallax alignment
+Draws the winning rules from `keys/providers/#` at each key's parallax-corrected position. `key` targets a physical position; `binding` follows a resolved numeric QMK keycode wherever it is bound. Providers can send portable `module://` and `media://` image references; missing images leave the caption visible.
 
 A provider can request the closed padlock with `icon = "lock"`; `power` remains a separate icon for power actions. Both are vector icons and do not rely on the keycap font.
 
@@ -13,7 +13,6 @@ A provider can request the closed padlock with `icon = "lock"`; `power` remains 
 - **Number & Symbol Shift Style** (`legend_style`, select)
 - **Crisp Bold Legends** (`bold_legends`, boolean)
 - **Default Legend Color** (`legend_color`, color)
-- **Shortcut Icon Accent** (`shortcut_color`, color)
 
 ## Runtime & Permissions
 
@@ -21,4 +20,4 @@ A provider can request the closed padlock with `icon = "lock"`; `power` remains 
 
 ## Installing & Customizing
 
-- Ships built into **Keyglass Studio**. Toggle it under **Manage Modules**, or click **Fork to Local** to customize its code under `~/.local/share/keyglass/v2/modules/local/`.
+- Ships built into **Keyglass Studio**. Toggle it under **Manage Modules**, or click **Fork to Local** to create an editable copy in the local module library.

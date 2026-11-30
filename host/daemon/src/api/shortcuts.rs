@@ -964,6 +964,9 @@ pub async fn put_custom(
     .await;
     match res {
         Ok(Ok(store)) => {
+            state
+                .shortcut_revision
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
             state.emit("configChange", json!({ "kind": "shortcuts" }));
             (StatusCode::OK, Json(json!(store))).into_response()
         }

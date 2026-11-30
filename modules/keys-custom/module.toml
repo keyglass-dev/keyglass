@@ -1,6 +1,6 @@
 id = "keys-custom"
 name = "Custom Legends"
-version = "3.0.0"
+version = "3.0.1"
 description = "Your own rules for what keys show: hide legends (keeping layer and modifier markers), relabel, recolor, add glows, outlines, backdrops and corner text, on chosen keys, layers, apps, held keys or live bus values"
 author = "Keyglass"
 category = "effect"
@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/keys-custom"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "v3.0.0: Custom Legends rules. A rules list (keys, conditions, look) on top of the per-key and per-action overrides. Overrides now edit the face instead of replacing it, so binding markers like L2 stay; background and border now draw (as an inset backdrop and outline)."
+changelog = "v3.0.1: Keep media references portable, limit F-key ranges and refresh the rule list when the active profile changes."
 
 maturity = "stable"
 
@@ -23,7 +23,7 @@ maturity = "stable"
 script = "script.lua"
 
 [channels]
-subscribes = []
+subscribes = ["profiles/active"]
 publishes = ["keys/providers/custom"]
 
 [[settings]]

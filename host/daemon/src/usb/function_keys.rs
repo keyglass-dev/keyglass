@@ -49,9 +49,12 @@ pub fn parse_report(report: &[u8]) -> Option<u32> {
 /// Parses a Report ID 4 generic Flux/module action event: `(slot, pressed, mods, layer)`.
 pub fn parse_flux_action_report(report: &[u8]) -> Option<(u16, bool, u8, u8)> {
     match report {
-        [REPORT_ID_FLUX_ACTION, slo, shi, pressed, mods, layer, ..] => {
-            Some((u16::from_le_bytes([*slo, *shi]), *pressed != 0, *mods, *layer))
-        }
+        [REPORT_ID_FLUX_ACTION, slo, shi, pressed, mods, layer, ..] => Some((
+            u16::from_le_bytes([*slo, *shi]),
+            *pressed != 0,
+            *mods,
+            *layer,
+        )),
         _ => None,
     }
 }

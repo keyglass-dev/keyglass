@@ -23,6 +23,7 @@ pub const VIAL_KEYCODE_BASE: u16 = 0x7E00;
 /// - `95` (`0x7E5F`, QK_USER_31) is the firmware's macOS Globe key, not an action.
 /// - `96..511` (`0x7E60..0x7FFF`): the rest of QK_USER, 416 more module action slots, forwarded
 ///   by firmware 2.1.6+. Allocated last, so older firmware only misses them past 56 actions.
+///
 /// Vial only names the 64 QK_KB codes in `customKeycodes`; external Vial apps show QK_USER
 /// codes as raw numbers, while Studio and the keycaps label them.
 pub const VIAL_MAX_CUSTOM_SLOTS: usize = 64;
@@ -130,8 +131,7 @@ impl VialHidRelay {
 
     fn ensure_api(inner: &mut RelayInner) -> Result<&mut hidapi::HidApi, String> {
         if inner.api.is_none() {
-            let api = hidapi::HidApi::new()
-                .map_err(|e| format!("HID library unavailable: {e}"))?;
+            let api = hidapi::HidApi::new().map_err(|e| format!("HID library unavailable: {e}"))?;
             inner.api = Some(api);
         }
         Ok(inner.api.as_mut().expect("just initialized"))
@@ -299,48 +299,223 @@ pub struct UnassignedAction {
 pub type DeclaredActions = BTreeMap<String, Vec<keyglass_modules::ModuleActionField>>;
 
 const BUILTINS: [(&str, &str, &str, &str); VIAL_BUILTIN_SLOTS] = [
-    ("keyglass.brightness_up", "Screen\nBri+", "OF_BRI+", "Increase keyboard display brightness"),
-    ("keyglass.brightness_down", "Screen\nBri-", "OF_BRI-", "Decrease keyboard display brightness"),
-    ("keyglass.profile_next", "Profile\nNext", "KG_PRF+", "Switch to next Keyglass profile"),
-    ("keyglass.profile_prev", "Profile\nPrev", "KG_PRF-", "Switch to previous Keyglass profile"),
-    ("keyglass.actuation_next", "Act\nNext", "OF_ACT+", "Cycle to next actuation mode"),
-    ("keyglass.actuation_prev", "Act\nPrev", "OF_ACT-", "Cycle to previous actuation mode"),
-    ("keyglass.platform_linux", "Linux", "OF_LNX", "Switch platform mode to Linux"),
-    ("keyglass.platform_macos", "macOS", "OF_MAC", "Switch platform mode to macOS"),
-    ("keyglass.platform_windows", "Windows", "OF_WIN", "Switch platform mode to Windows"),
-    ("keyglass.auto_profile_lock", "Profile\nLock", "OF_LOCK", "Toggle automatic profile switching lock"),
-    ("widget-pomodoro.toggle", "Pomo\nStart", "OF_POMO", "Start or pause Pomodoro timer"),
-    ("widget-pomodoro.reset", "Pomo\nReset", "OF_PRST", "Reset Pomodoro timer"),
-    ("keyglass.theme_next", "Theme\nNext", "OF_THM+", "Switch to next display theme"),
-    ("keyglass.theme_prev", "Theme\nPrev", "OF_THM-", "Switch to previous display theme"),
+    (
+        "keyglass.brightness_up",
+        "Screen\nBri+",
+        "OF_BRI+",
+        "Increase keyboard display brightness",
+    ),
+    (
+        "keyglass.brightness_down",
+        "Screen\nBri-",
+        "OF_BRI-",
+        "Decrease keyboard display brightness",
+    ),
+    (
+        "keyglass.profile_next",
+        "Profile\nNext",
+        "KG_PRF+",
+        "Switch to next Keyglass profile",
+    ),
+    (
+        "keyglass.profile_prev",
+        "Profile\nPrev",
+        "KG_PRF-",
+        "Switch to previous Keyglass profile",
+    ),
+    (
+        "keyglass.actuation_next",
+        "Act\nNext",
+        "OF_ACT+",
+        "Cycle to next actuation mode",
+    ),
+    (
+        "keyglass.actuation_prev",
+        "Act\nPrev",
+        "OF_ACT-",
+        "Cycle to previous actuation mode",
+    ),
+    (
+        "keyglass.platform_linux",
+        "Linux",
+        "OF_LNX",
+        "Switch platform mode to Linux",
+    ),
+    (
+        "keyglass.platform_macos",
+        "macOS",
+        "OF_MAC",
+        "Switch platform mode to macOS",
+    ),
+    (
+        "keyglass.platform_windows",
+        "Windows",
+        "OF_WIN",
+        "Switch platform mode to Windows",
+    ),
+    (
+        "keyglass.auto_profile_lock",
+        "Profile\nLock",
+        "OF_LOCK",
+        "Toggle automatic profile switching lock",
+    ),
+    (
+        "widget-pomodoro.toggle",
+        "Pomo\nStart",
+        "OF_POMO",
+        "Start or pause Pomodoro timer",
+    ),
+    (
+        "widget-pomodoro.reset",
+        "Pomo\nReset",
+        "OF_PRST",
+        "Reset Pomodoro timer",
+    ),
+    (
+        "keyglass.theme_next",
+        "Theme\nNext",
+        "OF_THM+",
+        "Switch to next display theme",
+    ),
+    (
+        "keyglass.theme_prev",
+        "Theme\nPrev",
+        "OF_THM-",
+        "Switch to previous display theme",
+    ),
 ];
 
 const GAMEPAD_SLOTS: [(&str, &str, &str, &str); VIAL_GAMEPAD_SLOT_COUNT] = [
-    ("gamepad.ls_up", "LS\nUp", "GP_LS↑", "Analog Gamepad — Left Stick Up"),
-    ("gamepad.ls_down", "LS\nDown", "GP_LS↓", "Analog Gamepad — Left Stick Down"),
-    ("gamepad.ls_left", "LS\nLeft", "GP_LS←", "Analog Gamepad — Left Stick Left"),
-    ("gamepad.ls_right", "LS\nRight", "GP_LS→", "Analog Gamepad — Left Stick Right"),
-    ("gamepad.rs_up", "RS\nUp", "GP_RS↑", "Analog Gamepad — Right Stick Up"),
-    ("gamepad.rs_down", "RS\nDown", "GP_RS↓", "Analog Gamepad — Right Stick Down"),
-    ("gamepad.rs_left", "RS\nLeft", "GP_RS←", "Analog Gamepad — Right Stick Left"),
-    ("gamepad.rs_right", "RS\nRight", "GP_RS→", "Analog Gamepad — Right Stick Right"),
-    ("gamepad.lt", "Trigger\nLT", "GP_LT", "Analog Gamepad — Left Trigger (Analog)"),
-    ("gamepad.rt", "Trigger\nRT", "GP_RT", "Analog Gamepad — Right Trigger (Analog)"),
+    (
+        "gamepad.ls_up",
+        "LS\nUp",
+        "GP_LS↑",
+        "Analog Gamepad — Left Stick Up",
+    ),
+    (
+        "gamepad.ls_down",
+        "LS\nDown",
+        "GP_LS↓",
+        "Analog Gamepad — Left Stick Down",
+    ),
+    (
+        "gamepad.ls_left",
+        "LS\nLeft",
+        "GP_LS←",
+        "Analog Gamepad — Left Stick Left",
+    ),
+    (
+        "gamepad.ls_right",
+        "LS\nRight",
+        "GP_LS→",
+        "Analog Gamepad — Left Stick Right",
+    ),
+    (
+        "gamepad.rs_up",
+        "RS\nUp",
+        "GP_RS↑",
+        "Analog Gamepad — Right Stick Up",
+    ),
+    (
+        "gamepad.rs_down",
+        "RS\nDown",
+        "GP_RS↓",
+        "Analog Gamepad — Right Stick Down",
+    ),
+    (
+        "gamepad.rs_left",
+        "RS\nLeft",
+        "GP_RS←",
+        "Analog Gamepad — Right Stick Left",
+    ),
+    (
+        "gamepad.rs_right",
+        "RS\nRight",
+        "GP_RS→",
+        "Analog Gamepad — Right Stick Right",
+    ),
+    (
+        "gamepad.lt",
+        "Trigger\nLT",
+        "GP_LT",
+        "Analog Gamepad — Left Trigger (Analog)",
+    ),
+    (
+        "gamepad.rt",
+        "Trigger\nRT",
+        "GP_RT",
+        "Analog Gamepad — Right Trigger (Analog)",
+    ),
     ("gamepad.a", "GP\nA", "GP_A", "Analog Gamepad — A Button"),
     ("gamepad.b", "GP\nB", "GP_B", "Analog Gamepad — B Button"),
     ("gamepad.x", "GP\nX", "GP_X", "Analog Gamepad — X Button"),
     ("gamepad.y", "GP\nY", "GP_Y", "Analog Gamepad — Y Button"),
-    ("gamepad.lb", "GP\nLB", "GP_LB", "Analog Gamepad — Left Bumper"),
-    ("gamepad.rb", "GP\nRB", "GP_RB", "Analog Gamepad — Right Bumper"),
-    ("gamepad.l3", "GP\nL3", "GP_L3", "Analog Gamepad — Left Stick Click"),
-    ("gamepad.r3", "GP\nR3", "GP_R3", "Analog Gamepad — Right Stick Click"),
-    ("gamepad.dpad_up", "D-Pad\nUp", "GP_D↑", "Analog Gamepad — D-Pad Up"),
-    ("gamepad.dpad_down", "D-Pad\nDown", "GP_D↓", "Analog Gamepad — D-Pad Down"),
-    ("gamepad.dpad_left", "D-Pad\nLeft", "GP_D←", "Analog Gamepad — D-Pad Left"),
-    ("gamepad.dpad_right", "D-Pad\nRight", "GP_D→", "Analog Gamepad — D-Pad Right"),
-    ("gamepad.start", "GP\nStart", "GP_STA", "Analog Gamepad — Start / Menu"),
-    ("gamepad.back", "GP\nBack", "GP_BCK", "Analog Gamepad — Back / View"),
-    ("gamepad.guide", "GP\nGuide", "GP_GUI", "Analog Gamepad — Guide / Home"),
+    (
+        "gamepad.lb",
+        "GP\nLB",
+        "GP_LB",
+        "Analog Gamepad — Left Bumper",
+    ),
+    (
+        "gamepad.rb",
+        "GP\nRB",
+        "GP_RB",
+        "Analog Gamepad — Right Bumper",
+    ),
+    (
+        "gamepad.l3",
+        "GP\nL3",
+        "GP_L3",
+        "Analog Gamepad — Left Stick Click",
+    ),
+    (
+        "gamepad.r3",
+        "GP\nR3",
+        "GP_R3",
+        "Analog Gamepad — Right Stick Click",
+    ),
+    (
+        "gamepad.dpad_up",
+        "D-Pad\nUp",
+        "GP_D↑",
+        "Analog Gamepad — D-Pad Up",
+    ),
+    (
+        "gamepad.dpad_down",
+        "D-Pad\nDown",
+        "GP_D↓",
+        "Analog Gamepad — D-Pad Down",
+    ),
+    (
+        "gamepad.dpad_left",
+        "D-Pad\nLeft",
+        "GP_D←",
+        "Analog Gamepad — D-Pad Left",
+    ),
+    (
+        "gamepad.dpad_right",
+        "D-Pad\nRight",
+        "GP_D→",
+        "Analog Gamepad — D-Pad Right",
+    ),
+    (
+        "gamepad.start",
+        "GP\nStart",
+        "GP_STA",
+        "Analog Gamepad — Start / Menu",
+    ),
+    (
+        "gamepad.back",
+        "GP\nBack",
+        "GP_BCK",
+        "Analog Gamepad — Back / View",
+    ),
+    (
+        "gamepad.guide",
+        "GP\nGuide",
+        "GP_GUI",
+        "Analog Gamepad — Guide / Home",
+    ),
 ];
 
 fn placeholder_entry(action_id: &str, module_id: &str, slot: u16) -> ActionSlotEntry {
@@ -366,16 +541,31 @@ fn placeholder_entry(action_id: &str, module_id: &str, slot: u16) -> ActionSlotE
 fn validate_action(act: &keyglass_modules::ModuleActionField) -> Result<(), String> {
     if act.id.is_empty()
         || act.id.len() > 64
-        || !act.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || !act
+            .id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        return Err(format!("action id {:?} must be 1-64 chars of A-Z, a-z, 0-9, '-' or '_'", act.id));
+        return Err(format!(
+            "action id {:?} must be 1-64 chars of A-Z, a-z, 0-9, '-' or '_'",
+            act.id
+        ));
     }
-    keyglass_bus::validate_topic(&act.topic).map_err(|e| format!("action topic {:?}: {e}", act.topic))
+    keyglass_bus::validate_topic(&act.topic)
+        .map_err(|e| format!("action topic {:?}: {e}", act.topic))
 }
 
 fn make_short_name(module_id: &str, action_id: &str) -> String {
     let mut base = module_id;
-    for prefix in ["widget-", "ui-", "fx-", "bg-", "companion-", "dock-", "keys-"] {
+    for prefix in [
+        "widget-",
+        "ui-",
+        "fx-",
+        "bg-",
+        "companion-",
+        "dock-",
+        "keys-",
+    ] {
         if let Some(rest) = base.strip_prefix(prefix) {
             base = rest;
             break;
@@ -436,7 +626,11 @@ impl ModuleActionsMap {
     /// Reconcile enabled modules' `[[actions]]`, plus the runtime actions declared by
     /// `dynamic_actions` modules, into sticky module action slots without shifting previously
     /// assigned slots. Actions that don't fit are listed in `unassigned`.
-    pub fn reconcile_from_manifests(&mut self, enabled_manifests: &[ModuleManifest], declared: &DeclaredActions) {
+    pub fn reconcile_from_manifests(
+        &mut self,
+        enabled_manifests: &[ModuleManifest],
+        declared: &DeclaredActions,
+    ) {
         // Ensure built-ins 0..13 always occupy their fixed slots.
         for (i, (id, name, short_name, title)) in BUILTINS.iter().enumerate() {
             let slot = i as u16;
@@ -488,10 +682,20 @@ impl ModuleActionsMap {
         let gamepad_enabled = enabled_manifests.iter().any(|m| m.id == "analog-gamepad");
 
         // Every enabled action that should hold a slot, in declaration order.
-        let mut wanted: Vec<(&ModuleManifest, &keyglass_modules::ModuleActionField, String)> = Vec::new();
+        let mut wanted: Vec<(
+            &ModuleManifest,
+            &keyglass_modules::ModuleActionField,
+            String,
+        )> = Vec::new();
         for manifest in enabled_manifests {
-            let declared = declared.get(&manifest.id).filter(|_| manifest.dynamic_actions);
-            for act in manifest.actions.iter().chain(declared.into_iter().flatten()) {
+            let declared = declared
+                .get(&manifest.id)
+                .filter(|_| manifest.dynamic_actions);
+            for act in manifest
+                .actions
+                .iter()
+                .chain(declared.into_iter().flatten())
+            {
                 let full_id = format!("{}.{}", manifest.id, act.id);
                 // Built-in slots already cover pomodoro toggle/reset.
                 if BUILTINS.iter().any(|(bid, _, _, _)| *bid == full_id) {
@@ -537,7 +741,9 @@ impl ModuleActionsMap {
         for i in newcomers {
             let slot = module_action_slots()
                 .find(|s| !self.entries.contains_key(s))
-                .or_else(|| module_action_slots().find(|s| self.entries.get(s).is_some_and(|e| !e.active)));
+                .or_else(|| {
+                    module_action_slots().find(|s| self.entries.get(s).is_some_and(|e| !e.active))
+                });
             let (manifest, act, full_id) = &wanted[i];
             let Some(slot) = slot else {
                 self.unassigned.push(UnassignedAction {
@@ -545,12 +751,15 @@ impl ModuleActionsMap {
                     module_id: manifest.id.clone(),
                     label: act.label.clone(),
                     reason: "no_free_slot".into(),
-                    detail: Some(format!("all {MODULE_ACTION_SLOT_COUNT} module action slots are in use")),
+                    detail: Some(format!(
+                        "all {MODULE_ACTION_SLOT_COUNT} module action slots are in use"
+                    )),
                 });
                 continue;
             };
             // Claim it now so the next newcomer doesn't pick the same slot.
-            self.entries.insert(slot, placeholder_entry(full_id, &manifest.id, slot));
+            self.entries
+                .insert(slot, placeholder_entry(full_id, &manifest.id, slot));
             placed.push((slot, i));
         }
 
@@ -626,12 +835,22 @@ impl ModuleActionsMap {
         }
     }
 
-    pub fn reconcile_from_registry(&mut self, registry: &ModuleRegistry, declared: &DeclaredActions) {
+    pub fn reconcile_from_registry(
+        &mut self,
+        registry: &ModuleRegistry,
+        declared: &DeclaredActions,
+    ) {
         let discovered = registry.discover();
         let state_file = registry.load_state();
         let enabled: Vec<ModuleManifest> = discovered
             .into_iter()
-            .filter(|(id, _)| state_file.modules.get(id).map(|s| s.enabled).unwrap_or(false))
+            .filter(|(id, _)| {
+                state_file
+                    .modules
+                    .get(id)
+                    .map(|s| s.enabled)
+                    .unwrap_or(false)
+            })
             .map(|(_, dm)| dm.manifest)
             .collect();
         self.reconcile_from_manifests(&enabled, declared);
@@ -755,7 +974,7 @@ fn encode_vli(mut n: u64, out: &mut Vec<u8>) {
 pub fn wrap_xz_uncompressed(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + 64);
     let flags = [0x00u8, 0x01u8]; // Check type 0x01 = CRC32
-    // Stream Header
+                                  // Stream Header
     out.extend_from_slice(&[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]);
     out.extend_from_slice(&flags);
     out.extend_from_slice(&crc32_ieee(&flags).to_le_bytes());
@@ -781,9 +1000,7 @@ pub fn wrap_xz_uncompressed(data: &[u8]) -> Vec<u8> {
     chunk_bytes += 1;
 
     let pad_len = (4 - (chunk_bytes % 4)) % 4;
-    for _ in 0..pad_len {
-        out.push(0x00);
-    }
+    out.extend(std::iter::repeat_n(0x00, pad_len));
     out.extend_from_slice(&crc32_ieee(data).to_le_bytes());
 
     // Index
@@ -881,10 +1098,13 @@ mod tests {
         assert_eq!(map.slots.get("15").map(String::as_str), Some("stream.mute"));
         assert_eq!(map.entries.get(&14).unwrap().keycode, 0x7E0E);
         assert_eq!(map.entries.get(&14).unwrap().mode, "hold");
-        assert_eq!(map.entries.get(&14).unwrap().icon.as_deref(), Some("prusa-cam.png"));
+        assert_eq!(
+            map.entries.get(&14).unwrap().icon.as_deref(),
+            Some("prusa-cam.png")
+        );
 
         // Disable m1: m2 MUST stay at slot 15!
-        map.reconcile_from_manifests(&[m2.clone()], &DeclaredActions::new());
+        map.reconcile_from_manifests(std::slice::from_ref(&m2), &DeclaredActions::new());
         assert_eq!(map.slots.get("15").map(String::as_str), Some("stream.mute"));
         assert!(!map.entries.get(&14).unwrap().active);
         assert!(map.entries.get(&15).unwrap().active);
@@ -910,7 +1130,11 @@ mod tests {
         let xz = map.build_vial_xz().unwrap();
         assert_eq!(&xz[0..6], &[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]);
         assert_eq!(&xz[xz.len() - 2..], b"YZ");
-        assert!(xz.len() <= 10240, "64-slot vial.json XZ ({} B) exceeds 10240 B cap", xz.len());
+        assert!(
+            xz.len() <= 10240,
+            "64-slot vial.json XZ ({} B) exceeds 10240 B cap",
+            xz.len()
+        );
     }
 
     fn declared(module: &str, ids: &[&str]) -> DeclaredActions {
@@ -956,11 +1180,17 @@ mod tests {
         assert_eq!(map.entries[&64].action_id, "mqtt-bridge.b25");
         assert_eq!(map.entries[&64].keycode, 0x7E40);
         assert_eq!(map.entries[&94].keycode, 0x7E5E);
-        assert!(!map.entries.contains_key(&95), "0x7E5F is the firmware Globe key");
+        assert!(
+            !map.entries.contains_key(&95),
+            "0x7E5F is the firmware Globe key"
+        );
         assert_eq!(map.entries[&96].action_id, "mqtt-bridge.b56");
         assert_eq!(slot_requires_firmware(94), None);
         assert_eq!(slot_requires_firmware(96), Some("2.1.6"));
-        assert_eq!(map.entries[&20].topic.as_deref(), Some("modules/mqtt-bridge/key"));
+        assert_eq!(
+            map.entries[&20].topic.as_deref(),
+            Some("modules/mqtt-bridge/key")
+        );
 
         // Redeclaring in a different order keeps every existing binding where it was.
         let mut reversed = ids.clone();

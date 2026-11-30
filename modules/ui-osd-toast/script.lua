@@ -77,14 +77,15 @@ function on_event(topic, payload)
     return
   end
   if topic ~= "ui/toast" or type(payload) ~= "table" then return end
-  local id = tostring(payload.id or ("toast-" .. tostring(#toasts + 1)))
+  -- Anonymous requests are distinct pills, not a shared ID when the queue is full.
+  local id = payload.id ~= nil and tostring(payload.id) or nil
   local dur = math.max(0.4, math.min(12.0, (tonumber(payload.duration_ms) or 1800) / 1000.0))
   local has_level = (payload.level ~= nil)
   local target_lvl = has_level and math.max(0.0, math.min(1.0, tonumber(payload.level) or 0.0)) or nil
 
   -- Replace in place if a toast with the same `id` is already active (zero spam stacking!)
   for _, t in ipairs(toasts) do
-    if t.id == id then
+    if id ~= nil and t.id == id then
       t.title = tostring(payload.title or t.title or "")
       t.message = tostring(payload.message or "")
       t.icon = tostring(payload.icon or t.icon or "info")

@@ -26,6 +26,8 @@ local blank_keys = {}  -- key_index -> true while a Blank rule wins (suppresses 
 
 -- Conditions & selectors state
 local host_connected = true
+local keys_by_binding = {} -- firmware keycode -> all positions on the resolved layer
+local legacy_bindings = nil -- named bindings on older hosts
 local resolved = nil          -- keyboard/resolved_keys payload
 local action_keycodes = {}    -- action_id -> numeric keycode (from system/actions)
 local bus_values = {}         -- topic -> latest payload for topics conditions watch
@@ -90,6 +92,8 @@ local KEYCODE_ALIAS = {
   KC_GRAVE = "KC_GRV", KC_COMMA = "KC_COMM", KC_SLASH = "KC_SLSH", KC_DELETE = "KC_DEL",
   KC_INSERT = "KC_INS", KC_PSCREEN = "KC_PSCR", KC_PGUP = "KC_PGUP", KC_PAGE_UP = "KC_PGUP",
   KC_PGDOWN = "KC_PGDN", KC_PAGE_DOWN = "KC_PGDN", KC_RIGHT = "KC_RGHT",
+  KC_CAPS_LOCK = "KC_CAPS", KC_CAPSLOCK = "KC_CAPS", KC_LEFT_BRACKET = "KC_LBRC",
+  KC_RIGHT_BRACKET = "KC_RBRC", KC_BACKSLASH = "KC_BSLS", KC_SEMICOLON = "KC_SCLN",
   KC_LEFT_SHIFT = "KC_LSFT", KC_RIGHT_SHIFT = "KC_RSFT",
   KC_LEFT_CTRL = "KC_LCTL", KC_RIGHT_CTRL = "KC_RCTL",
   KC_LEFT_ALT = "KC_LALT", KC_RIGHT_ALT = "KC_RALT",
@@ -110,38 +114,40 @@ local function mod_kind_for_action(act)
   return nil
 end
 
+local group_cache = {}
+
 local function apply_hardware_keymap(km)
   if type(km) ~= "table" or type(km.layers) ~= "table" or #km.layers == 0 then return end
   local l0 = km.layers[1]
   local acts = l0 and l0.keyActions
   if type(acts) ~= "table" or #acts == 0 then return end
   local next_mods = {}
+  legacy_bindings = {}
+  group_cache = {}
   for idx, act in ipairs(acts) do
-    local ki = idx - 1
-    local mk = mod_kind_for_action(act)
-    if mk then
-      next_mods[ki] = mk
-    end
-    local kc = string.upper(tostring(act.keyCode or ""))
-    if #kc > 0 then
-      KEYCODE_TO_INDEX[kc] = ki
-      local canon = KEYCODE_ALIAS[kc]
-      if canon then KEYCODE_TO_INDEX[canon] = ki end
+    if type(act) == "table" then
+      local ki = idx - 1
+      local mk = mod_kind_for_action(act)
+      if mk then next_mods[ki] = mk end
+      local kc = string.upper(tostring(act.keyCode or ""))
+      kc = KEYCODE_ALIAS[kc] or kc
+      if kc ~= "" then
+        legacy_bindings[kc] = legacy_bindings[kc] or {}
+        table.insert(legacy_bindings[kc], ki)
+      end
     end
   end
-  if next(next_mods) ~= nil then
-    MOD_KEYS = next_mods
-  end
+  MOD_KEYS = next_mods
 end
 
 local function publish_layout_regions()
   if not geom then return end
   if geom.slots then
-    bus.publish("layout/regions/slots", { owner = "keys-renderer", slots = geom.slots }, true)
+    bus.publish("layout/regions/slots", { owner = module.id(), slots = geom.slots }, true)
   end
   if geom.key_area_rect then
     bus.publish("layout/regions/keys", {
-      owner = "keys-renderer",
+      owner = module.id(),
       bounds = geom.key_area_rect,
       key_count = geom.keys and #geom.keys or 0,
     }, true)
@@ -199,7 +205,11 @@ local function resolve_key_idx(k)
     local n = tonumber(k)
     if n then return math.floor(n) end
     local up = string.upper(k)
-    return KEYCODE_TO_INDEX[up] or KEYCODE_TO_INDEX[KEYCODE_ALIAS[up] or ""]
+    local canon = KEYCODE_ALIAS[up] or up
+    local positions = legacy_bindings and legacy_bindings[canon]
+    -- Historical named selectors use the last layer-zero position with this keycode,
+    -- unlike `binding` which deliberately follows every match on the active layer.
+    return positions and positions[#positions] or KEYCODE_TO_INDEX[up] or KEYCODE_TO_INDEX[canon]
   end
   return nil
 end
@@ -213,7 +223,6 @@ local GROUP_NAMES = {
   nav = { "KC_INS", "KC_HOME", "KC_PGUP", "KC_PGDN", "KC_END", "KC_DEL" },
   mods = { "KC_LSFT", "KC_RSFT", "KC_LCTL", "KC_RCTL", "KC_LALT", "KC_RALT", "KC_LGUI", "KC_RGUI" },
 }
-local group_cache = {}
 
 local function group_keys(name)
   if group_cache[name] then return group_cache[name] end
@@ -242,6 +251,15 @@ end
 -- Every physical key a rule (or signal) targets: `key`, `keys`, `group`, or `action`
 -- (wherever that action is bound on the active layer).
 local function rule_targets(rule)
+  if rule.binding ~= nil then
+    -- `key` names a physical position; `binding` follows a resolved keycode, including when
+    -- two keys type the same letter. The name in `key` is a fallback for legacy maps only.
+    if resolved then return keys_by_binding[rule.binding] or {} end
+    if legacy_bindings then
+      local name = string.upper(tostring(rule.key or ""))
+      return legacy_bindings[KEYCODE_ALIAS[name] or name] or {}
+    end
+  end
   if rule.group ~= nil then return group_keys(tostring(rule.group)) end
   if rule.action ~= nil then
     local kc = action_keycodes[tostring(rule.action)]
@@ -276,7 +294,7 @@ local function bus_value(topic, path)
     for part in string.gmatch(path, "[^%.]+") do
       if type(v) ~= "table" then return nil end
       local n = tonumber(part)
-      v = (n and v[n + 1] ~= nil) and v[n + 1] or v[part]
+      if n and v[n + 1] ~= nil then v = v[n + 1] else v = v[part] end
       if v == nil then return nil end
     end
   end
@@ -303,10 +321,10 @@ local function bus_cond_holds(c, wanted_topics)
     if not hit then return false end
   end
   local nv = tonumber(v)
-  if c.gt ~= nil and not (nv and nv > tonumber(c.gt)) then return false end
-  if c.lt ~= nil and not (nv and nv < tonumber(c.lt)) then return false end
-  if c.gte ~= nil and not (nv and nv >= tonumber(c.gte)) then return false end
-  if c.lte ~= nil and not (nv and nv <= tonumber(c.lte)) then return false end
+  if c.gt ~= nil and not (nv and tonumber(c.gt) and nv > tonumber(c.gt)) then return false end
+  if c.lt ~= nil and not (nv and tonumber(c.lt) and nv < tonumber(c.lt)) then return false end
+  if c.gte ~= nil and not (nv and tonumber(c.gte) and nv >= tonumber(c.gte)) then return false end
+  if c.lte ~= nil and not (nv and tonumber(c.lte) and nv <= tonumber(c.lte)) then return false end
   if c.contains ~= nil and not string.find(tostring(v), tostring(c.contains), 1, true) then return false end
   return true
 end
@@ -335,7 +353,7 @@ local function when_matches(when, ki)
     local t = os.date("*t")
     local now = t.hour * 60 + t.min
     local a, b = tonumber(h1) * 60 + tonumber(m1), tonumber(h2) * 60 + tonumber(m2)
-    local inside = (a <= b) and (now >= a and now < b) or (now >= a or now < b)
+    local inside = (a <= b) and (now >= a and now < b) or (a > b and (now >= a or now < b))
     if not inside then return false, "time" end
   end
   if when.idle_ms ~= nil then
@@ -401,7 +419,15 @@ function on_event(topic, payload)
     if type(payload) == "table" then handle_inspect(payload) end
     return
   elseif topic == "keyboard/resolved_keys" then
-    resolved = type(payload) == "table" and payload or nil
+    resolved = type(payload) == "table" and type(payload.keys) == "table" and #payload.keys > 0 and payload or nil
+    keys_by_binding = {}
+    for idx, entry in ipairs(resolved and resolved.keys or {}) do
+      local code = type(entry) == "table" and tonumber(entry.keycode)
+      if code then
+        keys_by_binding[code] = keys_by_binding[code] or {}
+        table.insert(keys_by_binding[code], idx - 1)
+      end
+    end
     needs_redraw = true
     return
   elseif topic == "system/actions" then
@@ -427,9 +453,9 @@ function on_event(topic, payload)
       providers[topic] = nil
     end
     needs_redraw = true
-    elseif topic == "input/keys/event" and type(payload) == "table" then
+  elseif topic == "input/keys/event" and type(payload) == "table" then
     local ki = payload.key_index
-    if ki ~= nil then
+    if math.type(ki) == "integer" and geom and geom.keys and geom.keys[ki + 1] then
       if payload.kind == "press" then
         held_by_idx[ki] = true
       elseif payload.kind == "release" then
@@ -503,7 +529,7 @@ function on_event(topic, payload)
     apply_hardware_keymap(payload)
     needs_redraw = true
   elseif topic == "host/app/active" and type(payload) == "table" then
-    if active_app.app_id ~= payload.app_id or active_app.process_name ~= payload.process_name then
+    if active_app.app_id ~= payload.app_id or active_app.process_name ~= payload.process_name or active_app.window_title ~= payload.window_title or active_app.profile_name ~= payload.profile_name then
       active_app = payload
       needs_redraw = true
     end
@@ -1258,6 +1284,9 @@ function on_render(ctx, stage)
   has_animated_rule = false
   fx_targets = {}
   blank_keys = {}
+  local cfg = module.config()
+  local legend_style = tostring(cfg.legend_style or "dual_shift")
+  local bold_leg = cfg.bold_legends ~= false
   local default_col = module.color("legend_color", "#f2f7ff")
   local mod_mask = current_mod_mask()
   local faces = resolve_faces(mod_mask)
@@ -1314,10 +1343,6 @@ function on_render(ctx, stage)
         )
       end
 
-      local cfg = module.config()
-      local legend_style = tostring(cfg.legend_style or "dual_shift")
-      local bold_leg = cfg.bold_legends ~= false
-
       -- Helper: crisp shadowed & subtly bolded text so legends stay super readable over bright video!
       local function draw_crisp_text(tx, ty, str, sz, c, bold)
         local a = c[4] or 1.0
@@ -1341,7 +1366,12 @@ function on_render(ctx, stage)
         end
       end
 
-      local has_img = type(rule.image) == "string" and #rule.image > 0
+      local img_path = rule.image
+      if type(img_path) == "string" and img_path:find("://", 1, true) then
+        -- Older display runtimes may not have a resolver yet. Keep the caption in that case.
+        img_path = module.resolve_asset and module.resolve_asset(img_path) or nil
+      end
+      local has_img = type(img_path) == "string" and #img_path > 0
       local has_icon = type(rule.icon) == "string" and #rule.icon > 0
       -- Effect parts: glow centers on the symbol (icon/image sit above a caption) or the legend.
       key_boxes[ki].gy = ((has_icon or has_img) and #label > 0) and (vy - 10) or vy
@@ -1352,51 +1382,6 @@ function on_render(ctx, stage)
       end
       fx_targets[ki] = tg
       if has_img then
-        -- Resolve portable `module://<id>/<rel>` and `media://<fname>` asset refs locally on
-        -- BOTH Mac and keyboard so cross-device BrokerMirror messages never break image paths!
-        local img_path = rule.image
-        if string.sub(img_path, 1, 9) == "module://" then
-          local rest = string.sub(img_path, 10)
-          local mdir = module.dir():gsub("\\", "/")
-          local parent = mdir:gsub("/[^/]+$", "")
-          local cand = parent .. "/" .. rest
-          if string.sub(mdir, 1, 5) ~= "/usr/" and string.sub(mdir, 1, 6) ~= "/home/" then
-            -- On host (macOS, Linux, or Windows), optional modules may live in `local/` or `installed/`
-            -- while `keys-renderer` is `bundled/`.
-            local roots = {}
-            local home = os.getenv("HOME")
-            if home and #home > 0 then
-              table.insert(roots, home .. "/.local/share/keyglass/v2/modules")
-            end
-            local localappdata = os.getenv("LOCALAPPDATA")
-            if localappdata and #localappdata > 0 then
-              table.insert(roots, localappdata:gsub("\\", "/") .. "/keyglass/v2/modules")
-            end
-            for _, root in ipairs(roots) do
-              local local_p = root .. "/local/" .. rest
-              local inst_p = root .. "/installed/" .. rest
-              if fs.exists(local_p) then
-                cand = local_p
-                break
-              elseif fs.exists(inst_p) then
-                cand = inst_p
-                break
-              end
-            end
-          end
-          img_path = cand
-        elseif string.sub(img_path, 1, 8) == "media://" then
-          local fname = string.sub(img_path, 9)
-          local mdir = module.dir()
-          if string.sub(mdir, 1, 5) == "/usr/" or string.sub(mdir, 1, 6) == "/home/" then
-            img_path = "/home/root/keyglass/media/" .. fname
-          else
-            local home = os.getenv("HOME")
-            if home and #home > 0 then
-              img_path = home .. "/.local/share/keyglass/media/" .. fname
-            end
-          end
-        end
         -- Real PNG/image icon right inside the keycap (unlocks Stream Deck buttons & custom icons!)
         local pad = 10
         local isz = math.min(r.w - pad * 2, r.h - pad * 2)

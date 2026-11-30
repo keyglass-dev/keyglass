@@ -411,7 +411,7 @@ pub fn consumer_name(usage: u32) -> Option<&'static str> {
 mod tests {
     use super::*;
     use crate::codecs::keymap::{
-        firmware_word_to_action, qmk_action_to_firmware_word, NONE_KEYCODE, KEYGLASS_KEYS,
+        firmware_word_to_action, qmk_action_to_firmware_word, KEYGLASS_KEYS, NONE_KEYCODE,
         TRANSPARENT_KEYCODE,
     };
 

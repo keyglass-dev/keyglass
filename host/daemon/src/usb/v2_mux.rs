@@ -116,13 +116,7 @@ impl V2UsbMux {
 
     /// Enqueues a live `CH_MEDIA` video/image frame onto Priority 1 (drop-old backpressure:
     /// stale frames are dropped rather than queuing latency or stalling `CH_BUS`!).
-    pub fn send_media(
-        &self,
-        stream_name: &str,
-        codec: MediaCodec,
-        data: &[u8],
-        flags: u8,
-    ) -> bool {
+    pub fn send_media(&self, stream_name: &str, codec: MediaCodec, data: &[u8], flags: u8) -> bool {
         if !self.is_connected() {
             return false;
         }
@@ -158,7 +152,11 @@ impl V2UsbMux {
 
     /// Executes a Priority-2 Bulk RPC asynchronously over `CH_BULK_REQ` / `CH_BULK_RSP` while
     /// `CH_BUS` (P0) and `CH_MEDIA` (P1) continue preempting cleanly!
-    pub fn bulk_rpc(&self, req: BulkRpcRequest, timeout: Duration) -> Result<serde_json::Value, String> {
+    pub fn bulk_rpc(
+        &self,
+        req: BulkRpcRequest,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
         let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
         self.bulk_rpc_with_id(req_id, req, timeout)
     }
@@ -235,7 +233,10 @@ impl V2UsbMux {
             },
             Duration::from_secs(3),
         )?;
-        Ok(data.get("exists").and_then(|v| v.as_bool()).unwrap_or(false))
+        Ok(data
+            .get("exists")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false))
     }
 
     pub fn delete_file(&self, remote_path: &str) -> Result<(), String> {
@@ -361,7 +362,9 @@ impl V2UsbMux {
                 thread::sleep(Duration::from_millis(600));
                 continue;
             };
-            eprintln!("[keyglass-v2-usb] Connected in pure full-duplex OFV2 multiplexed stream mode!");
+            eprintln!(
+                "[keyglass-v2-usb] Connected in pure full-duplex OFV2 multiplexed stream mode!"
+            );
             // Note: do NOT blindly delete `/home/root/.keyglass/rollback/bridge/armed` here —
             // the update confirmation job verifies `attempt`, `trial-<id>`, and bridge version
             // before disarming rollback!
@@ -462,9 +465,8 @@ impl V2UsbMux {
                         if let Some(b) = q.pop_highest_priority() {
                             Some(b)
                         } else {
-                            let (mut q2, _) = cv
-                                .wait_timeout(q, Duration::from_millis(100))
-                                .unwrap();
+                            let (mut q2, _) =
+                                cv.wait_timeout(q, Duration::from_millis(100)).unwrap();
                             q2.pop_highest_priority()
                         }
                     };
@@ -528,7 +530,7 @@ impl V2UsbMux {
                         let extra = vec![
                             "modules/#".to_string(),
                             "display/perf".to_string(),
-                "keys/inspect/result".to_string(), // keys-renderer's answers (fluxctl keys explain, Studio)
+                            "keys/inspect/result".to_string(), // keys-renderer's answers (fluxctl keys explain, Studio)
                             "keyboard/geometry".to_string(),
                             "fx/surface/impulse".to_string(),
                         ];

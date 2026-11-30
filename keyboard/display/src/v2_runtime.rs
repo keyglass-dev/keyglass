@@ -15,9 +15,7 @@ use keyglass_compositor::{
     Canvas2D, KeySdfGrid, ParticleDot, ParticleSystem, WaveField2D, DEFAULT_ANSI_LABELS, WAVE2D_H,
     WAVE2D_W,
 };
-use keyglass_modules::{
-    KeyGlowShape, ModuleRegistry, ModuleRuntime, WaveFieldParams,
-};
+use keyglass_modules::{KeyGlowShape, ModuleRegistry, ModuleRuntime, WaveFieldParams};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,12 +39,14 @@ struct OverlayRasterResult {
     dirty_h: i32,
 }
 
+type SeqSlot<T> = Arc<(Mutex<Option<(u64, T)>>, Condvar)>;
+
 /// Coalescing off-thread 2D overlay rasterizer with zero-alloc ping-pong buffer swap,
 /// top-bar band caching, dirty-row-band tracking, and bounded same-frame wait for instant
 /// Fn / Shift / layer switches!
 struct OverlayRasterWorker {
-    req_slot: Arc<(Mutex<Option<(u64, OverlayRasterReq)>>, Condvar)>,
-    ready_slot: Arc<(Mutex<Option<(u64, OverlayRasterResult)>>, Condvar)>,
+    req_slot: SeqSlot<OverlayRasterReq>,
+    ready_slot: SeqSlot<OverlayRasterResult>,
     spare_slot: Arc<Mutex<Option<Vec<u8>>>>,
     next_seq: u64,
     stop: Arc<AtomicBool>,
@@ -97,12 +97,11 @@ fn draw_cmds_y_bounds(cmds: &[keyglass_modules::DrawCommand]) -> Option<(usize, 
 
 impl OverlayRasterWorker {
     fn spawn(font_bytes: Option<Vec<u8>>) -> Self {
-        let req_slot: Arc<(Mutex<Option<(u64, OverlayRasterReq)>>, Condvar)> =
-            Arc::new((Mutex::new(None), Condvar::new()));
+        let req_slot: SeqSlot<OverlayRasterReq> = Arc::new((Mutex::new(None), Condvar::new()));
         let px_bytes = (DISPLAY_WIDTH_PX * DISPLAY_HEIGHT_PX * 4) as usize;
-        let ready_slot: Arc<(Mutex<Option<(u64, OverlayRasterResult)>>, Condvar)> =
-            Arc::new((Mutex::new(None), Condvar::new()));
-        let spare_slot: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(Some(vec![0u8; px_bytes])));
+        let ready_slot: SeqSlot<OverlayRasterResult> = Arc::new((Mutex::new(None), Condvar::new()));
+        let spare_slot: Arc<Mutex<Option<Vec<u8>>>> =
+            Arc::new(Mutex::new(Some(vec![0u8; px_bytes])));
         let stop = Arc::new(AtomicBool::new(false));
 
         let req_bg = req_slot.clone();
@@ -113,11 +112,8 @@ impl OverlayRasterWorker {
         let join = std::thread::Builder::new()
             .name("v2-overlay-raster".into())
             .spawn(move || {
-                let mut canvas = Canvas2D::new(
-                    DISPLAY_WIDTH_PX,
-                    DISPLAY_HEIGHT_PX,
-                    font_bytes.as_deref(),
-                );
+                let mut canvas =
+                    Canvas2D::new(DISPLAY_WIDTH_PX, DISPLAY_HEIGHT_PX, font_bytes.as_deref());
                 // Cache the top-bar strip (`y = 0..266`, Clock/Weather/System/Prusa) separately
                 // and track the exact dirty vertical row band (`dirty_y..dirty_y+dirty_h`) so
                 // rapid Fn / Shift taps NEVER re-rasterize top-bar widgets or upload all 8.3 MB!
@@ -163,7 +159,10 @@ impl OverlayRasterWorker {
                             .map(|(a, b)| (a.max(TOP_BAR_H), b.max(TOP_BAR_H)))
                             .unwrap_or((TOP_BAR_H, TOP_BAR_H));
                         let y0 = prev_keys_band.0.min(cur_band.0).max(TOP_BAR_H);
-                        let y1 = prev_keys_band.1.max(cur_band.1).min(DISPLAY_HEIGHT_PX as usize);
+                        let y1 = prev_keys_band
+                            .1
+                            .max(cur_band.1)
+                            .min(DISPLAY_HEIGHT_PX as usize);
                         prev_keys_band = cur_band;
                         if y1 > y0 {
                             (y0 as i32, (y1 - y0) as i32)
@@ -190,7 +189,10 @@ impl OverlayRasterWorker {
                             canvas.execute(&req.under_key_draws);
                         }
                         if !req.has_custom_keys_renderer {
-                            canvas.blit_cached_default_key_legends(&req.geometry, DEFAULT_ANSI_LABELS);
+                            canvas.blit_cached_default_key_legends(
+                                &req.geometry,
+                                DEFAULT_ANSI_LABELS,
+                            );
                         }
                         if !req.world_overlay_draws.is_empty() {
                             canvas.execute(&req.world_overlay_draws);
@@ -352,7 +354,6 @@ pub struct KeyboardV2Display {
     pub overlay_dirty: bool,
     pub overlay_dirty_band: (i32, i32),
     last_keys_hash: u64,
-    cached_under_key_draws: Vec<keyglass_modules::DrawCommand>,
     last_tiles_hash: u64,
     last_world_hash: u64,
     last_tiles_ms: u64,
@@ -395,7 +396,13 @@ fn hash_draw_list(cmds: &[keyglass_modules::DrawCommand]) -> u64 {
                 hash_f32(&mut h, *ch);
             }
             DrawCommand::ClearClip => 1u8.hash(&mut h),
-            DrawCommand::Rect { x, y, w, h: ch, color } => {
+            DrawCommand::Rect {
+                x,
+                y,
+                w,
+                h: ch,
+                color,
+            } => {
                 2u8.hash(&mut h);
                 hash_f32(&mut h, *x);
                 hash_f32(&mut h, *y);
@@ -403,7 +410,16 @@ fn hash_draw_list(cmds: &[keyglass_modules::DrawCommand]) -> u64 {
                 hash_f32(&mut h, *ch);
                 hash_color(&mut h, color);
             }
-            DrawCommand::RoundRect { x, y, w, h: ch, radius, color, stroke_width, stroke_color } => {
+            DrawCommand::RoundRect {
+                x,
+                y,
+                w,
+                h: ch,
+                radius,
+                color,
+                stroke_width,
+                stroke_color,
+            } => {
                 3u8.hash(&mut h);
                 hash_f32(&mut h, *x);
                 hash_f32(&mut h, *y);
@@ -414,7 +430,14 @@ fn hash_draw_list(cmds: &[keyglass_modules::DrawCommand]) -> u64 {
                 hash_f32(&mut h, *stroke_width);
                 hash_color(&mut h, stroke_color);
             }
-            DrawCommand::Circle { cx, cy, r, color, stroke_width, stroke_color } => {
+            DrawCommand::Circle {
+                cx,
+                cy,
+                r,
+                color,
+                stroke_width,
+                stroke_color,
+            } => {
                 4u8.hash(&mut h);
                 hash_f32(&mut h, *cx);
                 hash_f32(&mut h, *cy);
@@ -423,7 +446,13 @@ fn hash_draw_list(cmds: &[keyglass_modules::DrawCommand]) -> u64 {
                 hash_f32(&mut h, *stroke_width);
                 hash_color(&mut h, stroke_color);
             }
-            DrawCommand::Ellipse { cx, cy, rx, ry, color } => {
+            DrawCommand::Ellipse {
+                cx,
+                cy,
+                rx,
+                ry,
+                color,
+            } => {
                 5u8.hash(&mut h);
                 hash_f32(&mut h, *cx);
                 hash_f32(&mut h, *cy);
@@ -431,7 +460,14 @@ fn hash_draw_list(cmds: &[keyglass_modules::DrawCommand]) -> u64 {
                 hash_f32(&mut h, *ry);
                 hash_color(&mut h, color);
             }
-            DrawCommand::Line { x1, y1, x2, y2, width, color } => {
+            DrawCommand::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                width,
+                color,
+            } => {
                 6u8.hash(&mut h);
                 hash_f32(&mut h, *x1);
                 hash_f32(&mut h, *y1);
@@ -440,7 +476,15 @@ fn hash_draw_list(cmds: &[keyglass_modules::DrawCommand]) -> u64 {
                 hash_f32(&mut h, *width);
                 hash_color(&mut h, color);
             }
-            DrawCommand::Arc { cx, cy, r, start_deg, end_deg, width, color } => {
+            DrawCommand::Arc {
+                cx,
+                cy,
+                r,
+                start_deg,
+                end_deg,
+                width,
+                color,
+            } => {
                 7u8.hash(&mut h);
                 hash_f32(&mut h, *cx);
                 hash_f32(&mut h, *cy);
@@ -450,7 +494,14 @@ fn hash_draw_list(cmds: &[keyglass_modules::DrawCommand]) -> u64 {
                 hash_f32(&mut h, *width);
                 hash_color(&mut h, color);
             }
-            DrawCommand::Pie { cx, cy, r, start_deg, end_deg, color } => {
+            DrawCommand::Pie {
+                cx,
+                cy,
+                r,
+                start_deg,
+                end_deg,
+                color,
+            } => {
                 10u8.hash(&mut h);
                 hash_f32(&mut h, *cx);
                 hash_f32(&mut h, *cy);
@@ -459,7 +510,14 @@ fn hash_draw_list(cmds: &[keyglass_modules::DrawCommand]) -> u64 {
                 hash_f32(&mut h, *end_deg);
                 hash_color(&mut h, color);
             }
-            DrawCommand::Text { x, y, text, size, color, align } => {
+            DrawCommand::Text {
+                x,
+                y,
+                text,
+                size,
+                color,
+                align,
+            } => {
                 8u8.hash(&mut h);
                 hash_f32(&mut h, *x);
                 hash_f32(&mut h, *y);
@@ -468,7 +526,14 @@ fn hash_draw_list(cmds: &[keyglass_modules::DrawCommand]) -> u64 {
                 hash_color(&mut h, color);
                 (*align as u8).hash(&mut h);
             }
-            DrawCommand::Image { x, y, w, h: ch, path, tint } => {
+            DrawCommand::Image {
+                x,
+                y,
+                w,
+                h: ch,
+                path,
+                tint,
+            } => {
                 9u8.hash(&mut h);
                 hash_f32(&mut h, *x);
                 hash_f32(&mut h, *y);
@@ -508,8 +573,10 @@ impl KeyboardV2Display {
             .unwrap_or_else(|| std::path::Path::new("/home/root/keyglass/v2"));
         let prefs_path = base_v2_dir.join("display_prefs.json");
         let resolved_keys_cache_path = base_v2_dir.join("resolved_keys.json");
+        let media_dir = base_v2_dir.with_file_name("media");
         let registry = ModuleRegistry::new(bundled_dir, installed_dir, local_dir, state_path);
-        let mut runtime = ModuleRuntime::new(broker.clone(), geometry.clone());
+        let mut runtime =
+            ModuleRuntime::new(broker.clone(), geometry.clone()).with_media_dir(media_dir);
         let discovered = registry.discover();
         let saved = registry.load_state();
         runtime.sync_modules(&discovered, &saved.modules);
@@ -519,13 +586,19 @@ impl KeyboardV2Display {
         let overlay_worker = OverlayRasterWorker::spawn(font_bytes.map(|b| b.to_vec()));
         let keys_canvas = Canvas2D::new(DISPLAY_WIDTH_PX, DISPLAY_HEIGHT_PX, font_bytes);
         let parallax_rx = broker
-            .subscribe("display/parallax", keyglass_bus::SubscribeOptions::default())
+            .subscribe(
+                "display/parallax",
+                keyglass_bus::SubscribeOptions::default(),
+            )
             .expect("valid parallax topic");
         let power_rx = broker
             .subscribe("display/power", keyglass_bus::SubscribeOptions::default())
             .expect("valid power topic");
         let host_display_rx = broker
-            .subscribe("host/display/state", keyglass_bus::SubscribeOptions::default())
+            .subscribe(
+                "host/display/state",
+                keyglass_bus::SubscribeOptions::default(),
+            )
             .expect("valid host display state topic");
         let mirror = keyglass_bus::BrokerMirror::new(broker.clone(), "host");
 
@@ -573,7 +646,6 @@ impl KeyboardV2Display {
             overlay_dirty: true,
             overlay_dirty_band: (0, DISPLAY_HEIGHT_PX as i32),
             last_keys_hash: 0,
-            cached_under_key_draws: Vec::new(),
             last_tiles_hash: 0,
             last_world_hash: 0,
             last_tiles_ms: 0,
@@ -763,14 +835,14 @@ impl KeyboardV2Display {
                 return;
             }
             let mut next = [0u8; 32];
-            for i in 0..32 {
+            for (i, slot) in next.iter_mut().enumerate() {
                 let Some(pair) = hex.get(i * 2..i * 2 + 2) else {
                     return;
                 };
                 let Ok(b) = u8::from_str_radix(pair, 16) else {
                     return;
                 };
-                next[i] = b;
+                *slot = b;
             }
             for k in 0..self.geometry.keys.len().min(256) {
                 let was = (self.last_bitmap[k >> 3] & (1 << (k & 7))) != 0;
@@ -878,11 +950,9 @@ impl KeyboardV2Display {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as u32,
         };
-        let _ = self.broker.publish_typed(
-            topics::KEYBOARD_STATE,
-            &ks,
-            PublishOptions::retained(),
-        );
+        let _ = self
+            .broker
+            .publish_typed(topics::KEYBOARD_STATE, &ks, PublishOptions::retained());
     }
 
     fn resolve_action_id(&self, slot: u16) -> Option<String> {
@@ -892,7 +962,7 @@ impl KeyboardV2Display {
                 if let Ok(json) = serde_json::from_str::<Value>(&raw) {
                     if let Some(id) = json
                         .get("slots")
-                        .and_then(|s| s.get(&slot.to_string()))
+                        .and_then(|s| s.get(slot.to_string()))
                         .and_then(|v| v.as_str())
                     {
                         return Some(id.to_string());
@@ -921,7 +991,10 @@ impl KeyboardV2Display {
 
     fn handle_flux_action(&mut self, val: &Value) {
         let slot = val.get("slot").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
-        let pressed = val.get("pressed").and_then(|v| v.as_bool()).unwrap_or(false);
+        let pressed = val
+            .get("pressed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let mods = val.get("mods").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
         let layer = val.get("layer").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
         let profile = val.get("profile").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
@@ -934,19 +1007,21 @@ impl KeyboardV2Display {
             layer,
             profile,
         };
-        let _ = self
-            .broker
-            .publish_typed(topics::INPUT_FLUX_ACTION, &ev, PublishOptions::default());
+        let _ =
+            self.broker
+                .publish_typed(topics::INPUT_FLUX_ACTION, &ev, PublishOptions::default());
 
         // Dispatch standalone on the keyboard bus using retained `system/actions` metadata
         // (supports both `mode == "tap"` and `mode == "hold"` with zero host round-trip!)
-        let meta = self
-            .broker
-            .get_retained("system/actions")
-            .and_then(|m| m.payload.get("slots").and_then(|s| s.get(&slot.to_string())).cloned());
+        let meta = self.broker.get_retained("system/actions").and_then(|m| {
+            m.payload
+                .get("slots")
+                .and_then(|s| s.get(slot.to_string()))
+                .cloned()
+        });
         if let Some(m) = meta {
             if let Some(aid) = m.get("action_id").and_then(|v| v.as_str()) {
-                let sem_topic = format!("actions/{}", aid.replace('.', "/").replace(':', "/"));
+                let sem_topic = format!("actions/{}", aid.replace(['.', ':'], "/"));
                 let _ = self.broker.publish(
                     &sem_topic,
                     serde_json::json!({ "pressed": pressed, "slot": slot, "mods": mods, "layer": layer }),
@@ -958,7 +1033,9 @@ impl KeyboardV2Display {
                 // host from the same key press over USB; publishing here too would reach the host
                 // a second time through the bus mirror and fire the action twice.
                 // (`modules/streamdeck/key` is for hosts that predate the `dispatch` field.)
-                if m.get("dispatch").and_then(|v| v.as_str()) == Some("host") || topic == "modules/streamdeck/key" {
+                if m.get("dispatch").and_then(|v| v.as_str()) == Some("host")
+                    || topic == "modules/streamdeck/key"
+                {
                     return;
                 }
                 let retain = m.get("retain").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -969,7 +1046,10 @@ impl KeyboardV2Display {
                     PublishOptions::default()
                 };
                 if pressed {
-                    let payload = m.get("payload").cloned().unwrap_or_else(|| serde_json::json!({}));
+                    let payload = m
+                        .get("payload")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({}));
                     let _ = self.broker.publish(topic, payload, opts);
                 } else if mode == "hold" {
                     let rel = m
@@ -1090,7 +1170,10 @@ impl KeyboardV2Display {
                         .get("gpuUnified")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false),
-                    vram_used_gb: hw.get("vramUsed").and_then(|v| v.as_f64()).map(|v| v as f32),
+                    vram_used_gb: hw
+                        .get("vramUsed")
+                        .and_then(|v| v.as_f64())
+                        .map(|v| v as f32),
                     vram_total_gb: hw
                         .get("totalVram")
                         .and_then(|v| v.as_f64())
@@ -1434,11 +1517,8 @@ impl KeyboardV2Display {
     /// from the keyboard's physical viewing settings and republishes `keyboard/geometry` onto the bus.
     pub fn apply_parallax_settings(&mut self, settings: &crate::layout::ParallaxConfig) {
         for k in &mut self.geometry.keys {
-            let (dx, dy) = crate::layout::compute_key_parallax(
-                settings,
-                k.center_x as f64,
-                k.center_y as f64,
-            );
+            let (dx, dy) =
+                crate::layout::compute_key_parallax(settings, k.center_x as f64, k.center_y as f64);
             k.parallax_dx = dx as f32;
             k.parallax_dy = dy as f32;
             k.visual_x = k.center_x + dx as f32;

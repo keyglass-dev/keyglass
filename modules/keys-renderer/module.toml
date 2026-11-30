@@ -1,7 +1,7 @@
 id = "keys-renderer"
 name = "Key Legends & Icons Renderer"
-version = "2.2.0"
-description = "Core modular key-face compositor: resolves all `keys/providers/#` claims (keymap, Shift case, v1 shortcuts, game ability decks) in one atomic zero-flash frame with full parallax alignment"
+version = "2.3.0"
+description = "Draws key faces from keys/providers/# rules at each key’s parallax-corrected position; responds to modifier, layer, app and bus conditions"
 author = "Keyglass"
 category = "effect"
 tags = ["keys", "core", "legends", "parallax"]
@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/keys-renderer"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "v2.2.0: Adds the vector lock icon and keeps long action labels within the keycap without splitting UTF-8 characters."
+changelog = "v2.3.0: Resolve binding selectors on the active layer and image references through the local asset library. Fix time ranges and false or nonnumeric bus conditions. Retains the vector padlock and UTF-8 label fitting."
 
 maturity = "stable"
 
@@ -44,9 +44,3 @@ key = "legend_color"
 label = "Default Legend Color"
 kind = "color"
 default = "#f2f7ff"
-
-[[settings]]
-key = "shortcut_color"
-label = "Shortcut Icon Accent"
-kind = "color"
-default = "#5ce1ff"
