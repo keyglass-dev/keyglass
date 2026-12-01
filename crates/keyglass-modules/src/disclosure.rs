@@ -189,10 +189,11 @@ pub fn inspect_module_dir(dir: &Path) -> Result<DisclosureReport, String> {
 
     let has_native_binaries = files
         .iter()
-        .any(|f| f.kind == InspectedFileKind::NativeBinary);
-    let has_host_files = files.iter().any(|f| {
-        f.kind == InspectedFileKind::HostScript || f.kind == InspectedFileKind::NativeBinary
-    });
+        .any(|f| f.kind == InspectedFileKind::NativeBinary)
+        || manifest.entrypoints.keyboard_bin.is_some();
+    let has_host_files = files
+        .iter()
+        .any(|f| f.kind == InspectedFileKind::HostScript);
     let runs_host_process = manifest.entrypoints.host.is_some() || has_host_files;
     let has_lua_script = files.iter().any(|f| f.kind == InspectedFileKind::LuaScript);
     let has_shaders = files.iter().any(|f| f.kind == InspectedFileKind::Shader);
@@ -202,6 +203,11 @@ pub fn inspect_module_dir(dir: &Path) -> Result<DisclosureReport, String> {
         warnings.push(format!(
             "Runs unrestricted host process on your computer: {}",
             manifest.entrypoints.host.as_deref().unwrap_or("")
+        ));
+    }
+    if let Some(kb_bin) = manifest.entrypoints.keyboard_bin.as_deref() {
+        warnings.push(format!(
+            "Runs a native Linux executable directly on your keyboard processor: {kb_bin}. Only install from a source you trust."
         ));
     }
     if has_native_binaries {

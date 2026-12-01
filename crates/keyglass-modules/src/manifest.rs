@@ -60,6 +60,11 @@ pub struct Entrypoints {
     pub shader: Option<String>,
     #[serde(default)]
     pub host: Option<String>,
+    /// Optional native Linux ARM64 executable shipped inside the module directory and launched
+    /// directly on the keyboard display processor (speaks the `KGFB` stdin/stdout framebuffer
+    /// protocol; works 100% offline with zero computer connected).
+    #[serde(default)]
+    pub keyboard_bin: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

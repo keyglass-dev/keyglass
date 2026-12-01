@@ -331,6 +331,7 @@ pub struct KeyboardV2Display {
     pub active_media_path: Option<String>,
     pub active_stream_name: Option<String>,
     pub stream_overlays: Vec<keyglass_modules::StreamOverlayCmd>,
+    pub keyboard_app: crate::keyboard_app::KeyboardAppManager,
     pub bg_dimming: f32,
     pub top_fade: f32,
     parallax_rx: keyglass_bus::Subscription,
@@ -640,6 +641,7 @@ impl KeyboardV2Display {
             active_media_path: None,
             active_stream_name: None,
             stream_overlays: Vec::new(),
+            keyboard_app: crate::keyboard_app::KeyboardAppManager::new(),
             bg_dimming: 0.0,
             top_fade: 0.0,
             parallax_rx,
@@ -966,6 +968,9 @@ impl KeyboardV2Display {
                             &ev,
                             PublishOptions::default(),
                         );
+                        // Forward physical key press/release straight to any active on-device
+                        // `keyboard_bin` app (100% local on the keyboard, zero computer needed!).
+                        self.keyboard_app.send_key(ev.key_index, now);
                     }
                 }
             }
@@ -1471,6 +1476,14 @@ impl KeyboardV2Display {
         self.active_media_path = scene.background_media.clone();
         self.active_stream_name = scene.background_stream.clone();
         self.stream_overlays = scene.stream_overlays;
+        self.keyboard_app.reconcile(scene.keyboard_app.as_ref());
+        if let Some(exited_id) = self.keyboard_app.take_exited_module() {
+            let _ = self.broker.publish(
+                format!("modules/{exited_id}/keyboard_app_exited"),
+                serde_json::json!({ "module_id": exited_id }),
+                PublishOptions::default(),
+            );
+        }
         self.bg_dimming = scene.bg_dimming;
         self.top_fade = scene.top_fade;
         self.dt_sec = dt;

@@ -139,6 +139,7 @@ impl AssetLibrary {
 struct RenderCtxHandle {
     module_id: String,
     module_dir: PathBuf,
+    keyboard_bin: Option<String>,
     stage: CompositorStage,
     scene: Arc<Mutex<FrameScene>>,
 }
@@ -537,6 +538,47 @@ impl UserData for RenderCtxHandle {
         });
         methods.add_method("keep_layer", |_, this, ()| {
             this.scene.lock().unwrap().keep_under_key_layer = true;
+            Ok(())
+        });
+        methods.add_method("keyboard_app", |_, this, opts: Table| {
+            let active: bool = opts.get("active").unwrap_or(true);
+            if !active {
+                let mut s = this.scene.lock().unwrap();
+                if s.keyboard_app
+                    .as_ref()
+                    .is_some_and(|a| a.module_id == this.module_id)
+                {
+                    s.keyboard_app = None;
+                }
+                return Ok(());
+            }
+            let Some(bin_rel) = this.keyboard_bin.clone() else {
+                return Err(mlua::Error::RuntimeError(
+                    "keyboard_app requires `[entrypoints] keyboard_bin` in module.toml".into(),
+                ));
+            };
+            let mut args = Vec::new();
+            if let Ok(t) = opts.get::<Table>("args") {
+                for v in t.sequence_values::<String>().flatten() {
+                    args.push(v);
+                }
+            }
+            let mut rect = [0.0_f32, 0.0, 1920.0, 1080.0];
+            if let Ok(rt) = opts.get::<Table>("rect") {
+                rect[0] = rt.get("x").or_else(|_| rt.get(1)).unwrap_or(0.0);
+                rect[1] = rt.get("y").or_else(|_| rt.get(2)).unwrap_or(0.0);
+                rect[2] = rt.get("w").or_else(|_| rt.get(3)).unwrap_or(1920.0);
+                rect[3] = rt.get("h").or_else(|_| rt.get(4)).unwrap_or(1080.0);
+            }
+            let pixelated: bool = opts.get("pixelated").unwrap_or(true);
+            this.scene.lock().unwrap().keyboard_app = Some(crate::ir::KeyboardAppCmd {
+                module_id: this.module_id.clone(),
+                module_dir: this.module_dir.to_string_lossy().into_owned(),
+                bin_rel,
+                args,
+                rect,
+                pixelated,
+            });
             Ok(())
         });
     }
@@ -2010,6 +2052,7 @@ impl ModuleRuntime {
                     let handle = RenderCtxHandle {
                         module_id: loaded.discovered.manifest.id.clone(),
                         module_dir: loaded.discovered.path.clone(),
+                        keyboard_bin: loaded.discovered.manifest.entrypoints.keyboard_bin.clone(),
                         stage,
                         scene: scene.clone(),
                     };

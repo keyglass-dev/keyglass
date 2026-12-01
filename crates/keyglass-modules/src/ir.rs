@@ -212,6 +212,26 @@ pub struct StreamOverlayCmd {
 }
 
 /// Aggregated visual output from all active modules for one compositor frame.
+/// Request from a module with `[entrypoints] keyboard_bin` to run its native on-device
+/// framebuffer app (`KGFB` stdin/stdout protocol) inside `rect` on the keyboard display.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeyboardAppCmd {
+    pub module_id: String,
+    pub module_dir: String,
+    pub bin_rel: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Target viewport rectangle `[x, y, w, h]` in 1920×1080 display coordinates.
+    pub rect: [f32; 4],
+    /// True = crisp `GL_NEAREST` pixel-art scaling; false = smooth `GL_LINEAR`.
+    #[serde(default = "default_true")]
+    pub pixelated: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FrameScene {
     pub time_sec: f32,
@@ -224,6 +244,9 @@ pub struct FrameScene {
     /// Optional live `CH_MEDIA` streams rendered inside bounded popup/widget rects (e.g. Prusa camera popup!).
     #[serde(default)]
     pub stream_overlays: Vec<StreamOverlayCmd>,
+    /// Optional active native on-keyboard framebuffer app (`[entrypoints] keyboard_bin`).
+    #[serde(default)]
+    pub keyboard_app: Option<KeyboardAppCmd>,
     /// GPU-side background dimming factor `[0.0..0.9]` (0 = full brightness, 0.3 = 30% darker).
     #[serde(default)]
     pub bg_dimming: f32,

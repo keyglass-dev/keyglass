@@ -37,6 +37,7 @@ const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
 const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
 const GL_TEXTURE_WRAP_S: u32 = 0x2802;
 const GL_TEXTURE_WRAP_T: u32 = 0x2803;
+const GL_NEAREST: i32 = 0x2600;
 const GL_LINEAR: i32 = 0x2601;
 const GL_CLAMP_TO_EDGE: i32 = 0x812F;
 const GL_LUMINANCE: u32 = 0x1909;
@@ -1007,6 +1008,8 @@ pub struct WaylandGpuPresenter {
     tex_ov_y: u32,
     tex_ov_uv: u32,
     ov_nv12_dims: (i32, i32),
+    tex_kb_app: u32,
+    kb_app_dims: (i32, i32),
     fbo_a: u32,
     tex_fbo_a: u32,
     fbo_b: u32,
@@ -1265,6 +1268,8 @@ impl WaylandGpuPresenter {
                 tex_ov_y: 0,
                 tex_ov_uv: 0,
                 ov_nv12_dims: (0, 0),
+                tex_kb_app: 0,
+                kb_app_dims: (0, 0),
                 fbo_a: fbos[0],
                 tex_fbo_a,
                 fbo_b: fbos[1],
@@ -2013,6 +2018,7 @@ impl WaylandGpuPresenter {
         active_keys_hash: u64,
         pending_keys_upload: Option<(u64, &[u8])>,
         stream_overlay_rects: &[(i32, i32, i32, i32)],
+        kb_app: Option<&crate::keyboard_app::KeyboardAppFrame<'_>>,
     ) -> Result<(), String> {
         let _ = self.queue.dispatch_pending(&mut self.state);
         unsafe {
@@ -2301,6 +2307,89 @@ impl WaylandGpuPresenter {
 
                 self.draw_particle_dots(particle_dots);
 
+                // Pass 2c: Native on-keyboard framebuffer app (`[entrypoints] keyboard_bin`, e.g. real DOOM!)
+                // Aspect-preserving blit with jet-black letterbox/pillarbox cleanly beneath keycaps & overlays!
+                if let Some(app) = kb_app {
+                    if app.width > 0 && app.height > 0 {
+                        if self.tex_kb_app == 0 {
+                            let mut t: u32 = 0;
+                            (self.gl.gl_gen_textures)(1, &mut t);
+                            (self.gl.gl_bind_texture)(GL_TEXTURE_2D, t);
+                            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                            self.tex_kb_app = t;
+                        }
+                        (self.gl.gl_active_texture)(GL_TEXTURE0);
+                        (self.gl.gl_bind_texture)(GL_TEXTURE_2D, self.tex_kb_app);
+                        let filter = if app.pixelated { GL_NEAREST } else { GL_LINEAR };
+                        (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+                        (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+                        if let Some(rgba) = app.upload_rgba {
+                            if rgba.len() >= (app.width as usize) * (app.height as usize) * 4 {
+                                if self.kb_app_dims != (app.width, app.height) {
+                                    (self.gl.gl_tex_image_2d)(
+                                        GL_TEXTURE_2D,
+                                        0,
+                                        GL_RGBA as i32,
+                                        app.width,
+                                        app.height,
+                                        0,
+                                        GL_RGBA,
+                                        GL_UNSIGNED_BYTE,
+                                        rgba.as_ptr() as *const c_void,
+                                    );
+                                    self.kb_app_dims = (app.width, app.height);
+                                } else {
+                                    (self.gl.gl_tex_sub_image_2d)(
+                                        GL_TEXTURE_2D,
+                                        0,
+                                        0,
+                                        0,
+                                        app.width,
+                                        app.height,
+                                        GL_RGBA,
+                                        GL_UNSIGNED_BYTE,
+                                        rgba.as_ptr() as *const c_void,
+                                    );
+                                }
+                            }
+                        }
+                        if self.kb_app_dims.0 > 0 && self.kb_app_dims.1 > 0 {
+                            (self.gl.gl_clear_color)(0.0, 0.0, 0.0, 1.0);
+                            (self.gl.gl_clear)(GL_COLOR_BUFFER_BIT);
+                            let [rx, ry, rw, rh] = app.rect;
+                            let rw = rw.max(1.0);
+                            let rh = rh.max(1.0);
+                            // Classic CRT 4:3 aspect correction for 320x200 / 640x400 DOOM!
+                            let src_aspect = if (app.width == 320 && app.height == 200)
+                                || (app.width == 640 && app.height == 400)
+                            {
+                                4.0 / 3.0
+                            } else {
+                                app.width as f32 / app.height as f32
+                            };
+                            let dst_aspect = rw / rh;
+                            let (dw, dh) = if dst_aspect > src_aspect {
+                                ((rh * src_aspect).round(), rh.round())
+                            } else {
+                                (rw.round(), (rw / src_aspect).round())
+                            };
+                            let dx = (rx + (rw - dw) * 0.5).round() as i32;
+                            let dy = (ry + (rh - dh) * 0.5).round() as i32;
+                            let gl_y = (self.height - dy - dh as i32).max(0);
+                            (self.gl.gl_disable)(GL_BLEND);
+                            (self.gl.gl_viewport)(dx, gl_y, dw as i32, dh as i32);
+                            (self.gl.gl_use_program)(self.prog_v2_overlay);
+                            (self.gl.gl_uniform1i)(
+                                (self.gl.gl_get_uniform_location)(self.prog_v2_overlay, c"u_tex".as_ptr()),
+                                0,
+                            );
+                            self.draw_fullscreen_quad(self.prog_v2_overlay);
+                            (self.gl.gl_viewport)(0, 0, self.width, self.height);
+                        }
+                    }
+                }
+
                 // Pass 3a: Cached Keycap Layer (8-slot VRAM LRU -> 0.000 ms bind on repeat Fn/Shift/layer taps!)
                 self.v2_keys_tick = self.v2_keys_tick.wrapping_add(1);
                 let tick = self.v2_keys_tick;
@@ -2404,7 +2493,11 @@ impl WaylandGpuPresenter {
                 }
 
                 // Pass 3b: 2D Straight-Alpha Top-Bar & World Overlay (Widgets + Toasts + Idle Pet)
-                if overlay_rgba.len() >= (self.width as usize) * (self.height as usize) * 4 {
+                // Hidden while a full-screen on-device `keyboard_app` owns the top bar (e.g. DOOM)!
+                let kb_app_covers_top = kb_app.is_some_and(|a| a.rect[1] < 240.0);
+                if !kb_app_covers_top
+                    && overlay_rgba.len() >= (self.width as usize) * (self.height as usize) * 4
+                {
                     (self.gl.gl_active_texture)(GL_TEXTURE0);
                     (self.gl.gl_bind_texture)(GL_TEXTURE_2D, self.tex_v2_overlay);
                     if !self.v2_overlay_uploaded {
@@ -2620,6 +2713,9 @@ impl Drop for WaylandGpuPresenter {
             if self.v2_ping_fbo[0] != 0 {
                 (self.gl.gl_delete_framebuffers)(2, self.v2_ping_fbo.as_ptr());
                 (self.gl.gl_delete_textures)(2, self.v2_ping_tex.as_ptr());
+            }
+            if self.tex_kb_app != 0 {
+                (self.gl.gl_delete_textures)(1, &self.tex_kb_app);
             }
             if self.tex_ov_y != 0 {
                 let ovt = [self.tex_ov_y, self.tex_ov_uv];

@@ -196,6 +196,7 @@ fn main() {
         .find_map(|p| std::fs::read(p).ok());
 
         let v2_state_path = Path::new(&v2_root).join("modules_state.json");
+        let mut kb_app_scratch: Vec<u8> = Vec::new();
         let mut v2 = KeyboardV2Display::new(
             std::path::PathBuf::from("/usr/lib/keyglass/display/modules"),
             std::path::PathBuf::from(&v2_root).join("modules"),
@@ -545,6 +546,7 @@ fn main() {
                 let pending_keys = v2
                     .pending_keys_upload
                     .map(|h| (h, v2.keys_canvas.rgba.as_slice()));
+                let kb_app_frame = v2.keyboard_app.fetch_frame(&mut kb_app_scratch);
                 if let Err(e) = gpu.render_v2_and_swap(
                     cached_suspended,
                     has_bg_media,
@@ -574,6 +576,7 @@ fn main() {
                     v2.active_keys_hash,
                     pending_keys,
                     &stream_overlay_rects,
+                    kb_app_frame.as_ref(),
                 ) {
                     log_diag(&format!("render_v2_and_swap error: {e}"));
                 }
