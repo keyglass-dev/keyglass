@@ -20,7 +20,7 @@ export const StudioRoot: React.FC<{ services?: StudioServices }> = ({ services: 
       />
     );
   }
-  return <App platform={platform} />;
+  return <App platform={platform} services={services} />;
 };
 
 export default StudioRoot;

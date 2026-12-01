@@ -2,11 +2,13 @@ import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "./api/daemonClient";
 import { createDaemonClient } from "./api/daemonClient";
-import { type ActiveProfileState, type V2ModuleRecord, v2Client } from "./api/v2Client";
+import { createStudioServices, type StudioServices } from "./api/services";
+import { type ActiveProfileState, type KeyboardSetupOrigin, type V2ModuleRecord, v2Client } from "./api/v2Client";
 import { ActuationPanel } from "./components/ActuationPanel";
 import { CopyFromKeyboardDialog } from "./components/CopyFromKeyboardDialog";
 import { DevicePanel } from "./components/DevicePanel";
 import { HomeView } from "./components/HomeView";
+import { KeyboardSetupBanner } from "./components/KeyboardSetupBanner";
 import type { SurfaceKeyGeom } from "./components/KeyboardSurface";
 import { KeycapsTab } from "./components/KeycapsTab";
 import { ModuleStoreView } from "./components/ModuleStoreView";
@@ -17,6 +19,9 @@ import { QmkKeymapView } from "./components/QmkKeymapView";
 import { ShortcutsProfilesPanel } from "./components/ShortcutsProfilesPanel";
 import { StreamDeckView } from "./components/StreamDeckView";
 import { TopBarDockTab } from "./components/TopBarDockTab";
+import { UpdatesView } from "./components/UpdatesView";
+import { VersionsSummary } from "./components/VersionsSummary";
+import { type UpdateCenterOptions, useUpdateCenter } from "./hooks/useUpdateCenter";
 import type { AssetCatalog, DeviceStatus, KeyglassConfig, PreviewKeyRect } from "./types/keyglass";
 import { isKeyboardConnected, PLACEHOLDER_CONFIG } from "./types/keyglass";
 
@@ -25,16 +30,51 @@ export type StudioView =
   | { kind: "module"; moduleId: string; focusKey?: number | null; focusProfileId?: string | null }
   | { kind: "actuation" }
   | { kind: "store" }
+  | { kind: "updates" }
   | { kind: "device" };
+
+/** The view a launcher's `--page` asks for (see `src-tauri/src/navigation.rs`). */
+function viewForPage(page: string): StudioView | null {
+  switch (page) {
+    case "updates":
+      return { kind: "updates" };
+    case "firmware":
+      return { kind: "device" };
+    case "actuation":
+      return { kind: "actuation" };
+    case "keymap":
+      return { kind: "module", moduleId: "keys-keymap" };
+    case "profiles":
+    case "named_profiles":
+      return { kind: "module", moduleId: "profiles" };
+    default:
+      return null;
+  }
+}
+
+/** Identifies one sync's setup on the keyboard, so "Not now" applies to that setup only. */
+function setupSignature(o: KeyboardSetupOrigin): string {
+  const r = o.remote;
+  return r ? `${r.host_id}:${r.setup_sha256 || r.state_sha256}:${r.synced_at_ms}` : "";
+}
 
 interface AppProps {
   client?: DaemonClient;
   initialConfig?: KeyglassConfig;
   platform?: string;
+  services?: StudioServices;
+  updateOptions?: UpdateCenterOptions;
 }
 
-export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig, platform }) => {
+export const App: React.FC<AppProps> = ({
+  client: injectedClient,
+  initialConfig,
+  platform,
+  services: injectedServices,
+  updateOptions,
+}) => {
   const [client] = useState<DaemonClient>(() => injectedClient ?? createDaemonClient());
+  const [services] = useState<StudioServices>(() => injectedServices ?? createStudioServices());
   const [view, setView] = useState<StudioView>({ kind: "home" });
   const [modules, setModules] = useState<V2ModuleRecord[]>([]);
   const [geomKeys, setGeomKeys] = useState<SurfaceKeyGeom[]>([]);
@@ -225,6 +265,77 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
 
   const keyboardConnected = v2UsbProtocol === "ofv2" || isKeyboardConnected(status);
 
+  const updates = useUpdateCenter(services, modules, updateOptions);
+  const refreshUpdates = updates.refresh;
+  const dismissUpdateNotice = updates.dismissNotice;
+  const viewingUpdates = view.kind === "updates";
+  useEffect(() => {
+    if (viewingUpdates) dismissUpdateNotice();
+  }, [viewingUpdates, dismissUpdateNotice]);
+
+  useEffect(() => {
+    let alive = true;
+    void services.navigation.initialPage().then((p) => {
+      const v = p ? viewForPage(p) : null;
+      if (alive && v) setView(v);
+    });
+    const off = services.navigation.subscribe((p) => {
+      const v = viewForPage(p);
+      if (v) setView(v);
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [services]);
+
+  // When the keyboard connects (or Studio opens with it connected), find out whether it holds a
+  // setup another computer synced that this one hasn't caught up with.
+  const [setupOrigin, setSetupOrigin] = useState<KeyboardSetupOrigin | null>(null);
+  const dismissedSetupRef = useRef<string | null>(null);
+  const checkSetupOrigin = useCallback(async (): Promise<boolean> => {
+    try {
+      const o = await v2Client.checkKeyboardSync();
+      const fromOther = o.from_other_computer ?? o.conflict;
+      setSetupOrigin(fromOther && setupSignature(o) !== dismissedSetupRef.current ? o : null);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!keyboardConnected) {
+      setSetupOrigin(null);
+      dismissedSetupRef.current = null;
+      return;
+    }
+    void refreshUpdates();
+    let alive = true;
+    let timer: number | undefined;
+    // The keyboard's files may not be readable the moment it appears; try a few times.
+    const attempt = (left: number) => {
+      void checkSetupOrigin().then((ok) => {
+        if (!ok && alive && left > 0) timer = window.setTimeout(() => attempt(left - 1), 4000);
+      });
+    };
+    attempt(3);
+    return () => {
+      alive = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [keyboardConnected, checkSetupOrigin, refreshUpdates]);
+
+  const handleKeepLocalSetup = async () => {
+    try {
+      const o = await v2Client.keepLocalSetup();
+      setSetupOrigin((o.from_other_computer ?? o.conflict) ? o : null);
+      setToastMsg("Keeping this computer's setup. The next Sync to Keyboard replaces the one on the keyboard.");
+    } catch (err) {
+      setToastMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const pushConfigPatch = useCallback(
     async (patch: Partial<KeyglassConfig>) => {
       const next = { ...configRef.current, ...patch };
@@ -251,6 +362,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
         setToastMsg(`Sent ${res.uploaded_files.length} files; not verified on the keyboard.`);
         return;
       }
+      void checkSetupOrigin();
       const changed = `${res.uploaded_files.length} sent, ${res.skipped_unchanged ?? 0} unchanged`;
       if (res.runtime_applied === true) {
         setToastMsg(`Settings active on keyboard (${changed}).`);
@@ -270,6 +382,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
     setToastMsg(null);
     try {
       const adopted = await v2Client.adoptFromKeyboard();
+      void checkSetupOrigin();
       await refreshModules();
       await refreshActiveProfile();
       const extras = [
@@ -563,6 +676,22 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
           </button>
           <button
             type="button"
+            className={`kg-nav-item ${view.kind === "updates" ? "is-active" : ""}`}
+            onClick={() => setView({ kind: "updates" })}
+            aria-label={updates.available.length > 0 ? `Updates (${updates.available.length} available)` : "Updates"}
+          >
+            <span className="kg-nav-glyph" aria-hidden="true">
+              ⇪
+            </span>
+            <span className="kg-nav-label">Updates</span>
+            {updates.available.length > 0 && (
+              <span className="kg-nav-badge" aria-hidden="true">
+                {updates.available.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             className={`kg-nav-item ${view.kind === "device" ? "is-active" : ""}`}
             onClick={() => setView({ kind: "device" })}
           >
@@ -578,6 +707,29 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
           <div className="kg-toast-banner" role="status">
             {toastMsg}
           </div>
+        )}
+
+        {setupOrigin && (
+          <KeyboardSetupBanner
+            origin={setupOrigin}
+            busy={syncing}
+            onCopy={() => void handleAdoptFromKeyboard()}
+            onKeep={() => void handleKeepLocalSetup()}
+            onNotNow={() => {
+              dismissedSetupRef.current = setupSignature(setupOrigin);
+              setSetupOrigin(null);
+            }}
+          />
+        )}
+
+        {view.kind === "updates" && (
+          <UpdatesView
+            center={updates}
+            onModulesChanged={refreshModules}
+            onOpenDevice={() => setView({ kind: "device" })}
+            onOpenStore={() => setView({ kind: "store" })}
+            openUrl={(url) => services.updates.openUrl(url)}
+          />
         )}
 
         {view.kind === "home" && (
@@ -714,8 +866,11 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
                 <span className="kg-pill-subtle">Keyglass · Hardware &amp; Optical Calibration</span>
               </div>
             </div>
+            <VersionsSummary center={updates} onOpenUpdates={() => setView({ kind: "updates" })} />
             <DevicePanel
               client={client}
+              updatesClient={services.updates}
+              onKeyboardSoftwareChanged={() => void updates.refresh()}
               platform={platform}
               status={status}
               settings={config.settings}
@@ -725,6 +880,34 @@ export const App: React.FC<AppProps> = ({ client: injectedClient, initialConfig,
           </div>
         )}
       </main>
+
+      {updates.notice && updates.notice.length > 0 && view.kind !== "updates" && (
+        <div className="kg-update-notice" role="status" aria-label="Updates available">
+          <div style={{ flex: 1 }}>
+            <div className="kg-row-title">
+              {updates.notice.length === 1
+                ? "An update is available"
+                : `${updates.notice.length} updates are available`}
+            </div>
+            <div className="kg-muted" style={{ marginTop: 3 }}>
+              {updates.notice.map((n) => n.label).join(" · ")}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="kg-btn-primary"
+            onClick={() => {
+              updates.dismissNotice();
+              setView({ kind: "updates" });
+            }}
+          >
+            View updates
+          </button>
+          <button type="button" className="kg-btn-ghost" aria-label="Dismiss" onClick={updates.dismissNotice}>
+            ✕
+          </button>
+        </div>
+      )}
 
       <CopyFromKeyboardDialog
         open={confirmCopyFromKeyboard}

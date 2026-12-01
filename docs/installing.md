@@ -166,12 +166,26 @@ update.
 `/etc/udev/rules.d/70-keyglass.rules` if you installed it. Your data in
 `~/.local/share/keyglass` is kept.
 
-## Beta releases
+## Updates and versions
 
-Beta releases (versions such as `1.1.0-beta.2`) are offered only after you
-choose **Beta** as the **Update channel** on Studio's **Updates** page.
-Leaving the beta channel moves you to the next stable release. See
-[compatibility.md](compatibility.md#channels).
+Studio's **Updates** page (in the sidebar, with a count when something is
+out of date) shows the installed and newest version of Keyglass on this
+computer, of the keyboard's software and of every installed module, with a
+button to update each. Studio checks when it opens and every few hours, and
+tells you once about each new version. **Device & About** shows the installed
+versions too. Every release is a normal release: there is no beta channel to
+choose. See [compatibility.md](compatibility.md#releases).
+
+## Using one keyboard with several computers
+
+Your setup (modules, their settings, profiles, shortcuts and media) is synced
+to the keyboard, so it keeps working when you move it to another computer.
+When the keyboard holds a setup another computer synced that this one
+hasn't copied, Studio says so as soon as the keyboard connects: choose **Copy
+setup from keyboard** to use it here, **Keep this computer's setup** to have
+the next **Sync to Keyboard** replace it, or **Not now**. `fluxctl keyboard
+origin`, `fluxctl keyboard adopt` and `fluxctl keyboard keep-local` do the
+same from the command line.
 
 ## Building from source
 

@@ -56,7 +56,7 @@ For each component, Keyglass shows one of these states:
 
 | State | Meaning |
 |---|---|
-| Up to date | Nothing newer is available for your channel. |
+| Up to date | Nothing newer has been released. |
 | Update available | A newer version can be installed safely. If it is marked as required, the installed version does not fully work with the rest of your setup. |
 | Needs a newer Keyglass first | A newer version exists, but your Keyglass app must be updated before it can be installed. |
 | Keyboard newer than this Keyglass | The keyboard uses interfaces this app does not fully understand. Affected areas are read-only or unavailable until you update Keyglass. |
@@ -120,13 +120,12 @@ every state along the way, not just the final one:
 Updates only move forward. Going back to an earlier version is a separate,
 explicit action, and it is checked by the same rules.
 
-## Channels
+## Releases
 
-Stable releases are offered to everyone. Beta releases are versions such as
-`1.1.0-beta.2` and are offered only after you opt in. Versions are ordered as
-SemVer orders them: `1.1.0-beta.2` comes before `1.1.0-beta.10`, which comes
-before `1.1.0`. If you leave the beta channel while running a beta, you get
-the next stable release that is newer than it.
+Every release is a normal release, offered to everyone; there are no
+pre-releases or opt-in channels, whatever the version string looks like.
+Versions are ordered as SemVer orders them: `2.0.0-beta.2` comes before
+`2.0.0-beta.10`, which comes before `2.0.0`.
 
 A release can be withdrawn by its publisher. A withdrawn release is never
 offered, and if it is installed the app says so.

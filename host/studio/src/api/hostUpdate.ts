@@ -1,6 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { toDaemonError } from "./daemonError";
-import type { UpdateChannel } from "./updates";
 
 export interface HostUpdateSupport {
   /** `inApp`: Studio installs updates. `notify`: Studio links to the release. */
@@ -26,7 +25,10 @@ export interface DownloadProgress {
 /** The Tauri updater, one step per call. */
 export interface HostUpdater {
   support(): Promise<HostUpdateSupport>;
-  check(channel: UpdateChannel): Promise<HostUpdateCheck>;
+  /** The installed Keyglass version (Studio, the daemon and helpers ship together). */
+  version(): Promise<string>;
+  /** Checks the release feed. Every release is a stable release; there is one feed. */
+  check(): Promise<HostUpdateCheck>;
   /** Downloads and verifies the update found by the last check. */
   download(onProgress: (p: DownloadProgress) => void): Promise<void>;
   install(): Promise<void>;
@@ -45,7 +47,8 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 export function createHostUpdater(): HostUpdater {
   return {
     support: () => call("host_update_support"),
-    check: (channel) => call("host_update_check", { channel }),
+    version: () => call("studio_version"),
+    check: () => call("host_update_check"),
     download: async (onProgress) => {
       const ch = new Channel<DownloadProgress>();
       ch.onmessage = onProgress;

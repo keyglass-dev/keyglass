@@ -403,6 +403,29 @@ export interface ModuleLogEntry {
   module_id?: string;
 }
 
+/** What a sync left on the keyboard (`sync_meta.json`), or this computer's record of it. */
+export interface KeyboardSyncMeta {
+  host_id: string;
+  host_name?: string | null;
+  /** Unix ms; 0 when the syncing computer didn't record it. */
+  synced_at_ms: number;
+  state_sha256: string;
+  setup_sha256?: string | null;
+  enabled_modules: string[];
+  bg_media?: string | null;
+}
+
+export interface KeyboardSetupOrigin {
+  /** The keyboard holds another computer's setup that this one hasn't copied or chosen to replace. */
+  from_other_computer?: boolean;
+  /** Older name for `from_other_computer`. */
+  conflict: boolean;
+  local_host_id: string;
+  remote?: KeyboardSyncMeta | null;
+  /** The keyboard setup this computer last pushed, copied or chose to replace. */
+  reconciled?: KeyboardSyncMeta | null;
+}
+
 async function v2Call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   if (isTauri) {
@@ -546,19 +569,13 @@ export const v2Client = {
       persisted_error?: string | null;
       runtime_applied?: boolean | null;
     }>("POST", "/v2/keyboard/sync", { force }),
-  checkKeyboardSync: () =>
-    v2Call<{
-      conflict: boolean;
-      local_host_id: string;
-      remote?: {
-        host_id: string;
-        host_name?: string | null;
-        synced_at_ms: number;
-        state_sha256: string;
-        enabled_modules: string[];
-        bg_media?: string | null;
-      } | null;
-    }>("GET", "/v2/keyboard/sync-check"),
+  /** Whose setup the keyboard holds, and whether this computer has caught up with it. */
+  checkKeyboardSync: () => v2Call<KeyboardSetupOrigin>("GET", "/v2/keyboard/sync-check"),
+  /**
+   * Keeps this computer's setup over another computer's on the keyboard: it's no longer offered,
+   * and the next sync replaces it without asking.
+   */
+  keepLocalSetup: () => v2Call<KeyboardSetupOrigin>("POST", "/v2/keyboard/keep-local", {}),
   adoptFromKeyboard: () =>
     v2Call<{
       ok: boolean;

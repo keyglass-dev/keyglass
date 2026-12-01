@@ -1,6 +1,6 @@
 //! The keyboard uses Linux paths regardless of which host last synced it. Copy the setup
 //! by module ID and re-home file settings in the destination registry's own media library.
-use super::{local_last_synced_path, read_device_sync_meta, ProfilesFile, V2State};
+use super::{sync_origin, ProfilesFile, V2State};
 use crate::api::state::{ApiState, DeviceSink};
 use crate::usb::vial::ModuleActionsMap;
 use keyglass_modules::{ModuleManifest, ModulesStateFile, SettingKind};
@@ -176,7 +176,7 @@ pub(super) fn from_keyboard(v2: &V2State, device: &dyn DeviceSink) -> Result<Val
         .map(serde_json::from_value)
         .transpose()
         .map_err(|e| e.to_string())?;
-    let marker = read_device_sync_meta(device);
+    let marker = sync_origin::read_remote_lenient(device);
     let mut media = Media {
         device,
         dir: base.join("media"),
@@ -235,11 +235,9 @@ pub(super) fn from_keyboard(v2: &V2State, device: &dyn DeviceSink) -> Result<Val
     }
     registry.save_state(&adopted)?;
     drop(slots);
+    // This computer now has the keyboard's setup: it's no longer offered.
     if let Some(meta) = marker {
-        write(
-            &local_last_synced_path(&registry.state_path),
-            &serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?,
-        )?;
+        sync_origin::record_reconciled(&sync_origin::reconciled_path(&registry.state_path), &meta)?;
     }
     Ok(json!({
         "ok": true, "enabled_modules": adopted.modules.values().filter(|m| m.enabled).count(),

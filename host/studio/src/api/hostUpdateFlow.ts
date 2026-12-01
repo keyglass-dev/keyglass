@@ -1,7 +1,7 @@
 import { DaemonError, toDaemonError } from "./daemonError";
 import type { StartMode, StartReport } from "./daemonService";
 import type { HostUpdateCheck, HostUpdater, HostUpdateSupport } from "./hostUpdate";
-import type { Job, LifecycleReply, UpdateChannel } from "./updates";
+import type { Job, LifecycleReply } from "./updates";
 
 /**
  * Installing an update of Keyglass itself.
@@ -96,13 +96,12 @@ export class HostUpdateFlow {
   }
 
   /**
-   * Checks `channel` for an update. Checks run one at a time, in the order asked, so the result
-   * shown is always the last one the desktop shell found (the update a download would fetch). A
-   * check that comes due after an install has begun changes nothing.
+   * Checks for an update. Checks run one at a time, in the order asked, so the result shown is
+   * always the last one the desktop shell found (the update a download would fetch). A check that
+   * comes due after an install has begun changes nothing.
    */
-  check(channel: UpdateChannel): Promise<HostUpdateState> {
-    if (channel === "local") return Promise.resolve(this.stateValue);
-    const run = (this.checking ?? Promise.resolve(this.stateValue)).then(() => this.runCheck(channel));
+  check(): Promise<HostUpdateState> {
+    const run = (this.checking ?? Promise.resolve(this.stateValue)).then(() => this.runCheck());
     this.checking = run;
     void run.finally(() => {
       if (this.checking === run) this.checking = null;
@@ -110,7 +109,7 @@ export class HostUpdateFlow {
     return run;
   }
 
-  private async runCheck(channel: UpdateChannel): Promise<HostUpdateState> {
+  private async runCheck(): Promise<HostUpdateState> {
     if (this.busy) return this.stateValue;
     this.set({ phase: "checking" });
     try {
@@ -119,7 +118,7 @@ export class HostUpdateFlow {
         this.set({ phase: "unsupported", reason: support.reason ?? "" });
         return this.stateValue;
       }
-      const r = await this.deps.updater.check(channel);
+      const r = await this.deps.updater.check();
       this.set(
         r.available ? { phase: "available", update: r } : { phase: "upToDate", currentVersion: r.currentVersion },
       );

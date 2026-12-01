@@ -850,6 +850,7 @@ fn main() {
             daemon_service::daemon_service_start,
             daemon_service::open_login_items_settings,
             host_update::host_update_support,
+            host_update::studio_version,
             host_update::host_update_check,
             host_update::host_update_download,
             host_update::host_update_install,

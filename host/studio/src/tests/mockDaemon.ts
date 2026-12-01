@@ -308,6 +308,7 @@ export class MockDaemon {
 export function mockHostUpdater(daemon: MockDaemon | null, overrides: Partial<HostUpdater> = {}): HostUpdater {
   return {
     support: vi.fn(async () => ({ mode: "inApp" as const, reason: null, installerExitsApp: false })),
+    version: vi.fn(async () => "1.0.0"),
     check: vi.fn(async () => ({ available: true, currentVersion: "1.0.0", version: "1.1.0", notes: "Fixes" })),
     download: vi.fn(async (onProgress) => {
       onProgress({ downloaded: 512, total: 1024 });

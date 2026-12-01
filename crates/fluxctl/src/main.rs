@@ -269,6 +269,12 @@ enum KeyboardCmd {
     Sync,
     /// Copy the connected keyboard's module setup and display preferences onto this computer.
     Adopt,
+    /// Whether the keyboard holds a setup synced from another computer that this one hasn't
+    /// copied or chosen to replace.
+    Origin,
+    /// Keep this computer's setup over the one another computer synced: it's no longer offered,
+    /// and the next `sync` replaces it.
+    KeepLocal,
     /// Upload a video or image straight to `/home/root/keyglass/media/` on the connected keyboard.
     UploadMedia {
         path: PathBuf,
@@ -1135,6 +1141,37 @@ fn handle_keyboard(cli: &Cli, cmd: &KeyboardCmd) -> Result<(), String> {
                 120_000,
             )?;
             print_out(cli.json, &val, &serde_json::to_string_pretty(&val).unwrap());
+            Ok(())
+        }
+        KeyboardCmd::Origin | KeyboardCmd::KeepLocal => {
+            let val = if matches!(cmd, KeyboardCmd::Origin) {
+                daemon_json(
+                    reqwest::Method::GET,
+                    &format!("{base}/v2/keyboard/sync-check"),
+                    None,
+                    30_000,
+                )?
+            } else {
+                daemon_json(
+                    reqwest::Method::POST,
+                    &format!("{base}/v2/keyboard/keep-local"),
+                    Some(&json!({})),
+                    30_000,
+                )?
+            };
+            let remote = &val["remote"];
+            let who = remote["host_name"]
+                .as_str()
+                .or_else(|| remote["host_id"].as_str())
+                .unwrap_or("unknown computer");
+            let text = if remote.is_null() {
+                "No computer has synced this keyboard yet.".to_string()
+            } else if val["from_other_computer"].as_bool().unwrap_or(false) {
+                format!("The keyboard has a setup from {who} that this computer hasn't copied. Copy it with `fluxctl keyboard adopt`, or keep this computer's with `fluxctl keyboard keep-local`.")
+            } else {
+                format!("This computer is up to date with the keyboard's setup (last synced from {who}).")
+            };
+            print_out(cli.json, &val, &text);
             Ok(())
         }
         KeyboardCmd::Sync => {

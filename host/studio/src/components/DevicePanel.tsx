@@ -1,13 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { DaemonClient, SocStatsSample } from "../api/daemonClient";
-import {
-  COMPONENT_LABELS,
-  createUpdatesClient,
-  type Job,
-  type UpdateChannel,
-  type UpdatesStatus,
-} from "../api/updates";
+import { createUpdatesClient, type Job, type UpdatesClient } from "../api/updates";
 import { type PerfReport, v2Client } from "../api/v2Client";
 import type { DeviceStatus, SettingsConfig } from "../types/keyglass";
 import { ParallaxDiagram } from "./ParallaxDiagram";
@@ -21,6 +14,10 @@ interface DevicePanelProps {
   onRestoreDefaults: () => void;
   /** `macos`, `windows`, `linux`. Following the computer's display sleep works on macOS. */
   platform?: string;
+  /** The daemon's conversion and job routes. */
+  updatesClient?: UpdatesClient;
+  /** Called after a conversion or restore changed what the keyboard runs. */
+  onKeyboardSoftwareChanged?: () => void;
 }
 
 const Sparkline: React.FC<{ values: number[]; maxVal: number; color: string }> = ({ values, maxVal, color }) => {
@@ -48,6 +45,8 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   onChangeSettings,
   onRestoreDefaults,
   platform,
+  updatesClient: injectedUpdatesClient,
+  onKeyboardSoftwareChanged,
 }) => {
   const followsDisplaySleep = platform === "macos";
   const [log, setLog] = useState<string | null>(null);
@@ -62,29 +61,9 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   const [switchingSw, setSwitchingSw] = useState(false);
   const [perfData, setPerfData] = useState<PerfReport | null>(null);
   const [copiedPerfMsg, setCopiedPerfMsg] = useState<string | null>(null);
-  const updatesClient = useMemo(() => createUpdatesClient(), []);
-  const [updatesStatus, setUpdatesStatus] = useState<UpdatesStatus | null>(null);
-  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const updatesClient = useMemo(() => injectedUpdatesClient ?? createUpdatesClient(), [injectedUpdatesClient]);
   const [activeJob, setActiveJob] = useState<Job | null>(null);
-
-  const refreshUpdates = useCallback(
-    async (forceCheck = false) => {
-      setCheckingUpdates(true);
-      try {
-        const st = forceCheck ? await updatesClient.checkUpdates() : await updatesClient.getUpdates();
-        setUpdatesStatus(st);
-      } catch {
-        // ignore in browser preview / non-tauri tests
-      } finally {
-        setCheckingUpdates(false);
-      }
-    },
-    [updatesClient],
-  );
-
-  useEffect(() => {
-    void refreshUpdates(false);
-  }, [refreshUpdates]);
+  const refreshUpdates = () => onKeyboardSoftwareChanged?.();
 
   const pollJobUntilDone = useCallback(
     async (jobId: string): Promise<Job> => {
@@ -100,28 +79,6 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
     },
     [updatesClient],
   );
-
-  const handleInstallStudioUpdate = async () => {
-    setSwitchingSw(true);
-    setLog("Checking and downloading Keyglass Studio update…");
-    try {
-      const check = await invoke<{ available: boolean; version?: string; reason?: string }>("host_update_check", {
-        channel: updatesStatus?.channel ?? "beta",
-      });
-      if (!check?.available) {
-        setLog(check?.reason || "No downloadable Studio update found for this platform yet.");
-        return;
-      }
-      setLog(`Downloading Keyglass Studio v${check.version ?? ""}…`);
-      await invoke("host_update_download");
-      setLog("Installing update and restarting Keyglass Studio…");
-      await invoke("host_update_install");
-    } catch (e) {
-      setLog(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSwitchingSw(false);
-    }
-  };
 
   const handleRunStockToKeyglassConversion = async () => {
     const ok = window.confirm(
@@ -140,29 +97,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
         return;
       }
       setLog("Conversion complete! Your keyboard is now running Keyglass.");
-      await refreshUpdates(false);
-    } catch (e) {
-      setLog(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSwitchingSw(false);
-    }
-  };
-
-  const handleApplyKeyboardUpdates = async () => {
-    const plan = updatesStatus?.keyboard?.plan;
-    if (!plan || plan.steps.length === 0) return;
-    setSwitchingSw(true);
-    setLog(`Installing ${plan.steps.length} keyboard software update(s)...`);
-    try {
-      const expected = plan.steps.map((s) => ({ component: s.component, to: s.to }));
-      const started = await updatesClient.applyUpdates(undefined, expected);
-      const done = await pollJobUntilDone(started.jobId);
-      if (done.state === "succeeded") {
-        setLog("Keyboard software updated and verified.");
-      } else {
-        setLog(`Update failed: ${done.error?.message ?? done.step?.label ?? done.state}`);
-      }
-      await refreshUpdates(false);
+      refreshUpdates();
     } catch (e) {
       setLog(e instanceof Error ? e.message : String(e));
     } finally {
@@ -588,6 +523,9 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
 
         <div className="danger-zone">
           <span className="danger-label">Advanced Firmware, Recovery &amp; Reset (Caution)</span>
+          <p className="muted" style={{ fontSize: 12, margin: "6px 0 0" }}>
+            Regular updates for Keyglass, the keyboard and modules are on the Updates page.
+          </p>
           <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 10 }}>
             <button
               type="button"
@@ -624,113 +562,12 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
               Install Key Scanner Firmware from File…
             </button>
 
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={switchingSw || checkingUpdates}
-              onClick={() => void refreshUpdates(true)}
-            >
-              {checkingUpdates ? "Checking Updates…" : "Check for Software Updates"}
-            </button>
-
-            {updatesStatus && (
-              <div
-                style={{
-                  width: "100%",
-                  padding: "10px 12px",
-                  borderRadius: 10,
-                  background: "rgba(255,255,255,0.03)",
-                  border: "1px solid rgba(255,255,255,0.08)",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
-                  fontSize: 12,
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: 8,
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <span>
-                      <strong>Keyglass Studio:</strong> v{updatesStatus.host.installed}
-                      {updatesStatus.host.state === "updateAvailable" && updatesStatus.host.latest
-                        ? ` → v${updatesStatus.host.latest} available`
-                        : updatesStatus.host.state === "blocked"
-                          ? ` (blocked${updatesStatus.host.reason ? `: ${updatesStatus.host.reason}` : ""})`
-                          : updatesStatus.indexSource !== "online"
-                            ? " (offline — using bundled index)"
-                            : " (up to date)"}
-                    </span>
-                    {updatesStatus.host.state === "updateAvailable" && (
-                      <button
-                        type="button"
-                        className="btn-primary"
-                        disabled={switchingSw}
-                        onClick={() => void handleInstallStudioUpdate()}
-                      >
-                        Update Studio
-                      </button>
-                    )}
-                  </div>
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                    <span className="muted">Channel:</span>
-                    <select
-                      value={updatesStatus.channel}
-                      onChange={async (e) => {
-                        const ch = e.target.value as UpdateChannel;
-                        try {
-                          const next = await updatesClient.putUpdateSettings({ channel: ch });
-                          setUpdatesStatus(next);
-                        } catch (err) {
-                          setLog(err instanceof Error ? err.message : String(err));
-                        }
-                      }}
-                    >
-                      <option value="stable">Stable</option>
-                      <option value="beta">Beta</option>
-                    </select>
-                  </label>
-                </div>
-                {updatesStatus.keyboard?.plan && updatesStatus.keyboard.plan.steps.length > 0 && (
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: 8,
-                      flexWrap: "wrap",
-                    }}
-                  >
-                    <span style={{ color: "#7dd3fc" }}>
-                      Keyboard update ready:{" "}
-                      {updatesStatus.keyboard.plan.steps
-                        .map((s) => `${COMPONENT_LABELS[s.component]} → v${s.to}`)
-                        .join(", ")}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      disabled={switchingSw}
-                      onClick={() => void handleApplyKeyboardUpdates()}
-                    >
-                      Update Keyboard Software
-                    </button>
-                  </div>
-                )}
-                {activeJob && (
-                  <div className="muted" style={{ fontSize: 11 }}>
-                    Job ({activeJob.state}):{" "}
-                    {activeJob.step
-                      ? `${activeJob.step.label} (${activeJob.step.index}/${activeJob.step.count})`
-                      : activeJob.kind}
-                  </div>
-                )}
+            {activeJob && (
+              <div className="muted" style={{ fontSize: 11 }}>
+                Job ({activeJob.state}):{" "}
+                {activeJob.step
+                  ? `${activeJob.step.label} (${activeJob.step.index}/${activeJob.step.count})`
+                  : activeJob.kind}
               </div>
             )}
 
@@ -763,7 +600,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                   } else {
                     setLog(`Return to Stock failed: ${done.error?.message ?? done.step?.label ?? done.state}`);
                   }
-                  await refreshUpdates(false);
+                  refreshUpdates();
                 } catch (e) {
                   setLog(e instanceof Error ? e.message : String(e));
                 } finally {

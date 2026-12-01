@@ -101,7 +101,7 @@ export const CopyFromKeyboardDialog: React.FC<Props> = ({ open, busy, onConfirm,
               : info
                 ? `On the keyboard: the setup from ${info.hostName} (${info.modules} active modules${
                     info.bgMedia ? ` · background: ${info.bgMedia}` : ""
-                  }), saved ${new Date(info.syncedAtMs).toLocaleString()}.`
+                  })${info.syncedAtMs > 0 ? `, saved ${new Date(info.syncedAtMs).toLocaleString()}` : ""}.`
                 : "The keyboard didn't say which computer its setup came from."}
           </p>
         </div>

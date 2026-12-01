@@ -5,6 +5,7 @@
 //! presets, synthetic input simulation, and live GPU compositor previews (`keyglass-compositor`).
 
 mod adopt;
+mod sync_origin;
 
 use crate::api::state::{default_data_dir, ApiState};
 use crate::usb::vial::{
@@ -3568,63 +3569,36 @@ struct KeyboardSyncBody {
     force: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct DeviceSyncMeta {
-    host_id: String,
-    #[serde(default)]
-    host_name: Option<String>,
-    #[serde(default)]
-    synced_at_ms: u64,
-    #[serde(default)]
-    state_sha256: String,
-    #[serde(default)]
-    enabled_modules: Vec<String>,
-    #[serde(default)]
-    bg_media: Option<String>,
-}
-
-fn read_device_sync_meta(device: &dyn crate::api::state::DeviceSink) -> Option<DeviceSyncMeta> {
-    let raw = device
-        .get_file("/home/root/keyglass/v2/sync_meta.json")
-        .ok()?;
-    serde_json::from_slice(&raw).ok()
-}
-
-fn local_last_synced_path(kb_state_path: &std::path::Path) -> PathBuf {
-    kb_state_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join("last_synced_device.json")
-}
-
 async fn keyboard_sync_check_v2(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
-    let host = state.v2.load_host_identity();
-    let local_marker_path = local_last_synced_path(&state.v2.registry.state_path);
+    let v2 = state.v2.clone();
     let device = state.device.clone();
     let res = tokio::task::spawn_blocking(move || {
-        let remote = read_device_sync_meta(&*device);
-        let local_last: Option<DeviceSyncMeta> = std::fs::read(&local_marker_path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
-        (remote, local_last)
+        let host = v2.load_host_identity();
+        let marker = sync_origin::reconciled_path(&v2.registry.state_path);
+        sync_origin::check(&*device, &marker, &host.host_id)
     })
     .await;
     match res {
-        Ok((remote, local_last)) => {
-            let conflict = match (&remote, &local_last) {
-                (Some(r), Some(l)) => r.host_id != host.host_id && r.state_sha256 != l.state_sha256,
-                (Some(r), None) => r.host_id != host.host_id && !r.enabled_modules.is_empty(),
-                _ => false,
-            };
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "conflict": conflict,
-                    "local_host_id": host.host_id,
-                    "remote": remote,
-                })),
-            )
-        }
+        Ok(Ok(origin)) => (StatusCode::OK, Json(origin.to_json())),
+        Ok(Err(e)) => err_resp(StatusCode::BAD_GATEWAY, e),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// Keep this computer's setup over the one another computer synced to the keyboard: it's no
+/// longer offered, and the next sync replaces it without asking. Changes nothing else.
+async fn keyboard_keep_local_v2(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
+    let v2 = state.v2.clone();
+    let device = state.device.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let host = v2.load_host_identity();
+        let marker = sync_origin::reconciled_path(&v2.registry.state_path);
+        sync_origin::keep_this_computer(&*device, &marker, &host.host_id)
+    })
+    .await;
+    match res {
+        Ok(Ok(origin)) => (StatusCode::OK, Json(origin.to_json())),
+        Ok(Err(e)) => err_resp(StatusCode::BAD_GATEWAY, e),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
@@ -3675,80 +3649,78 @@ async fn keyboard_adopt_v2(State(state): State<Arc<ApiState>>) -> impl IntoRespo
     }
 }
 
+/// Why `push_setup` didn't push.
+#[derive(Debug)]
+enum PushRefusal {
+    /// The keyboard holds another computer's setup this one hasn't reconciled with.
+    OtherComputer(Box<sync_origin::DeviceSyncMeta>),
+    Failed(String),
+}
+
+/// Pushes this computer's setup to the keyboard and, once the keyboard has it, records it as the
+/// setup this computer reconciled with. Unless `force`, refuses while the keyboard holds a setup
+/// from another computer that this one hasn't reconciled with.
+fn push_setup(
+    v2: &V2State,
+    device: &dyn crate::api::state::DeviceSink,
+    force: bool,
+) -> Result<KeyboardSyncReport, PushRefusal> {
+    let host = v2.load_host_identity();
+    let kb_state_path = v2.registry.state_path.clone();
+    let marker = sync_origin::reconciled_path(&kb_state_path);
+    if !force {
+        if let Some(remote) = sync_origin::read_remote_lenient(device) {
+            let reconciled = sync_origin::read_reconciled(&marker);
+            if sync_origin::from_other_computer(&remote, reconciled.as_ref(), &host.host_id) {
+                return Err(PushRefusal::OtherComputer(Box::new(remote)));
+            }
+        }
+    }
+    let discovered = v2.registry.discover();
+    let mut kb_state = v2.registry.load_state();
+    let report = sync_v2_to_device(
+        device,
+        &discovered,
+        &mut kb_state,
+        &kb_state_path,
+        &SyncHost {
+            id: &host.host_id,
+            name: &host.host_name,
+        },
+    )
+    .map_err(PushRefusal::Failed)?;
+    if report.persisted_verified {
+        let _ = sync_origin::record_reconciled(&marker, &report.meta);
+    }
+    Ok(report)
+}
+
 async fn keyboard_sync_v2(
     State(state): State<Arc<ApiState>>,
     body_opt: Option<Json<KeyboardSyncBody>>,
 ) -> impl IntoResponse {
     let force = body_opt.map(|Json(b)| b.force).unwrap_or(false);
-    let discovered = state.v2.registry.discover();
-    let mut kb_state = state.v2.registry.load_state();
-    let kb_state_path = state.v2.registry.state_path.clone();
-    let local_marker_path = local_last_synced_path(&kb_state_path);
-    let host_ident = state.v2.load_host_identity();
-    let host_id_for_sync = host_ident.host_id.clone();
-    let host_name_for_sync = host_ident.host_name.clone();
     let device = state.device.clone();
     let broker = state.v2.broker.clone();
-
-    if !force {
-        let dev_chk = device.clone();
-        let hid_chk = host_id_for_sync.clone();
-        let marker_chk = local_marker_path.clone();
-        if let Ok((Some(remote), local_last)) = tokio::task::spawn_blocking(move || {
-            let remote = read_device_sync_meta(&*dev_chk);
-            let local_last: Option<DeviceSyncMeta> = std::fs::read(&marker_chk)
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok());
-            (remote, local_last)
-        })
-        .await
-        {
-            let is_conflict = match local_last {
-                Some(l) => remote.host_id != hid_chk && remote.state_sha256 != l.state_sha256,
-                None => remote.host_id != hid_chk && !remote.enabled_modules.is_empty(),
-            };
-            if is_conflict {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "ok": false,
-                        "conflict": true,
-                        "error": format!("This keyboard was last synced from another computer ({}). Adopt its setup or pass force=true to replace it.", remote.host_id),
-                        "local_host_id": host_id_for_sync,
-                        "remote": remote,
-                    })),
-                );
-            }
-        }
-    }
-
-    let host_id_meta = host_id_for_sync.clone();
-    let res = tokio::task::spawn_blocking(move || {
-        sync_v2_to_device(
-            &*device,
-            &discovered,
-            &mut kb_state,
-            &kb_state_path,
-            &host_id_for_sync,
-        )
-    })
-    .await;
+    let v2 = state.v2.clone();
+    let local_host_id = v2.load_host_identity().host_id;
+    let res = tokio::task::spawn_blocking(move || push_setup(&v2, &*device, force)).await;
 
     match res {
+        Ok(Err(PushRefusal::OtherComputer(remote))) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "conflict": true,
+                "error": format!(
+                    "This keyboard has a setup from another computer ({}). Copy it from the keyboard, keep this computer's setup, or pass force=true to replace it.",
+                    remote.host_name.as_deref().unwrap_or(&remote.host_id)
+                ),
+                "local_host_id": local_host_id,
+                "remote": remote,
+            })),
+        ),
         Ok(Ok(report)) => {
-            if report.persisted_verified {
-                let marker = DeviceSyncMeta {
-                    host_id: host_id_meta,
-                    host_name: Some(host_name_for_sync.clone()),
-                    synced_at_ms: keyglass_bus::now_unix_ms(),
-                    state_sha256: report.expected_state_sha256.clone(),
-                    enabled_modules: Vec::new(),
-                    bg_media: None,
-                };
-                if let Ok(mtxt) = serde_json::to_string_pretty(&marker) {
-                    let _ = std::fs::write(&local_marker_path, mtxt);
-                }
-            }
             // Check whether the running keyboard display has explicitly acknowledged this exact
             // state hash on `display/runtime_state`; stay honest (`null`) if unsupported/pending.
             let runtime_applied = broker.get_retained("display/runtime_state").and_then(|m| {
@@ -3776,7 +3748,7 @@ async fn keyboard_sync_v2(
             );
             (StatusCode::OK, Json(status_payload))
         }
-        Ok(Err(e)) => {
+        Ok(Err(PushRefusal::Failed(e))) => {
             let err_payload = json!({
                 "ok": false,
                 "persisted_verified": false,
@@ -3804,6 +3776,14 @@ struct KeyboardSyncReport {
     readback_state_sha256: Option<String>,
     persisted_verified: bool,
     persisted_error: Option<String>,
+    /// What this sync left in `sync_meta.json` on the keyboard.
+    meta: sync_origin::DeviceSyncMeta,
+}
+
+/// The computer a sync comes from.
+struct SyncHost<'a> {
+    id: &'a str,
+    name: &'a str,
 }
 
 fn sha256_hex_bytes(bytes: &[u8]) -> String {
@@ -3818,8 +3798,9 @@ fn sync_v2_to_device(
     discovered: &BTreeMap<String, keyglass_modules::DiscoveredModule>,
     kb_state: &mut keyglass_modules::ModulesStateFile,
     kb_state_path: &std::path::Path,
-    host_id_for_sync: &str,
+    host: &SyncHost<'_>,
 ) -> Result<KeyboardSyncReport, String> {
+    let host_id_for_sync = host.id;
     let (has_bridge, _) = device.is_connected();
     if !has_bridge {
         return Err("Keyboard USB bridge is not connected".to_string());
@@ -3833,6 +3814,9 @@ fn sync_v2_to_device(
         uploaded_files: Vec<String>,
         uploaded_bytes: usize,
         skipped_unchanged: usize,
+        /// Every managed file this sync leaves on the keyboard, for the setup digest: the
+        /// content digest of small files, and the name alone for media (immutable by name).
+        setup: BTreeMap<String, String>,
     }
 
     fn is_remote_missing_err(err: &str) -> bool {
@@ -3846,6 +3830,10 @@ fn sync_v2_to_device(
     impl<'a> SyncAcc<'a> {
         fn put_if_changed(&mut self, remote: &str, bytes: &[u8]) -> Result<(), String> {
             let sha = sha256_hex_bytes(bytes);
+            // Per-computer backups aren't part of the setup itself.
+            if !remote.starts_with("/home/root/keyglass/v2/hosts/") {
+                self.setup.insert(remote.to_string(), sha.clone());
+            }
             match self.device.get_file(remote) {
                 Ok(existing) => {
                     if sha256_hex_bytes(&existing) == sha {
@@ -3875,6 +3863,7 @@ fn sync_v2_to_device(
             remote: &str,
             local_path: &std::path::Path,
         ) -> Result<(), String> {
+            self.setup.insert(remote.to_string(), "media".to_string());
             if self.device.stat_file(remote)? {
                 self.skipped_unchanged += 1;
                 return Ok(());
@@ -3892,6 +3881,7 @@ fn sync_v2_to_device(
         uploaded_files: Vec::new(),
         uploaded_bytes: 0,
         skipped_unchanged: 0,
+        setup: BTreeMap::new(),
     };
 
     // Single Source of Truth: sync ALL enabled modules (bundled, installed, AND local)
@@ -4112,16 +4102,33 @@ fn sync_v2_to_device(
         .filter(|(_, m)| m.enabled)
         .map(|(k, _)| k.clone())
         .collect();
-    let meta = DeviceSyncMeta {
+    let setup_sha256 = {
+        let mut lines = String::new();
+        for (path, sha) in &acc.setup {
+            lines.push_str(path);
+            lines.push('\0');
+            lines.push_str(sha);
+            lines.push('\n');
+        }
+        sha256_hex_bytes(lines.as_bytes())
+    };
+    let mut meta = sync_origin::DeviceSyncMeta {
         host_id: host_id_for_sync.to_string(),
-        host_name: None,
-        synced_at_ms: 0,
+        host_name: Some(host.name.to_string()),
+        synced_at_ms: keyglass_bus::now_unix_ms(),
         state_sha256: expected_state_sha256.clone(),
+        setup_sha256: Some(setup_sha256),
         enabled_modules,
         bg_media,
     };
+    // Re-syncing an unchanged setup keeps the recorded time, so it rewrites nothing.
+    if let Some(prev) = sync_origin::read_remote_lenient(device) {
+        if prev.host_id == meta.host_id && prev.same_setup(&meta) {
+            meta.synced_at_ms = prev.synced_at_ms;
+        }
+    }
     if let Ok(meta_bytes) = serde_json::to_vec_pretty(&meta) {
-        let _ = acc.put_if_changed("/home/root/keyglass/v2/sync_meta.json", &meta_bytes);
+        let _ = acc.put_if_changed(sync_origin::REMOTE_META, &meta_bytes);
     }
 
     // Honest device readback check: confirms bytes actually persisted on the keyboard filesystem.
@@ -4159,6 +4166,7 @@ fn sync_v2_to_device(
         readback_state_sha256,
         persisted_verified,
         persisted_error,
+        meta,
     })
 }
 
@@ -5794,6 +5802,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v2/keyboard/sync", post(keyboard_sync_v2))
         .route("/v2/keyboard/sync-check", get(keyboard_sync_check_v2))
         .route("/v2/keyboard/adopt", post(keyboard_adopt_v2))
+        .route("/v2/keyboard/keep-local", post(keyboard_keep_local_v2))
         .route("/v2/keyboard/soc-stats", get(keyboard_soc_stats_v2))
         .route("/v2/keyboard/read", get(keyboard_read_file))
         .route("/v2/keyboard/upload-media", post(keyboard_upload_media))
@@ -5809,6 +5818,11 @@ pub fn router(state: Arc<ApiState>) -> Router {
 #[cfg(test)]
 mod sync_tests {
     use super::*;
+
+    const HOST_1: SyncHost<'static> = SyncHost {
+        id: "host-1",
+        name: "Host 1",
+    };
     use crate::api::state::DeviceSink;
     use keyglass_modules::{ModuleInstanceState, ModuleRegistry};
 
@@ -6101,8 +6115,7 @@ publishes = []
         );
 
         // 1. First sync skips already-identical script.lua and uploads module.toml + modules_state.json + sync_meta.json
-        let r1 =
-            sync_v2_to_device(&dev, &discovered, &mut kb_state, &state_path, "host-1").unwrap();
+        let r1 = sync_v2_to_device(&dev, &discovered, &mut kb_state, &state_path, &HOST_1).unwrap();
         assert!(r1.persisted_verified);
         assert!(r1.persisted_error.is_none());
         assert_eq!(r1.skipped_unchanged, 1);
@@ -6111,8 +6124,7 @@ publishes = []
 
         // 2. Second sync with no changes writes ZERO files!
         dev.put_calls.lock().unwrap().clear();
-        let r2 =
-            sync_v2_to_device(&dev, &discovered, &mut kb_state, &state_path, "host-1").unwrap();
+        let r2 = sync_v2_to_device(&dev, &discovered, &mut kb_state, &state_path, &HOST_1).unwrap();
         assert!(r2.persisted_verified);
         assert_eq!(r2.uploaded_files.len(), 0);
         assert_eq!(r2.skipped_unchanged, 4);
@@ -6125,7 +6137,7 @@ publishes = []
         );
         dev.put_calls.lock().unwrap().clear();
         let r_oob =
-            sync_v2_to_device(&dev, &discovered, &mut kb_state, &state_path, "host-1").unwrap();
+            sync_v2_to_device(&dev, &discovered, &mut kb_state, &state_path, &HOST_1).unwrap();
         assert!(r_oob.persisted_verified);
         assert_eq!(r_oob.uploaded_files.len(), 1);
         assert!(r_oob.uploaded_files[0].ends_with("script.lua"));
@@ -6134,7 +6146,7 @@ publishes = []
         let mut rb_dev = FakeKeyboardDevice::new();
         rb_dev.rollback_state_on_readback = true;
         let r3 =
-            sync_v2_to_device(&rb_dev, &discovered, &mut kb_state, &state_path, "host-1").unwrap();
+            sync_v2_to_device(&rb_dev, &discovered, &mut kb_state, &state_path, &HOST_1).unwrap();
         assert!(!r3.persisted_verified);
         assert!(r3.persisted_error.is_some());
 
@@ -6174,12 +6186,127 @@ publishes = []
             &discovered,
             &mut kb_state,
             &state_path,
-            "host-1",
+            &HOST_1,
         )
         .unwrap_err();
         assert!(err.contains("OFV2 bulk RPC timed out"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    struct Computer {
+        dir: PathBuf,
+        v2: Arc<V2State>,
+    }
+
+    impl Computer {
+        /// A computer with its own data directory and one enabled module of its own.
+        fn new(host_id: &str, host_name: &str, module_id: &str) -> Self {
+            let dir = std::env::temp_dir().join(ApiState::generate_csprng_token().unwrap());
+            let v2 = V2State::new(Some(dir.clone()), None);
+            v2.save_host_identity(&HostIdentity {
+                host_id: host_id.into(),
+                host_name: host_name.into(),
+                os: "test".into(),
+            })
+            .unwrap();
+            let module = dir.join("v2/modules/local").join(module_id);
+            std::fs::create_dir_all(&module).unwrap();
+            std::fs::write(
+                module.join("module.toml"),
+                format!("id = \"{module_id}\"\nname = \"{module_id}\"\nversion = \"1.0.0\"\ncategory = \"widget\"\n"),
+            )
+            .unwrap();
+            let mut state = v2.registry.load_state();
+            state.modules.insert(
+                module_id.into(),
+                ModuleInstanceState {
+                    enabled: true,
+                    ..Default::default()
+                },
+            );
+            v2.registry.save_state(&state).unwrap();
+            Self { dir, v2 }
+        }
+
+        fn origin(&self, kb: &dyn DeviceSink) -> sync_origin::Origin {
+            let host = self.v2.load_host_identity();
+            let marker = sync_origin::reconciled_path(&self.v2.registry.state_path);
+            sync_origin::check(kb, &marker, &host.host_id).unwrap()
+        }
+
+        fn keep_own(&self, kb: &dyn DeviceSink) -> sync_origin::Origin {
+            let host = self.v2.load_host_identity();
+            let marker = sync_origin::reconciled_path(&self.v2.registry.state_path);
+            sync_origin::keep_this_computer(kb, &marker, &host.host_id).unwrap()
+        }
+    }
+
+    impl Drop for Computer {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_second_computer_is_offered_the_keyboards_setup_until_it_copies_or_keeps_its_own() {
+        let kb = FakeKeyboardDevice::new();
+        let mac = Computer::new("macos-studio", "Scott's Mac", "mac-clock");
+        let win = Computer::new("windows-gaming-pc", "GAMING-PC", "win-meter");
+
+        // Windows set the keyboard up first; nothing to offer it.
+        assert!(push_setup(&win.v2, &kb, false).unwrap().persisted_verified);
+        assert!(!win.origin(&kb).from_other_computer);
+
+        // The Mac never synced this keyboard, so it is offered Windows' setup instead of
+        // silently replacing it; the person chose to replace it.
+        assert!(mac.origin(&kb).from_other_computer);
+        assert!(matches!(
+            push_setup(&mac.v2, &kb, false),
+            Err(PushRefusal::OtherComputer(_))
+        ));
+        push_setup(&mac.v2, &kb, true).unwrap();
+        assert!(!mac.origin(&kb).from_other_computer);
+
+        // Back on Windows: the keyboard has the Mac's setup, and says whose it is.
+        let o = win.origin(&kb);
+        assert!(o.from_other_computer);
+        let remote = o.remote.clone().unwrap();
+        assert_eq!(remote.host_name.as_deref(), Some("Scott's Mac"));
+        assert!(remote.synced_at_ms > 0);
+        assert_eq!(o.to_json()["conflict"], true);
+        assert!(matches!(
+            push_setup(&win.v2, &kb, false),
+            Err(PushRefusal::OtherComputer(_))
+        ));
+
+        // Copying it settles it.
+        adopt::from_keyboard(&win.v2, &kb).unwrap();
+        assert!(win.v2.registry.load_state().modules["mac-clock"].enabled);
+        assert!(!win.origin(&kb).from_other_computer);
+
+        // The Mac changes only a shortcut (the module state is the same) and syncs.
+        let shortcuts = mac.dir.join("config/custom_shortcuts.json");
+        std::fs::create_dir_all(shortcuts.parent().unwrap()).unwrap();
+        std::fs::write(&shortcuts, br#"{"packs":["mac"]}"#).unwrap();
+        let before = kb.files.lock().unwrap()["/home/root/keyglass/v2/modules_state.json"].clone();
+        push_setup(&mac.v2, &kb, false).unwrap();
+        assert_eq!(
+            kb.files.lock().unwrap()["/home/root/keyglass/v2/modules_state.json"],
+            before
+        );
+        assert!(win.origin(&kb).from_other_computer);
+
+        // Keeping Windows' own setup: no longer offered, and the next sync goes through.
+        assert!(!win.keep_own(&kb).from_other_computer);
+        assert!(!win.origin(&kb).from_other_computer);
+        assert!(push_setup(&win.v2, &kb, false).unwrap().persisted_verified);
+        assert!(!win.origin(&kb).from_other_computer);
+
+        // Now it's the Mac that has catching up to do.
+        let o = mac.origin(&kb);
+        assert!(o.from_other_computer);
+        assert_eq!(o.remote.unwrap().host_name.as_deref(), Some("GAMING-PC"));
     }
 
     #[test]

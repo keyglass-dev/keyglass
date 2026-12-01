@@ -9,6 +9,7 @@ import {
   type V2ModuleRecord,
   v2Client,
 } from "../api/v2Client";
+import { ModuleDisclosureReview } from "./ModuleDisclosureReview";
 
 interface ModuleStoreViewProps {
   modules: V2ModuleRecord[];
@@ -409,69 +410,26 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({ modules, onUpd
 
       {/* TOCTOU-free Permission Disclosure & Update Review Banner */}
       {pendingDisclosure && (
-        <div className="kg-calm-card kg-disclosure-box" style={{ marginTop: 0 }}>
-          <strong>
-            {pendingDisclosure.migrateFromId
+        <ModuleDisclosureReview
+          title={
+            pendingDisclosure.migrateFromId
               ? "Review Module Migration"
               : pendingDisclosure.isUpdate
                 ? "Review Update"
-                : "Review Permissions"}
-            : {pendingDisclosure.disclosure.name} v{pendingDisclosure.disclosure.version}
-          </strong>
-          {pendingDisclosure.changelog && (
-            <div className="kg-muted" style={{ marginTop: 4, fontSize: 12 }}>
-              What’s new: {pendingDisclosure.changelog}
-            </div>
-          )}
-          <div
-            style={{
-              marginTop: 8,
-              padding: "8px 10px",
-              borderRadius: 8,
-              background: "rgba(251, 191, 36, 0.08)",
-              border: "1px solid rgba(251, 191, 36, 0.35)",
-              fontSize: 12,
-              lineHeight: 1.45,
-            }}
-          >
-            <strong style={{ color: "#fbbf24" }}>
-              Only install modules you trust or that the community has reviewed.
-            </strong>{" "}
-            Modules run on your keyboard and/or computer — a malicious module with keyboard input, host, or network
-            permissions could potentially log keystrokes or send data off your device.
-          </div>
-          {pendingDisclosure.disclosure.warnings && pendingDisclosure.disclosure.warnings.length > 0 && (
-            <ul style={{ margin: "8px 0 6px 18px", padding: 0, fontSize: 12, color: "#fde68a" }}>
-              {pendingDisclosure.disclosure.warnings.map((w) => (
-                <li key={w}>{w}</li>
-              ))}
-            </ul>
-          )}
-          <div className="kg-muted" style={{ margin: "6px 0" }}>
-            Host execution:{" "}
-            <strong>
-              {pendingDisclosure.disclosure.runs_host_process
-                ? `YES (${pendingDisclosure.disclosure.host_entrypoint}) — runs on your computer with your user permissions`
-                : "None (sandboxed Lua only — no shell or filesystem write access)"}
-            </strong>
-          </div>
-          <div className="kg-muted" style={{ fontSize: 11 }}>
-            Verified staged snapshot ({pendingDisclosure.disclosure.files?.length ?? 0} files · installs exact inspected
-            bytes, no second download).
-          </div>
-          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-            <button type="button" className="kg-btn-primary" onClick={() => void handleApproveInstall()}>
-              {pendingDisclosure.migrateFromId
-                ? "Approve & Migrate"
-                : pendingDisclosure.isUpdate
-                  ? "Approve & Update"
-                  : "Approve & Install"}
-            </button>
-            <button type="button" className="kg-btn-ghost" onClick={() => setPendingDisclosure(null)}>
-              Cancel
-            </button>
-          </div>
-        </div>
+                : "Review Permissions"
+          }
+          disclosure={pendingDisclosure.disclosure}
+          changelog={pendingDisclosure.changelog}
+          approveLabel={
+            pendingDisclosure.migrateFromId
+              ? "Approve & Migrate"
+              : pendingDisclosure.isUpdate
+                ? "Approve & Update"
+                : "Approve & Install"
+          }
+          onApprove={() => void handleApproveInstall()}
+          onCancel={() => setPendingDisclosure(null)}
+        />
       )}
 
       {statusMsg && (

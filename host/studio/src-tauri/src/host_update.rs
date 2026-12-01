@@ -13,27 +13,14 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-/// Feed used when the configuration names none.
+/// Feed used when the configuration names none. Every release is a stable release, so there is
+/// one feed.
 pub const DEFAULT_FEED: &str = "https://keyglass-dev.github.io/keyglass/updates/stable/latest.json";
 
 #[derive(Default)]
 pub struct HostUpdateState {
     found: Mutex<Option<Update>>,
     downloaded: Mutex<Option<(String, Vec<u8>)>>,
-}
-
-/// The feed for `channel`. Feeds are published per channel as `updates/<channel>/latest.json`
-/// next to each other, so the beta feed is derived from the configured stable one.
-pub fn feed_url(configured: &str, channel: &str) -> String {
-    let channel = if channel == "beta" { "beta" } else { "stable" };
-    match configured.rfind("/updates/stable/") {
-        Some(i) => format!(
-            "{}/updates/{channel}/{}",
-            &configured[..i],
-            &configured[i + "/updates/stable/".len()..]
-        ),
-        None => configured.to_string(),
-    }
 }
 
 fn configured_feed<R: Runtime>(app: &AppHandle<R>) -> String {
@@ -98,14 +85,18 @@ pub fn host_update_support() -> Support {
     current_support()
 }
 
+/// The version of this Keyglass installation (Studio, daemon and helpers ship together).
+#[tauri::command]
+pub fn studio_version<R: Runtime>(app: AppHandle<R>) -> String {
+    app.package_info().version.to_string()
+}
+
 #[tauri::command]
 pub async fn host_update_check<R: Runtime>(
     app: AppHandle<R>,
     st: State<'_, HostUpdateState>,
-    channel: String,
 ) -> Result<Value, CommandError> {
-    let url = feed_url(&configured_feed(&app), &channel);
-    let url = url.parse().map_err(err)?;
+    let url = configured_feed(&app).parse().map_err(err)?;
     let updater = app
         .updater_builder()
         .endpoints(vec![url])
@@ -222,28 +213,6 @@ mod tests {
         let without: tauri_plugin_updater::Config =
             serde_json::from_value(json!({ "pubkey": "k", "endpoints": [] })).unwrap();
         assert!(!without.require_signed_version);
-    }
-
-    #[test]
-    fn the_beta_feed_sits_next_to_the_configured_stable_feed() {
-        assert_eq!(
-            feed_url(DEFAULT_FEED, "beta"),
-            "https://keyglass-dev.github.io/keyglass/updates/beta/latest.json"
-        );
-        assert_eq!(feed_url(DEFAULT_FEED, "stable"), DEFAULT_FEED);
-        assert_eq!(
-            feed_url(
-                "https://updates.example.org/updates/stable/latest.json",
-                "beta"
-            ),
-            "https://updates.example.org/updates/beta/latest.json"
-        );
-        // Unknown channels use stable; feeds without the channel layout are used as they are.
-        assert_eq!(feed_url(DEFAULT_FEED, "nightly"), DEFAULT_FEED);
-        assert_eq!(
-            feed_url("https://x.test/latest.json", "beta"),
-            "https://x.test/latest.json"
-        );
     }
 
     #[test]
