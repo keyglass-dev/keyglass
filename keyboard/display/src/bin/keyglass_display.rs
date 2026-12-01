@@ -292,14 +292,18 @@ fn main() {
                     v2_mux.send_bus_frame(&sub_frame);
                 }
             }
-            if mux_res.disconnected {
-                log_diag("OFV2 mux disconnected; purging remote topics");
-                v2.on_host_disconnect();
-            }
             for frame in mux_res.bus_frames {
                 for reply in v2.on_mirror_frame(frame) {
                     v2_mux.send_bus_frame(&reply);
                 }
+            }
+            // A final read can contain bus frames and EOF. Purge only after applying those frames.
+            if mux_res.disconnected {
+                log_diag("OFV2 mux disconnected; purging remote topics");
+                v2.on_host_disconnect();
+            }
+            if let Some(ping) = v2.poll_host_liveness(std::time::Instant::now()) {
+                v2_mux.send_bus_frame(&ping);
             }
             for (sname, active, codec) in mux_res.stream_changes {
                 v2.publish_stream_state(&sname, active, codec);

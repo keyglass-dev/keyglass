@@ -6,6 +6,7 @@ local last_caps = false
 local hw_keymap = nil
 local resolved_keys = nil
 local host_platform = nil
+local host_connected = false
 local active_profile = nil
 local layer_names = {}
 local tap_dances = {} -- zero-based Vial index -> keyboard/tap_dances entry
@@ -71,6 +72,30 @@ local function index_tap_dances(payload)
       tap_dances[entry.index] = entry
     end
   end
+end
+
+local function read_host_connection(payload)
+  local was_connected, was_platform = host_connected, host_platform
+  host_connected = type(payload) == "table" and payload.connected == true
+  -- The USB keyboard still sends OS shortcuts when keyglassd is not running. Keep the
+  -- last known modifier style unless the user selects one or the next host supplies one.
+  if type(payload) == "table" and normalize_os(payload.host_platform) then
+    host_platform = payload.host_platform
+  end
+  return host_connected ~= was_connected or host_platform ~= was_platform
+end
+
+local function action_label(entry)
+  for _, field in ipairs({ "short_label", "label" }) do
+    local v = entry[field]
+    if type(v) == "string" and v:find("%S") then return v end
+  end
+  -- A legacy slots-only file still knows what is assigned: use the action name, not its QMK index.
+  if type(entry.action_id) == "string" then
+    local name = entry.action_id:match("[^.:]+$")
+    if name and name:find("%S") then return (name:gsub("[_-]+", " ")) end
+  end
+  return "Action"
 end
 
 local function resolve_action_image(entry, icon_str)
@@ -318,24 +343,21 @@ local function rule_from_qmk_keycode(ki, kc, src_layer, lower_default, os_name)
     if act and idx >= 14 then
       local img = resolve_action_image(act, act.icon)
       local vec_icon = (not img and type(act.icon) == "string" and #act.icon > 0) and act.icon or nil
-      local lbl = (type(act.short_label) == "string") and act.short_label or tostring(act.label or ("Act" .. tostring(idx)))
       local col = (type(act.accent) == "string" and #act.accent > 0) and act.accent or nil
       return {
         key = ki,
-        label = lbl,
+        label = action_label(act),
         icon = vec_icon,
         image = img,
         color = col,
+        host_unavailable = act.dispatch == "host" and not host_connected or nil,
       }
     end
     local m = QK_KB_LABELS[idx]
     if m then
       return { key = ki, label = m[1], shifted = m[2], icon = m[3] }
     end
-    if act then
-      return { key = ki, label = tostring(act.short_label or act.label or ("Act" .. tostring(idx))) }
-    end
-    return { key = ki, label = "Act" .. tostring(idx) }
+    return { key = ki, label = "" }
   end
 
   -- Caps Word / QMK specials
@@ -363,7 +385,7 @@ local function rule_from_binding(ki, kc, sl, lower_default, os_name)
       r.sub = hold.label
     elseif hold.icon then
       r.corners = { tr = { icon = hold.icon } }
-    else
+    elseif hold.label ~= "" then
       r.sub = string.format("0x%X", dance.on_hold)
     end
   end
@@ -573,10 +595,7 @@ local function publish_keymap()
 end
 
 function on_init()
-  local hc = bus.get("host/connection")
-  if type(hc) == "table" and type(hc.host_platform) == "string" and #hc.host_platform > 0 then
-    host_platform = hc.host_platform
-  end
+  read_host_connection(bus.get("host/connection"))
   local ap = bus.get("profiles/active")
   if type(ap) == "table" then active_profile = ap end
   index_tap_dances(bus.get("keyboard/tap_dances"))
@@ -597,11 +616,8 @@ function on_init()
 end
 
 function on_event(topic, payload)
-  if topic == "host/connection" and type(payload) == "table" then
-    if type(payload.host_platform) == "string" and #payload.host_platform > 0 and payload.host_platform ~= host_platform then
-      host_platform = payload.host_platform
-      publish_keymap()
-    end
+  if topic == "host/connection" then
+    if read_host_connection(payload) then publish_keymap() end
   elseif topic == "profiles/active" and type(payload) == "table" then
     active_profile = payload
     publish_keymap()
@@ -611,7 +627,7 @@ function on_event(topic, payload)
   elseif topic == "keyboard/layer_names" then
     layer_names = type(payload) == "table" and payload or {}
     publish_keymap()
-  elseif topic == "system/actions" and type(payload) == "table" then
+  elseif topic == "system/actions" then
     index_system_actions(payload)
     publish_keymap()
   elseif topic == "keyboard/resolved_keys" and type(payload) == "table" then

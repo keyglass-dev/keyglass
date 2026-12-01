@@ -1,5 +1,6 @@
 //! Keyglass v2 Hierarchical Pub/Sub Bus, Physical Keyboard Geometry, and Shared Semantic Contracts.
 
+pub mod action_catalog;
 pub mod broker;
 pub mod geometry;
 pub mod mirror;

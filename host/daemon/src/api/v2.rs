@@ -8,9 +8,7 @@ mod adopt;
 mod sync_origin;
 
 use crate::api::state::{default_data_dir, ApiState};
-use crate::usb::vial::{
-    DeclaredActions, ModuleActionsMap, MODULE_ACTION_SLOT_COUNT, VIAL_RAW_EPSIZE,
-};
+use crate::usb::vial::{DeclaredActions, ModuleActionsMap, VIAL_RAW_EPSIZE};
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use axum::extract::{Path as AxumPath, Query, Request, State, WebSocketUpgrade};
 use axum::http::StatusCode;
@@ -309,16 +307,6 @@ fn sync_host_logic(
         .map(|(id, state)| (id.clone(), state.clone()))
         .collect();
     runtime.sync_modules(discovered, &enabled);
-}
-
-/// `"host"` for module actions whose module requires the computer; `None` (both sides
-/// dispatch, as before) for built-ins and keyboard-capable modules.
-fn action_dispatch_owner(
-    entry: &crate::usb::vial::ActionSlotEntry,
-    discovered: &BTreeMap<String, keyglass_modules::DiscoveredModule>,
-) -> Option<&'static str> {
-    let dm = discovered.get(entry.module_id.as_str())?;
-    (dm.manifest.host_requirement == keyglass_modules::HostRequirement::Required).then_some("host")
 }
 
 fn resolve_bundled_modules_dir() -> PathBuf {
@@ -1780,58 +1768,23 @@ impl V2State {
     /// `keys-keymap`, `keys-custom`, keyboard standalone dispatch, and Studio's `KeycapsTab`!).
     pub fn publish_system_actions(&self) {
         let discovered = self.registry.discover();
-        let mut slots_json = serde_json::Map::new();
-        let unassigned;
-        let used;
-        {
+        let payload = {
             let mut map = self.vial_actions.lock().unwrap();
             map.reconcile_from_registry(&self.registry, &self.declared_actions());
             let _ = map.save(&self.vial_actions_path);
-            unassigned = map.unassigned.clone();
-            used = map.module_slots_used();
-            for (slot, entry) in &map.entries {
-                let module_dir = discovered
-                    .get(entry.module_id.as_str())
-                    .map(|dm| dm.path.to_string_lossy().into_owned());
-                slots_json.insert(
-                    slot.to_string(),
-                    json!({
-                        "slot": slot,
-                        "keycode": entry.keycode,
-                        "action_id": entry.action_id,
-                        "module_id": entry.module_id,
-                        "module_dir": module_dir,
-                        "label": if !entry.title.is_empty() { entry.title.clone() } else { entry.name.clone() },
-                        "short_label": entry.short_label,
-                        "icon": entry.icon,
-                        "accent": entry.accent,
-                        "mode": entry.mode,
-                        "topic": entry.topic,
-                        "payload": entry.payload,
-                        "release_payload": entry.release_payload,
-                        "retain": entry.retain,
-                        "active": entry.active,
-                        // Keys bound to this slot only fire on this firmware or newer.
-                        "requires_firmware": crate::usb::vial::slot_requires_firmware(*slot),
-                        // Who publishes this action's topic. A key press reaches both the host
-                        // (USB) and the keyboard (UART); the bus mirror would deliver a second
-                        // copy if both published. "host": the action belongs to a module that
-                        // needs the computer, so only the host publishes it.
-                        "dispatch": action_dispatch_owner(entry, &discovered),
-                    }),
-                );
-            }
-        }
-        let _ = self.broker.publish(
-            "system/actions",
-            json!({
-                "slots": Value::Object(slots_json),
-                // Actions that are declared but have no slot (and so can't be bound), with why.
-                "unassigned": unassigned,
-                "module_slots": { "total": MODULE_ACTION_SLOT_COUNT, "used": used },
-            }),
-            PublishOptions::retained(),
-        );
+            keyglass_bus::action_catalog::system_actions_payload(
+                &map.entries,
+                &map.unassigned,
+                |id| {
+                    discovered
+                        .get(id)
+                        .map(|dm| dm.path.to_string_lossy().into_owned())
+                },
+            )
+        };
+        let _ = self
+            .broker
+            .publish(topics::SYSTEM_ACTIONS, payload, PublishOptions::retained());
     }
 
     /// Runtime actions currently declared (retained) by enabled `dynamic_actions` modules.
@@ -4001,7 +3954,7 @@ fn sync_v2_to_device(
         }
     }
 
-    // Sync `module_actions.json` (64-slot QMK action registry) to keyboard for offline use
+    // Sync `module_actions.json` (QMK action registry) to the keyboard for offline use
     let actions_local = kb_state_path
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))

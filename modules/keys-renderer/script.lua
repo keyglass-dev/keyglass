@@ -25,7 +25,7 @@ local key_boxes = {}   -- key_index -> { x, y, w, h } visual center + size (from
 local blank_keys = {}  -- key_index -> true while a Blank rule wins (suppresses signals too)
 
 -- Conditions & selectors state
-local host_connected = true
+local host_connected = false
 local keys_by_binding = {} -- firmware keycode -> all positions on the resolved layer
 local legacy_bindings = nil -- named bindings on older hosts
 local resolved = nil          -- keyboard/resolved_keys payload
@@ -388,6 +388,7 @@ local function when_matches(when, ki)
     end
   end
   if when.app and #tostring(when.app) > 0 then
+    if not host_connected then return false, "host" end
     local app_s = tostring(active_app.process_name or "") .. " " .. tostring(active_app.app_id or "") .. " " .. tostring(active_app.window_title or "")
     if not matches_csv(app_s, tostring(when.app)) then return false, "app" end
   end
@@ -455,7 +456,11 @@ function on_event(topic, payload)
     return
   elseif topic == "host/connection" then
     local now = type(payload) == "table" and payload.connected ~= false
-    if now ~= host_connected then host_connected = now; needs_redraw = true end
+    if now ~= host_connected then
+      host_connected = now
+      if not now then active_app = {} end
+      needs_redraw = true
+    end
     return
   end
   if string.sub(topic, 1, 15) == "keys/providers/" then
@@ -541,7 +546,8 @@ function on_event(topic, payload)
   elseif topic == "keyboard/keymap" and type(payload) == "table" then
     apply_hardware_keymap(payload)
     needs_redraw = true
-  elseif topic == "host/app/active" and type(payload) == "table" then
+  elseif topic == "host/app/active" then
+    payload = type(payload) == "table" and payload or {}
     if active_app.app_id ~= payload.app_id or active_app.process_name ~= payload.process_name or active_app.window_title ~= payload.window_title or active_app.profile_name ~= payload.profile_name then
       active_app = payload
       needs_redraw = true
@@ -624,6 +630,12 @@ local function draw_icon(ctx, icon, cx, cy, col, sc)
     local ink = { 0.04, 0.06, 0.10, col[4] }
     ctx:circle(cx, cy + 3 * s, 2.5 * s, ink)
     ctx:line(cx, cy + 4 * s, cx, cy + 9 * s, 2.3 * s, ink)
+  elseif icon == "computer_off" then
+    -- Slashed monitor, legible at corner scale without depending on the keycap font.
+    ctx:round_rect(cx - 11 * s, cy - 8 * s, 22 * s, 14 * s, 2 * s, { 0, 0, 0, 0 }, 2.4 * s, col)
+    ctx:line(cx - 5 * s, cy + 10 * s, cx + 5 * s, cy + 10 * s, 2.4 * s, col)
+    ctx:line(cx - 11 * s, cy - 12 * s, cx + 11 * s, cy + 10 * s, 4.5 * s, { 0, 0, 0, 0.85 })
+    ctx:line(cx - 11 * s, cy - 12 * s, cx + 11 * s, cy + 10 * s, 2.3 * s, b)
   elseif icon == "power" then
     ctx:arc(cx, cy + 1 * s, 10.5 * s, -55, 235, 2.6 * s, b)
     ctx:line(cx, cy - 13 * s, cx, cy - 1 * s, 2.8 * s, b)
@@ -1340,6 +1352,7 @@ function on_render(ctx, stage)
     if face and not face.blank then
       local rule = face
       local col = parse_hex(rule.color, default_col)
+      local legend_alpha = rule.host_unavailable == true and 0.62 or 1.0
       local on_cd = (tonumber(rule.cd) or 0) > 0 and ((tonumber(rule.max_charges) or 0) == 0 or (tonumber(rule.charges) or 0) == 0)
       local ult_ready = (rule.ult_pct ~= nil and tonumber(rule.ult_pct) >= 100)
       if on_cd or ult_ready then has_animated_rule = true end
@@ -1359,6 +1372,10 @@ function on_render(ctx, stage)
       -- Helper: crisp shadowed & subtly bolded text so legends stay super readable over bright video!
       local function draw_crisp_text(tx, ty, str, sz, c, bold)
         local a = c[4] or 1.0
+        if legend_alpha ~= 1.0 then
+          a = a * legend_alpha
+          c = { c[1], c[2], c[3], a }
+        end
         ctx:text(tx + 1.4, ty + 1.6, str, sz, { 0, 0, 0, math.min(0.86, a * 0.85) }, "center")
         ctx:text(tx, ty, str, sz, c, "center")
         if bold then
@@ -1404,14 +1421,14 @@ function on_render(ctx, stage)
         local ix = vx - isz * 0.5
         local iy = (#label > 0) and (ry + 6) or (vy - isz * 0.5)
         if #label > 0 then isz = math.max(28, isz - 16); ix = vx - isz * 0.5 end
-        ctx:image(ix, iy, isz, isz, img_path, { 1, 1, 1, on_cd and 0.4 or 1.0 })
+        ctx:image(ix, iy, isz, isz, img_path, { 1, 1, 1, (on_cd and 0.4 or 1.0) * legend_alpha })
         if #label > 0 then
           local lsz = (#label <= 7) and 13 or 11
           draw_crisp_text(vx, vy + 13, label, lsz, { col[1], col[2], col[3], on_cd and 0.50 or 0.96 }, bold_leg)
         end
       elseif has_icon then
         local icon_y = (#label > 0) and (vy - 10) or vy
-        local icon_a = on_cd and 0.32 or 0.96
+        local icon_a = (on_cd and 0.32 or 0.96) * legend_alpha
         draw_icon(ctx, rule.icon, vx, icon_y, { col[1], col[2], col[3], icon_a }, 1.0)
         if #label > 0 then
           local lsz = (#label <= 6) and 14 or 12
@@ -1497,7 +1514,11 @@ function on_render(ctx, stage)
       if rule.ult_pct == nil or math.floor(tonumber(rule.ult_pct) + 0.5) >= 100 then
         draw_corner(ctx, "tr", tr, rx, ry, r, col)
       end
-      draw_corner(ctx, "tl", corners.tl, rx, ry, r, col)
+      local tl = corners.tl
+      if rule.host_unavailable == true then
+        tl = { icon = "computer_off", color = "#a9b6c8" }
+      end
+      draw_corner(ctx, "tl", tl, rx, ry, r, col)
       draw_corner(ctx, "bl", corners.bl, rx, ry, r, col)
       draw_corner(ctx, "br", corners.br, rx, ry, r, col)
     end

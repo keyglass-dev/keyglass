@@ -5,11 +5,12 @@
 //! and `Canvas2D` (cached key legends + top-bar widgets + Idle Pet), ready for native Mali-G52
 //! OpenGL ES 2.0 presentation with zero-copy `rkmpp` 1080p NV12 video refraction.
 
+use crate::action_catalog::{OfflineActions, OFFLINE_ACTIONS_ORIGIN};
 use keyglass_bus::{
     apply_remote_frame, topics, AnalogKeyFrame, AnalogKeySample, Broker, FluxActionEvent,
     FrameLayout, HostConnectionState, KeyEvent, KeyEventKind, KeyboardGeometry, KeyboardState,
-    MediaNowPlaying, PublishOptions, ResolvedKeyEntry, ResolvedKeysState, SystemMetrics,
-    WeatherState, WireFrame, DISPLAY_HEIGHT_PX, DISPLAY_WIDTH_PX,
+    MediaNowPlaying, PeerBusFrame, PublishOptions, ResolvedKeyEntry, ResolvedKeysState,
+    SystemMetrics, WeatherState, WireFrame, DISPLAY_HEIGHT_PX, DISPLAY_WIDTH_PX,
 };
 use keyglass_compositor::{
     Canvas2D, KeySdfGrid, ParticleDot, ParticleSystem, WaveField2D, DEFAULT_ANSI_LABELS, WAVE2D_H,
@@ -20,7 +21,10 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
+
+const HOST_PING_INTERVAL: Duration = Duration::from_secs(2);
+const HOST_LINK_TIMEOUT: Duration = Duration::from_secs(6);
 
 struct OverlayRasterReq {
     under_key_draws: Vec<keyglass_modules::DrawCommand>,
@@ -340,6 +344,9 @@ pub struct KeyboardV2Display {
     pub pending_brightness_pct: Option<u32>,
     pub pending_brightness_steps: Vec<i8>,
     prefs_path: PathBuf,
+    offline_actions: OfflineActions,
+    last_host_seen: Option<Instant>,
+    last_host_ping: Option<Instant>,
     resolved_keys_cache_path: PathBuf,
     /// Debounced resolved-keys cache payload written off-thread after 2.5s of stability
     /// (never stalls the display render thread with synchronous eMMC writes on Fn/layer taps!).
@@ -574,7 +581,19 @@ impl KeyboardV2Display {
         let prefs_path = base_v2_dir.join("display_prefs.json");
         let resolved_keys_cache_path = base_v2_dir.join("resolved_keys.json");
         let media_dir = base_v2_dir.with_file_name("media");
+        let mut offline_actions = OfflineActions::new(base_v2_dir.join("module_actions.json"));
         let registry = ModuleRegistry::new(bundled_dir, installed_dir, local_dir, state_path);
+        offline_actions.restore(&registry, &broker);
+        let _ = broker.publish_typed(
+            topics::HOST_CONNECTION,
+            &HostConnectionState {
+                connected: false,
+                host_asleep: false,
+                last_seen_ms: 0,
+                host_platform: None,
+            },
+            PublishOptions::retained(),
+        );
         let mut runtime =
             ModuleRuntime::new(broker.clone(), geometry.clone()).with_media_dir(media_dir);
         let discovered = registry.discover();
@@ -634,6 +653,9 @@ impl KeyboardV2Display {
             pending_brightness_pct: None,
             pending_brightness_steps: Vec::new(),
             prefs_path,
+            offline_actions,
+            last_host_seen: None,
+            last_host_ping: None,
             resolved_keys_cache_path,
             pending_resolved_cache: None,
             dt_sec: 0.016,
@@ -722,7 +744,7 @@ impl KeyboardV2Display {
             "host/#".to_string(),
             "modules/#".to_string(),
             "profiles/#".to_string(),
-            "system/actions".to_string(),
+            topics::SYSTEM_ACTIONS.to_string(),
             "keyboard/attachments".to_string(),
             "layout/#".to_string(),
             "display/parallax".to_string(),
@@ -735,21 +757,79 @@ impl KeyboardV2Display {
         self.mirror.build_subscribe_if_changed(&extra, force)
     }
 
-    pub fn on_mirror_frame(
-        &mut self,
-        frame: keyglass_bus::PeerBusFrame,
-    ) -> Vec<keyglass_bus::PeerBusFrame> {
-        self.mirror.on_remote_frame(frame)
+    pub fn on_mirror_frame(&mut self, frame: PeerBusFrame) -> Vec<PeerBusFrame> {
+        let mut replay_after_timeout = false;
+        match &frame {
+            PeerBusFrame::Publish {
+                source_node,
+                topic,
+                payload,
+                ..
+            } if source_node == self.mirror.remote_node() && topic == topics::HOST_CONNECTION => {
+                if payload.get("connected").and_then(Value::as_bool) == Some(true) {
+                    self.last_host_seen = Some(Instant::now());
+                }
+            }
+            PeerBusFrame::Pong { .. } if self.last_host_ping.is_some() => {
+                replay_after_timeout = self.last_host_seen.is_none();
+                self.last_host_seen = Some(Instant::now());
+            }
+            _ => {}
+        }
+        let mut replies = self.mirror.on_remote_frame(frame);
+        // A stalled host that eventually answers can replay its live topics without unplugging.
+        if replay_after_timeout {
+            replies.extend(self.build_mirror_subscribe(true));
+        }
+        replies.retain(Self::is_keyboard_publishable);
+        replies
     }
 
-    pub fn drain_mirror_outgoing(&self) -> Vec<keyglass_bus::PeerBusFrame> {
-        self.mirror.drain_outgoing()
+    pub fn drain_mirror_outgoing(&self) -> Vec<PeerBusFrame> {
+        let mut frames = self.mirror.drain_outgoing();
+        frames.retain(Self::is_keyboard_publishable);
+        frames
+    }
+
+    fn is_keyboard_publishable(frame: &PeerBusFrame) -> bool {
+        // These two retained topics can have local fallback values, but the keyboard must
+        // never send them back and overwrite the host's authoritative registry/state.
+        !matches!(frame, PeerBusFrame::Publish { topic, .. }
+            if topic == topics::SYSTEM_ACTIONS || topic == topics::HOST_CONNECTION)
+    }
+
+    /// USB may remain enumerated after keyglassd stops, so an open local bridge socket is not
+    /// evidence a host is still there. Use the OFV2 mirror's existing round-trip Ping/Pong.
+    pub fn poll_host_liveness(&mut self, now: Instant) -> Option<PeerBusFrame> {
+        let last_seen = self.last_host_seen?;
+        if now.duration_since(last_seen) >= HOST_LINK_TIMEOUT {
+            self.clear_host_state();
+            return None;
+        }
+        if self
+            .last_host_ping
+            .is_none_or(|sent| now.duration_since(sent) >= HOST_PING_INTERVAL)
+        {
+            self.last_host_ping = Some(now);
+            return Some(PeerBusFrame::Ping {
+                ts_ms: keyglass_bus::now_unix_ms(),
+            });
+        }
+        None
     }
 
     pub fn on_host_disconnect(&mut self) {
+        self.last_host_ping = None;
+        self.clear_host_state();
+    }
+
+    fn clear_host_state(&mut self) {
+        self.last_host_seen = None;
         self.mirror.on_disconnect();
-        // When detached from host, stop deferring to host display sleep and fall back cleanly
-        // to the keyboard's own idle timeout.
+        self.offline_actions.restore(&self.registry, &self.broker);
+        // Discard any queued state from the final USB read. Defer to the keyboard's own
+        // idle timeout until a connected host supplies fresh display state.
+        self.host_display_rx.drain();
         self.host_display_asleep = false;
     }
 
@@ -761,13 +841,14 @@ impl KeyboardV2Display {
         );
     }
 
-    /// Checks whether `modules_state.json` or any Lua module file changed on disk (e.g. after USB sync).
+    /// Checks for synced action metadata, module state, and Lua changes on disk (e.g. after USB sync).
     /// Throttled to once every 500 ms so synchronous eMMC `stat()` calls never stall the 60 Hz frame loop!
     pub fn poll_reload(&mut self) -> bool {
         if self.last_reload_check.elapsed() < std::time::Duration::from_millis(500) {
             return false;
         }
         self.last_reload_check = std::time::Instant::now();
+        self.offline_actions.poll(&self.registry, &self.broker);
         let cur_mtime = file_mtime(&self.registry.state_path);
         if cur_mtime != self.last_state_mtime {
             self.last_state_mtime = cur_mtime;
@@ -955,21 +1036,7 @@ impl KeyboardV2Display {
             .publish_typed(topics::KEYBOARD_STATE, &ks, PublishOptions::retained());
     }
 
-    fn resolve_action_id(&self, slot: u16) -> Option<String> {
-        if let Some(dir) = self.registry.state_path.parent() {
-            let map_path = dir.join("module_actions.json");
-            if let Ok(raw) = std::fs::read_to_string(&map_path) {
-                if let Ok(json) = serde_json::from_str::<Value>(&raw) {
-                    if let Some(id) = json
-                        .get("slots")
-                        .and_then(|s| s.get(slot.to_string()))
-                        .and_then(|v| v.as_str())
-                    {
-                        return Some(id.to_string());
-                    }
-                }
-            }
-        }
+    fn builtin_action_id(slot: u16) -> Option<String> {
         const BUILTINS: [&str; 14] = [
             "keyglass.brightness_up",
             "keyglass.brightness_down",
@@ -998,7 +1065,18 @@ impl KeyboardV2Display {
         let mods = val.get("mods").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
         let layer = val.get("layer").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
         let profile = val.get("profile").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
-        let action_id = self.resolve_action_id(slot);
+        let catalog = self.broker.get_retained(topics::SYSTEM_ACTIONS);
+        let offline = catalog
+            .as_ref()
+            .is_some_and(|m| m.origin.as_deref() == Some(OFFLINE_ACTIONS_ORIGIN));
+        let meta = catalog
+            .as_ref()
+            .and_then(|m| m.payload.get("slots")?.get(slot.to_string()));
+        let action_id = meta
+            .and_then(|m| m.get("action_id")?.as_str())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .or_else(|| Self::builtin_action_id(slot));
         let ev = FluxActionEvent {
             slot,
             action_id: action_id.clone(),
@@ -1013,14 +1091,15 @@ impl KeyboardV2Display {
 
         // Dispatch standalone on the keyboard bus using retained `system/actions` metadata
         // (supports both `mode == "tap"` and `mode == "hold"` with zero host round-trip!)
-        let meta = self.broker.get_retained("system/actions").and_then(|m| {
-            m.payload
-                .get("slots")
-                .and_then(|s| s.get(slot.to_string()))
-                .cloned()
-        });
         if let Some(m) = meta {
-            if let Some(aid) = m.get("action_id").and_then(|v| v.as_str()) {
+            let dispatch = m.get("dispatch").and_then(Value::as_str);
+            if offline
+                && (m.get("active").and_then(Value::as_bool) == Some(false)
+                    || dispatch != Some("keyboard"))
+            {
+                return;
+            }
+            if let Some(aid) = action_id {
                 let sem_topic = format!("actions/{}", aid.replace(['.', ':'], "/"));
                 let _ = self.broker.publish(
                     &sem_topic,
@@ -1033,9 +1112,7 @@ impl KeyboardV2Display {
                 // host from the same key press over USB; publishing here too would reach the host
                 // a second time through the bus mirror and fire the action twice.
                 // (`modules/streamdeck/key` is for hosts that predate the `dispatch` field.)
-                if m.get("dispatch").and_then(|v| v.as_str()) == Some("host")
-                    || topic == "modules/streamdeck/key"
-                {
+                if dispatch == Some("host") || topic == "modules/streamdeck/key" {
                     return;
                 }
                 let retain = m.get("retain").and_then(|v| v.as_bool()).unwrap_or(false);

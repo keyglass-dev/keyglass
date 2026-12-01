@@ -27,7 +27,7 @@ end
 local function publish()
   local accent = module.config().accent
   local rules = {}
-  local pack = connected ~= false and active_pack or nil
+  local pack = connected and active_pack or nil
   local rows = pack and pack.overlays or common_shortcuts(platform)
   for _, row in ipairs(rows) do
     if type(row) == "table" and type(row.keyCode) == "string" and type(row.label) == "string" and tonumber(row.mods) then
@@ -51,7 +51,7 @@ end
 
 function on_init()
   local host = bus.get("host/connection")
-  if host then connection(host) end
+  connection(host)
   local pack = bus.get("host/app/shortcuts")
   if type(pack) == "table" and type(pack.overlays) == "table" then active_pack = pack end
   publish()
@@ -63,6 +63,7 @@ function on_event(topic, payload)
   elseif topic == "host/connection" then
     local prev, os = connected, platform
     connection(payload)
+    if not connected then active_pack = nil end
     if prev == connected and os == platform then return end
   end
   publish()

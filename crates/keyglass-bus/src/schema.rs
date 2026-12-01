@@ -19,6 +19,8 @@ pub mod topics {
     pub const KEYBOARD_STATE: &str = "keyboard/state";
     pub const KEYBOARD_RESOLVED_KEYS: &str = "keyboard/resolved_keys";
 
+    pub const SYSTEM_ACTIONS: &str = "system/actions";
+
     pub const HOST_CONNECTION: &str = "host/connection";
     pub const HOST_SYSTEM_METRICS: &str = "host/system/metrics";
     pub const HOST_MEDIA_NOW_PLAYING: &str = "host/media/now_playing";

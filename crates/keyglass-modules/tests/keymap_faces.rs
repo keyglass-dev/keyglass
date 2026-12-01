@@ -1,7 +1,9 @@
 //! Exercise the bundled legend provider and renderer together, via the same face inspection
 //! protocol as `fluxctl keys explain`. No daemon, keyboard, or GPU needed.
 use keyglass_bus::{Broker, FrameLayout, KeyboardGeometry, PublishOptions};
-use keyglass_modules::{ModuleInstanceState, ModuleRegistry, ModuleRuntime};
+use keyglass_modules::{
+    DrawCommand, FrameScene, ModuleInstanceState, ModuleRegistry, ModuleRuntime,
+};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -39,12 +41,25 @@ impl Display {
         }
     }
 
-    fn frame(&mut self) {
+    fn frame(&mut self) -> FrameScene {
         self.now += 16;
-        self.runtime.step_frame(0.016, self.now);
+        let scene = self.runtime.step_frame(0.016, self.now);
         for module in self.runtime.statuses() {
             assert!(module.healthy, "{}: {:?}", module.id, module.last_error);
         }
+        scene
+    }
+
+    fn redraw(&mut self) -> Vec<DrawCommand> {
+        // Provider updates can take a frame to reach the renderer. Keep the last rendered layer.
+        let mut draws = None;
+        for _ in 0..3 {
+            let scene = self.frame();
+            if !scene.keep_under_key_layer {
+                draws = Some(scene.under_key_draws);
+            }
+        }
+        draws.expect("an input change should trigger a redraw")
     }
 
     fn face(&mut self, key: u16) -> Value {
@@ -164,6 +179,99 @@ fn transparent_positions_show_the_resolved_action_or_nothing() {
 }
 
 #[test]
+fn only_host_actions_dim_and_keep_their_icon_and_caption_without_a_connection() {
+    let bus = Broker::new("fixture");
+    retained(
+        &bus,
+        "keyboard/resolved_keys",
+        json!({"keys":[
+        {"keycode":0x7e15}, {"keycode":0x7e17}, {"keycode":0x7e00}, {"keycode":0x7e27},
+        {"keycode":0x7e1a}, {"keycode":0x7e1b}, {"keycode":0x7e1c}, {"keycode":0x5262}]}),
+    );
+    retained(
+        &bus,
+        "system/actions",
+        json!({"slots":{
+            "21":{"short_label":"Meeting","icon":"star","accent":"#ff8844","dispatch":"host"},
+            "23":{"short_label":"Timer","icon":"play","dispatch":"keyboard"},
+            "26":{"action_id":"lighting.scenes_medium"},
+            "27":{"label":"Home","icon":"preview.png","dispatch":"host","module_id":"keys-keymap"}
+        }}),
+    );
+    let mut display = Display::start(bus.clone());
+    let offline_draws = display.redraw();
+    let meeting = display.face(0);
+    assert_eq!(meeting["label"], "Meeting");
+    assert_eq!(meeting["icon"], "star");
+    assert_eq!(meeting["color"], "#ff8844");
+    assert_eq!(meeting["host_unavailable"], true);
+    let home = display.face(5);
+    assert_eq!(home["image"], "module://keys-keymap/preview.png");
+    assert_eq!(home["host_unavailable"], true);
+    let locals = [1, 2, 3, 7].map(|key| display.face(key));
+    assert_eq!(locals[0]["label"], "Timer");
+    assert_eq!(locals[1]["icon"], "brightness");
+    assert!(locals[2]["label"].as_str().unwrap().starts_with("LS"));
+    assert_eq!(locals[3]["label"], "TG2");
+    assert!(locals.iter().all(|face| face["host_unavailable"].is_null()));
+    assert_eq!(display.face(4)["label"], "scenes medium");
+    assert_eq!(
+        display.face(6)["label"],
+        "",
+        "unknown action slot has a quiet blank face"
+    );
+
+    retained(&bus, "host/connection", json!({"connected":true}));
+    let online_draws = display.redraw();
+    assert_eq!(display.face(0)["icon"], "star");
+    assert!(display.face(0)["host_unavailable"].is_null());
+    assert!([1, 2, 3, 7]
+        .into_iter()
+        .zip(locals)
+        .all(|(key, face)| display.face(key) == face));
+
+    let text_alpha = |draws: &[DrawCommand], name: &str| {
+        draws
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCommand::Text { text, color, .. } if text == name => Some(color[3]),
+                _ => None,
+            })
+            .reduce(f32::max)
+            .expect("label must be drawn")
+    };
+    let image_alpha = |draws: &[DrawCommand]| {
+        draws
+            .iter()
+            .find_map(|cmd| match cmd {
+                DrawCommand::Image { path, tint, .. }
+                    if path.ends_with("keys-keymap/preview.png") =>
+                {
+                    Some(tint[3])
+                }
+                _ => None,
+            })
+            .expect("action artwork must be drawn")
+    };
+    let monitor_outlines = |draws: &[DrawCommand]| {
+        draws.iter().filter(|cmd| matches!(cmd, DrawCommand::RoundRect { stroke_width, .. } if *stroke_width > 0.0)).count()
+    };
+    assert!(text_alpha(&offline_draws, "Meeting") < text_alpha(&online_draws, "Meeting"));
+    assert!(image_alpha(&offline_draws) < image_alpha(&online_draws));
+    assert_eq!(
+        text_alpha(&offline_draws, "Timer"),
+        text_alpha(&online_draws, "Timer")
+    );
+    assert_eq!(
+        monitor_outlines(&offline_draws),
+        monitor_outlines(&online_draws) + 2
+    );
+
+    retained(&bus, "host/connection", json!({"connected":false}));
+    assert_eq!(display.face(0), meeting);
+}
+
+#[test]
 fn layer_keys_keep_their_operation_as_well_as_their_target() {
     let bus = Broker::new("fixture");
     // The OSM block sits between OSL and TT, but takes a modifier, not a layer number.
@@ -211,8 +319,32 @@ fn shortcuts_and_caps_badges_follow_the_resolved_keys_not_their_factory_position
     assert_eq!(display.face(1)["label"], "Clip");
     assert!(display.face(2)["corners"]["tr"]["dot"] == true);
     assert!(display.face(63)["label"].is_null()); // factory C now types something else
+    retained(
+        &bus,
+        "keys/providers/editor-test",
+        json!({"priority":50, "when":{"app":"example.editor"},
+        "rules":[{"key":3, "label":"Editor"}]}),
+    );
+    assert_eq!(display.face(3)["label"], "Editor");
     retained(&bus, "host/app/active", json!({"app_id":"elsewhere"}));
     assert_eq!(display.face(0)["label"], "c");
+    retained(&bus, "host/app/active", json!({"app_id":"example.editor"}));
+    assert_eq!(display.face(0)["label"], "Clip");
+    // Leave the last app/pack values retained to exercise both disconnect paths even before LWT.
+    retained(&bus, "host/connection", json!({"connected":false}));
+    assert_eq!(display.face(0)["label"], "Copy");
+    assert!(display.face(3)["label"].is_null());
+    retained(
+        &bus,
+        "host/connection",
+        json!({"connected":true,"host_platform":"linux"}),
+    );
+    assert_eq!(
+        display.face(0)["label"],
+        "Copy",
+        "do not resurrect the old app's pack on reconnect"
+    );
+    assert!(display.face(3)["label"].is_null());
     retained(
         &bus,
         "keyboard/resolved_keys",

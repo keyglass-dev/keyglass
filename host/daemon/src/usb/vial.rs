@@ -4,7 +4,12 @@
 //! works identically in macOS WKWebView (no WebHID), Windows WebView2, and Linux WebKitGTK.
 
 use crate::usb::protocol::{FIRMWARE_PID, KEYBOARD_VID};
-use keyglass_modules::{ModuleManifest, ModuleRegistry};
+use keyglass_bus::action_catalog::{
+    is_module_action_slot, module_action_slots, ActionDispatch, ActionSlotEntry, UnassignedAction,
+    MODULE_ACTION_SLOT_COUNT, VIAL_BUILTIN_SLOTS, VIAL_GAMEPAD_SLOT_COUNT, VIAL_GAMEPAD_SLOT_START,
+    VIAL_KEYCODE_BASE, VIAL_MAX_CUSTOM_SLOTS,
+};
+use keyglass_modules::{HostRequirement, ModuleManifest, ModuleRegistry};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -14,50 +19,6 @@ use std::sync::Mutex;
 pub const VIAL_USAGE_PAGE: u16 = 0xFF60;
 pub const VIAL_USAGE: u16 = 0x61;
 pub const VIAL_RAW_EPSIZE: usize = 32;
-pub const VIAL_KEYCODE_BASE: u16 = 0x7E00;
-/// Action slots; a slot's keycode is always `0x7E00 + slot`.
-/// - `0..13`  (`0x7E00..0x7E0D`, QK_KB): 14 built-in Keyglass actions
-/// - `14..38` (`0x7E0E..0x7E26`, QK_KB): 25 sticky module action slots
-/// - `39..63` (`0x7E27..0x7E3F`, QK_KB): 25 fixed Hall-effect Analog Gamepad keycodes (`GP_*`)
-/// - `64..94` (`0x7E40..0x7E5E`, QK_USER_0..30): 31 more module action slots (any firmware 2.x).
-/// - `95` (`0x7E5F`, QK_USER_31) is the firmware's macOS Globe key, not an action.
-/// - `96..511` (`0x7E60..0x7FFF`): the rest of QK_USER, 416 more module action slots, forwarded
-///   by firmware 2.1.6+. Allocated last, so older firmware only misses them past 56 actions.
-///
-/// Vial only names the 64 QK_KB codes in `customKeycodes`; external Vial apps show QK_USER
-/// codes as raw numbers, while Studio and the keycaps label them.
-pub const VIAL_MAX_CUSTOM_SLOTS: usize = 64;
-pub const VIAL_BUILTIN_SLOTS: usize = 14;
-pub const VIAL_GAMEPAD_SLOT_START: usize = 39;
-pub const VIAL_GAMEPAD_SLOT_COUNT: usize = 25;
-pub const VIAL_USER_SLOT_START: usize = 64;
-pub const VIAL_USER_SLOT_COUNT: usize = 31;
-pub const VIAL_GLOBE_SLOT: u16 = 95;
-pub const VIAL_EXTENDED_SLOT_START: usize = 96;
-pub const VIAL_EXTENDED_SLOT_END: usize = 512; // exclusive; slot 511 = 0x7FFF = QK_USER_MAX
-/// First firmware that forwards slots `96..511`.
-pub const EXTENDED_SLOTS_MIN_FIRMWARE: &str = "2.1.6";
-
-/// Every slot a module action may occupy, in allocation order.
-fn module_action_slots() -> impl Iterator<Item = u16> + Clone {
-    (VIAL_BUILTIN_SLOTS as u16..VIAL_GAMEPAD_SLOT_START as u16)
-        .chain(VIAL_USER_SLOT_START as u16..(VIAL_USER_SLOT_START + VIAL_USER_SLOT_COUNT) as u16)
-        .chain(VIAL_EXTENDED_SLOT_START as u16..VIAL_EXTENDED_SLOT_END as u16)
-}
-
-/// The firmware version a slot needs, when it's newer than every 2.x firmware.
-pub fn slot_requires_firmware(slot: u16) -> Option<&'static str> {
-    (slot as usize >= VIAL_EXTENDED_SLOT_START).then_some(EXTENDED_SLOTS_MIN_FIRMWARE)
-}
-
-fn is_module_action_slot(slot: u16) -> bool {
-    module_action_slots().any(|s| s == slot)
-}
-
-pub const MODULE_ACTION_SLOT_COUNT: usize = (VIAL_GAMEPAD_SLOT_START - VIAL_BUILTIN_SLOTS)
-    + VIAL_USER_SLOT_COUNT
-    + (VIAL_EXTENDED_SLOT_END - VIAL_EXTENDED_SLOT_START);
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VialStatus {
     pub connected: bool,
@@ -232,45 +193,6 @@ impl VialHidRelay {
     }
 }
 
-/// Sticky slot assignment entry persisted in `module_actions.json` (both host and Linux SoC)
-/// and published on the retained `system/actions` bus topic.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ActionSlotEntry {
-    pub action_id: String,
-    pub module_id: String,
-    #[serde(default)]
-    pub keycode: u16,
-    pub name: String,
-    pub short_name: String,
-    #[serde(default)]
-    pub short_label: Option<String>,
-    pub title: String,
-    #[serde(default)]
-    pub icon: Option<String>,
-    #[serde(default)]
-    pub accent: Option<String>,
-    #[serde(default = "default_tap_mode")]
-    pub mode: String,
-    #[serde(default)]
-    pub topic: Option<String>,
-    #[serde(default)]
-    pub payload: Value,
-    #[serde(default)]
-    pub release_payload: Option<Value>,
-    #[serde(default)]
-    pub retain: bool,
-    #[serde(default = "default_true")]
-    pub active: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_tap_mode() -> String {
-    "tap".to_string()
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModuleActionsMap {
     /// Simple `slot_str -> action_id` view (fast lookup on keyboard SoC).
@@ -282,17 +204,6 @@ pub struct ModuleActionsMap {
     /// Actions from the last reconcile that did not get a slot, and why.
     #[serde(skip)]
     pub unassigned: Vec<UnassignedAction>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct UnassignedAction {
-    pub action_id: String,
-    pub module_id: String,
-    pub label: String,
-    /// `"no_free_slot"` or `"invalid"`.
-    pub reason: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
 }
 
 /// Runtime actions declared by enabled `dynamic_actions` modules, keyed by module id.
@@ -518,23 +429,11 @@ const GAMEPAD_SLOTS: [(&str, &str, &str, &str); VIAL_GAMEPAD_SLOT_COUNT] = [
     ),
 ];
 
-fn placeholder_entry(action_id: &str, module_id: &str, slot: u16) -> ActionSlotEntry {
-    ActionSlotEntry {
-        action_id: action_id.to_string(),
-        module_id: module_id.to_string(),
-        keycode: VIAL_KEYCODE_BASE + slot,
-        name: String::new(),
-        short_name: String::new(),
-        short_label: None,
-        title: String::new(),
-        icon: None,
-        accent: None,
-        mode: default_tap_mode(),
-        topic: None,
-        payload: Value::Null,
-        release_payload: None,
-        retain: false,
-        active: true,
+fn dispatch_owner(manifest: &ModuleManifest) -> ActionDispatch {
+    if manifest.host_requirement == HostRequirement::Required {
+        ActionDispatch::Host
+    } else {
+        ActionDispatch::Keyboard
     }
 }
 
@@ -607,14 +506,6 @@ impl ModuleActionsMap {
             .unwrap_or_default()
     }
 
-    /// Module action slots currently held by an enabled module's action.
-    pub fn module_slots_used(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|(&s, e)| is_module_action_slot(s) && e.active)
-            .count()
-    }
-
     pub fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -667,6 +558,7 @@ impl ModuleActionsMap {
                     release_payload: None,
                     retain: false,
                     active: true,
+                    dispatch: Some(ActionDispatch::Keyboard),
                 },
             );
         }
@@ -758,8 +650,10 @@ impl ModuleActionsMap {
                 continue;
             };
             // Claim it now so the next newcomer doesn't pick the same slot.
-            self.entries
-                .insert(slot, placeholder_entry(full_id, &manifest.id, slot));
+            self.entries.insert(
+                slot,
+                ActionSlotEntry::assignment(slot, full_id.clone(), manifest.id.clone()),
+            );
             placed.push((slot, i));
         }
 
@@ -795,6 +689,7 @@ impl ModuleActionsMap {
                     release_payload: act.release_payload.clone(),
                     retain: act.retain,
                     active: true,
+                    dispatch: Some(dispatch_owner(manifest)),
                 },
             );
         }
@@ -823,6 +718,7 @@ impl ModuleActionsMap {
                         release_payload: None,
                         retain: false,
                         active: true,
+                        dispatch: Some(ActionDispatch::Keyboard),
                     },
                 );
             }
@@ -843,17 +739,26 @@ impl ModuleActionsMap {
         let discovered = registry.discover();
         let state_file = registry.load_state();
         let enabled: Vec<ModuleManifest> = discovered
-            .into_iter()
-            .filter(|(id, _)| {
+            .values()
+            .filter(|dm| {
                 state_file
                     .modules
-                    .get(id)
+                    .get(&dm.manifest.id)
                     .map(|s| s.enabled)
                     .unwrap_or(false)
             })
-            .map(|(_, dm)| dm.manifest)
+            .map(|dm| dm.manifest.clone())
             .collect();
         self.reconcile_from_manifests(&enabled, declared);
+        for entry in self
+            .entries
+            .values_mut()
+            .filter(|entry| entry.dispatch.is_none())
+        {
+            if let Some(dm) = discovered.get(&entry.module_id) {
+                entry.dispatch = Some(dispatch_owner(&dm.manifest));
+            }
+        }
     }
 
     /// Build the dynamic `vial.json` document with `"customKeycodes"` populated from slots `0..max`.
@@ -1032,6 +937,7 @@ pub fn wrap_xz_uncompressed(data: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use keyglass_bus::action_catalog::{module_slots_used, slot_requires_firmware};
     use keyglass_modules::{ModuleActionField, ModuleCategory};
 
     fn fake_manifest(id: &str, actions: Vec<(&str, &str)>) -> ModuleManifest {
@@ -1086,6 +992,21 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn synced_registry_keeps_dispatch_alongside_visual_and_topic_metadata() {
+        let mut lighting = fake_manifest("lighting", vec![("dim", "Dim the room")]);
+        lighting.host_requirement = HostRequirement::Required;
+        let timer = fake_manifest("timer", vec![("start", "Start timer")]);
+        let mut map = ModuleActionsMap::default();
+        map.reconcile_from_manifests(&[lighting, timer], &DeclaredActions::new());
+        let synced: Value = serde_json::from_slice(&serde_json::to_vec(&map).unwrap()).unwrap();
+        assert_eq!(synced["entries"]["14"]["dispatch"], "host");
+        assert_eq!(synced["entries"]["14"]["short_label"], "dim");
+        assert_eq!(synced["entries"]["14"]["topic"], "modules/lighting/command");
+        assert_eq!(synced["entries"]["15"]["dispatch"], "keyboard");
+        assert_eq!(synced["entries"]["0"]["dispatch"], "keyboard");
     }
 
     #[test]
@@ -1173,7 +1094,7 @@ mod tests {
 
         // The first 56 fill the slots every firmware forwards (25 QK_KB + 31 QK_USER); the rest
         // go on past the Globe key into the range that needs firmware 2.1.6.
-        assert_eq!(map.module_slots_used(), 60);
+        assert_eq!(module_slots_used(&map.entries), 60);
         assert!(map.unassigned.is_empty());
         assert_eq!(map.entries[&14].action_id, "mqtt-bridge.b0");
         assert_eq!(map.entries[&38].action_id, "mqtt-bridge.b24");
@@ -1202,7 +1123,7 @@ mod tests {
         // Past every slot (472), the leftovers are reported, not dropped.
         let mut full = ModuleActionsMap::default();
         full.reconcile_from_manifests(&[mqtt.clone()], &declared("mqtt-bridge", &many));
-        assert_eq!(full.module_slots_used(), MODULE_ACTION_SLOT_COUNT);
+        assert_eq!(module_slots_used(&full.entries), MODULE_ACTION_SLOT_COUNT);
         assert_eq!(MODULE_ACTION_SLOT_COUNT, 472);
         assert_eq!(full.entries[&511].keycode, 0x7FFF);
         assert_eq!(full.unassigned.len(), 480 - 472);
@@ -1212,7 +1133,7 @@ mod tests {
         let plain = fake_manifest("plain", vec![]);
         let mut fresh = ModuleActionsMap::default();
         fresh.reconcile_from_manifests(&[plain], &declared("plain", &["x"]));
-        assert_eq!(fresh.module_slots_used(), 0);
+        assert_eq!(module_slots_used(&fresh.entries), 0);
 
         // Invalid declarations are reported rather than silently dropped.
         let mut bad = ModuleActionsMap::default();
