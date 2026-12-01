@@ -377,8 +377,12 @@ export const App: React.FC<AppProps> = ({
       });
     };
     attempt(3);
+    // Keep the sidebar's "up to date on keyboard / changes not on keyboard" current as settings
+    // change here or another computer syncs.
+    const poll = window.setInterval(() => void checkSetupOrigin(), 15000);
     return () => {
       alive = false;
+      window.clearInterval(poll);
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [keyboardConnected, checkSetupOrigin, refreshUpdates]);

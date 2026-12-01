@@ -2,10 +2,10 @@
  * Whether this computer and the keyboard are in step, in the terms Studio shows the person, and
  * the one action that makes sense from there.
  *
- * The daemon's sync check says whose setup the keyboard holds and which keyboard setup this
- * computer last pushed, copied or chose to replace. It doesn't say whether this computer changed
- * anything since, so a sync is offered whenever the keyboard is connected and nothing on it is
- * waiting to be copied.
+ * The daemon's sync check says whose setup the keyboard holds, which keyboard setup this
+ * computer last pushed, copied or chose to replace, and (`in_sync`) whether the keyboard already
+ * holds this computer's current setup. When it holds exactly that, nothing needs doing; when the
+ * daemon can't tell, a sync is offered.
  */
 import type { KeyboardSetupOrigin } from "./v2Client";
 
@@ -16,13 +16,13 @@ export type KeyboardSyncState =
   | { kind: "unknown" }
   /** No computer has synced this keyboard. */
   | { kind: "never" }
-  /** This computer synced last. */
-  | { kind: "fromHere"; syncedAtMs: number }
+  /** This computer synced last. `inSync` false: it has changed since; undefined: not known. */
+  | { kind: "fromHere"; syncedAtMs: number; inSync?: boolean }
   /**
    * Another computer synced last. `pending` when this computer hasn't copied that setup or
    * chosen to replace it, so copying it is the sensible next step.
    */
-  | { kind: "fromOther"; who: string; syncedAtMs: number; pending: boolean };
+  | { kind: "fromOther"; who: string; syncedAtMs: number; pending: boolean; inSync?: boolean };
 
 export type KeyboardSyncAction = "sync" | "copy" | null;
 
@@ -31,19 +31,25 @@ export function keyboardSyncState(connected: boolean, origin: KeyboardSetupOrigi
   if (!origin) return { kind: "unknown" };
   const remote = origin.remote;
   if (!remote) return { kind: "never" };
-  if (remote.host_id === origin.local_host_id) return { kind: "fromHere", syncedAtMs: remote.synced_at_ms };
+  const inSync = typeof origin.in_sync === "boolean" ? origin.in_sync : undefined;
+  if (remote.host_id === origin.local_host_id) return { kind: "fromHere", syncedAtMs: remote.synced_at_ms, inSync };
   return {
     kind: "fromOther",
     who: remote.host_name || remote.host_id,
     syncedAtMs: remote.synced_at_ms,
-    pending: !!(origin.from_other_computer ?? origin.conflict),
+    pending: !!(origin.from_other_computer ?? origin.conflict) && inSync !== true,
+    inSync,
   };
 }
 
-/** What the sync control offers: copy a setup waiting on the keyboard, otherwise sync. */
+/**
+ * What the sync control offers: copy a setup waiting on the keyboard; nothing when the keyboard
+ * already holds this computer's setup; otherwise sync.
+ */
 export function keyboardSyncAction(s: KeyboardSyncState): KeyboardSyncAction {
   if (s.kind === "offline") return null;
   if (s.kind === "fromOther" && s.pending) return "copy";
+  if ((s.kind === "fromHere" || s.kind === "fromOther") && s.inSync === true) return null;
   return "sync";
 }
 
@@ -70,11 +76,17 @@ export function describeKeyboardSync(s: KeyboardSyncState, now = Date.now()): { 
       return { title: "Not synced yet", detail: "This setup isn't on the keyboard" };
     case "fromHere": {
       const ago = syncedAgo(s.syncedAtMs, now);
+      if (s.inSync === false)
+        return { title: "Changes not on keyboard", detail: ago ? `Last synced ${ago}` : "Sync to save them" };
+      if (s.inSync === true)
+        return { title: "Up to date on keyboard", detail: ago ? `Synced ${ago}` : "From this computer" };
       return { title: ago ? `Synced ${ago}` : "Synced", detail: "From this computer" };
     }
     case "fromOther": {
       const ago = syncedAgo(s.syncedAtMs, now);
       if (s.pending) return { title: "Setup from another computer", detail: `${s.who}${ago ? ` · ${ago}` : ""}` };
+      if (s.inSync === true) return { title: "Up to date on keyboard", detail: `Same setup as ${s.who}` };
+      if (s.inSync === false) return { title: "Changes not on keyboard", detail: `Keyboard has ${s.who}'s setup` };
       return { title: ago ? `Synced ${ago}` : "Synced", detail: `By ${s.who}` };
     }
   }

@@ -19,7 +19,7 @@ export const KeyboardSyncControl: React.FC<Props> = ({ state, busy, onSync, onCo
   const tone =
     state.kind === "offline"
       ? ""
-      : action === "copy"
+      : action === "copy" || ("inSync" in state && state.inSync === false)
         ? "is-attention"
         : state.kind === "fromHere" || (state.kind === "fromOther" && !state.pending)
           ? "is-on"

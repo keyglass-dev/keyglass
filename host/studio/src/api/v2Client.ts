@@ -424,6 +424,11 @@ export interface KeyboardSetupOrigin {
   remote?: KeyboardSyncMeta | null;
   /** The keyboard setup this computer last pushed, copied or chose to replace. */
   reconciled?: KeyboardSyncMeta | null;
+  /**
+   * The keyboard already holds exactly this computer's current setup, so a sync would change
+   * nothing. Absent or null when the daemon can't tell (older daemons, unreadable keyboard).
+   */
+  in_sync?: boolean | null;
 }
 
 async function v2Call<T>(method: string, path: string, body?: unknown): Promise<T> {

@@ -47,6 +47,10 @@ impl<'a, C: UsbContext> UsbEndpointIo for RusbEndpoint<'a, C> {
     }
 }
 
+/// How long a legacy USB transaction waits for the cross-process lock.
+#[cfg(unix)]
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 #[cfg(unix)]
 struct UsbLockGuard {
     _file: std::fs::File,
@@ -68,14 +72,26 @@ impl UsbLockGuard {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&path)
             .map_err(|e| UsbError::Io(format!("lock open {path}: {e}")))?;
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        if rc != 0 {
-            return Err(UsbError::Io(format!(
-                "flock {path}: {}",
-                std::io::Error::last_os_error()
-            )));
+        // Another holder (usually this daemon's own OFV2 session, which keeps the bridge lock
+        // for as long as it's connected) can hold the lock indefinitely; waiting on it forever
+        // would hang whatever asked (an update check, a backup). Give up after a short wait.
+        let deadline = std::time::Instant::now() + LOCK_WAIT;
+        loop {
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 {
+                return Ok(Self { _file: file });
+            }
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EWOULDBLOCK) {
+                return Err(UsbError::Io(format!("flock {path}: {err}")));
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(UsbError::Io(format!(
+                    "the keyboard is busy ({path} is held by another connection)"
+                )));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        Ok(Self { _file: file })
     }
 }
 
@@ -401,5 +417,30 @@ impl KeyboardUsbClient {
         let byte = layer.unwrap_or(0xFF);
         self.transact(FIRMWARE_TARGET, FW_CMD_SET_LAYER_OVERRIDE, &[byte], 3000)?;
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod lock_tests {
+    use super::{UsbLockGuard, LOCK_WAIT};
+
+    #[test]
+    fn a_held_usb_lock_makes_a_second_transaction_give_up_instead_of_waiting_forever() {
+        // A pid nothing else uses, so the test never meets a real keyboard's lock.
+        let pid = 0xfeed;
+        let held = UsbLockGuard::acquire(pid).expect("first holder");
+        let started = std::time::Instant::now();
+        let second = UsbLockGuard::acquire(pid);
+        assert!(
+            second.is_err(),
+            "the lock is held, so a second holder must not get it"
+        );
+        assert!(started.elapsed() >= LOCK_WAIT);
+        assert!(started.elapsed() < LOCK_WAIT + std::time::Duration::from_secs(2));
+        drop(held);
+        assert!(
+            UsbLockGuard::acquire(pid).is_ok(),
+            "free again once released"
+        );
     }
 }

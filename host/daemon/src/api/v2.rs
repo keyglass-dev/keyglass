@@ -3526,14 +3526,79 @@ async fn keyboard_sync_check_v2(State(state): State<Arc<ApiState>>) -> impl Into
     let res = tokio::task::spawn_blocking(move || {
         let host = v2.load_host_identity();
         let marker = sync_origin::reconciled_path(&v2.registry.state_path);
-        sync_origin::check(&*device, &marker, &host.host_id)
+        let origin = sync_origin::check(&*device, &marker, &host.host_id)?;
+        let local = local_setup_digest(&v2, &host);
+        Ok::<_, String>((origin, local))
     })
     .await;
     match res {
-        Ok(Ok(origin)) => (StatusCode::OK, Json(origin.to_json())),
+        Ok(Ok((origin, local))) => {
+            let mut body = origin.to_json();
+            // Whether a sync would change anything: the keyboard already holds exactly this
+            // computer's current setup. Unknown when either digest is missing.
+            let remote = origin.remote.as_ref().and_then(|r| r.setup_sha256.clone());
+            body["local_setup_sha256"] = json!(local);
+            body["in_sync"] = match (remote, &local) {
+                (Some(r), Some(l)) => json!(&r == l),
+                _ => Value::Null,
+            };
+            (StatusCode::OK, Json(body))
+        }
         Ok(Err(e)) => err_resp(StatusCode::BAD_GATEWAY, e),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
+}
+
+/// The setup digest a sync from this computer would record, computed without touching the
+/// keyboard: every managed file is staged against a device that holds nothing and keeps nothing.
+fn local_setup_digest(v2: &V2State, host: &HostIdentity) -> Option<String> {
+    struct DigestOnly;
+    impl crate::api::state::DeviceSink for DigestOnly {
+        fn is_connected(&self) -> (bool, bool) {
+            (true, false)
+        }
+        fn versions(&self) -> Value {
+            Value::Null
+        }
+        fn send_live_json(&self, _payload: &Value) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_active_profile(&self, _profile_idx: u32) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_language(&self, _lang_code: u32) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_platform(&self, _platform_code: u32) -> Result<(), String> {
+            Ok(())
+        }
+        fn save_config_dir(&self, _save_plan: &Value) -> Result<(), String> {
+            Ok(())
+        }
+        fn get_file(&self, _path: &str) -> Result<Vec<u8>, String> {
+            Err("no such file".into())
+        }
+        fn put_file(&self, _path: &str, _data: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn stat_file(&self, _path: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+    let discovered = v2.registry.discover();
+    let mut kb_state = v2.registry.load_state();
+    sync_v2_to_device(
+        &DigestOnly,
+        &discovered,
+        &mut kb_state,
+        &v2.registry.state_path,
+        &SyncHost {
+            id: &host.host_id,
+            name: &host.host_name,
+        },
+    )
+    .ok()
+    .and_then(|r| r.meta.setup_sha256)
 }
 
 /// Keep this computer's setup over the one another computer synced to the keyboard: it's no
@@ -5926,6 +5991,36 @@ mod sync_tests {
         tick();
         assert_eq!(*kb.layers.lock().unwrap(), [Some(0); 3]);
         assert_eq!(*kb.gamepads.lock().unwrap(), [1; 3]);
+        drop(v2);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn right_after_a_sync_the_keyboard_holds_this_computers_setup_and_a_change_breaks_that() {
+        let tmp = std::env::temp_dir().join(ApiState::generate_csprng_token().unwrap());
+        let v2 = V2State::new(Some(tmp.clone()), None);
+        let host = v2.load_host_identity();
+        let kb = FakeKeyboardDevice::new();
+        let report = push_setup(&v2, &kb, true).expect("sync");
+        let synced = report
+            .meta
+            .setup_sha256
+            .clone()
+            .expect("sync records a digest");
+        assert_eq!(
+            local_setup_digest(&v2, &host).as_deref(),
+            Some(synced.as_str())
+        );
+
+        // Any change to this computer's setup makes a sync worthwhile again.
+        let mut state = v2.registry.load_state();
+        let first = state.modules.keys().next().cloned().expect("a module");
+        state.modules.get_mut(&first).unwrap().enabled ^= true;
+        v2.registry.save_state(&state).unwrap();
+        assert_ne!(
+            local_setup_digest(&v2, &host).as_deref(),
+            Some(synced.as_str())
+        );
         drop(v2);
         let _ = std::fs::remove_dir_all(tmp);
     }
