@@ -371,7 +371,7 @@
     {
       "id": "widget-prusa-connect",
       "name": "Prusa Connect",
-      "version": "2.1.1",
+      "version": "2.1.2",
       "description": "Shows live 3D printer telemetry (nozzle, bed, progress, ETA) in a top-bar slot and opens a live camera glance overlay while you hold the key you bind its Camera Glance action to",
       "author": "Keyglass",
       "license": "MIT OR Apache-2.0",
@@ -391,7 +391,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "v2.1.1: The LIVE indicator animates again; print-complete and attention toasts show the job and printer name; Camera Glance reacts to its key immediately (the helper follows the peek topic instead of polling it); snapshots resolve as media:// on both the computer and the keyboard; uses the FFmpeg bundled with Keyglass (or FFmpeg on PATH) for RTSP cameras and says what to install when it is missing; FFmpeg can no longer stall on a full error pipe. v2.1.0: Camera Glance only opens from the key you bind its action to in your keymap; the separate hold-to-peek key setting, which watched a physical key behind the keymap, is gone.",
+      "changelog": "v2.1.2: Show when the computer disconnects and make the automatic live camera placement easy to select; use the same print-state decision for starting RTSP and showing it. v2.1.1: The LIVE indicator animates again; print-complete and attention toasts show the job and printer name; Camera Glance reacts to its key immediately (the helper follows the peek topic instead of polling it); snapshots resolve as media:// on both the computer and the keyboard; uses the FFmpeg bundled with Keyglass (or FFmpeg on PATH) for RTSP cameras and says what to install when it is missing; FFmpeg can no longer stall on a full error pipe. v2.1.0: Camera Glance only opens from the key you bind its action to in your keymap; the separate hold-to-peek key setting, which watched a physical key behind the keymap, is gone.",
       "changelog_url": null,
       "maturity": "beta",
       "deprecated": false,
@@ -400,7 +400,7 @@
       "replaced_by": null,
       "preview": "preview.png",
       "source": "github:keyglass-dev/keyglass-modules//widget-prusa-connect",
-      "sha256": "c99ddd17ed7137fa1b2fd3fd01ac1c080f975e1e67dfe7f4e02e54ab6c2a8201"
+      "sha256": "0c895e3d5bdb664d8fa86cc2c16466f22c290a5390e5a27034f2a56fa2a6d842"
     },
     {
       "id": "streamdeck-bridge",
@@ -439,7 +439,7 @@
     {
       "id": "widget-system-load",
       "name": "System Load Widget",
-      "version": "2.0.1",
+      "version": "2.0.2",
       "description": "CPU, RAM, GPU, and network telemetry from your computer, with a clear offline state when the computer disconnects",
       "author": "Keyglass",
       "license": "MIT OR Apache-2.0",
@@ -460,7 +460,7 @@
       "repository": "https://github.com/keyglass-dev/keyglass-modules",
       "support_url": "https://github.com/keyglass-dev/keyglass-modules/issues",
       "discord_url": null,
-      "changelog": "v2.0.1: Shows \\\"Computer not connected\\\" when the computer disconnects instead of freezing the last readings (as the description promised). v2.0.0: Initial standalone Keyglass v2 release.",
+      "changelog": "v2.0.2: Use the shared Keyglass connection API and show the offline state even at startup without a computer. v2.0.1: Shows \\\"Computer not connected\\\" when the computer disconnects instead of freezing the last readings (as the description promised). v2.0.0: Initial standalone Keyglass v2 release.",
       "changelog_url": null,
       "maturity": "stable",
       "deprecated": false,
@@ -469,7 +469,7 @@
       "replaced_by": null,
       "preview": "preview.png",
       "source": "github:keyglass-dev/keyglass-modules//widget-system-load",
-      "sha256": "3fc96fb871cf73ddcfba67e0d3bad3ad63379c5dedd4d73140453b9ffd4711df"
+      "sha256": "66735c438eb6b2278ba85a69ae71f0bf14929c1797ff90bd4474319f716756d0"
     },
     {
       "id": "host-volume-osd",
