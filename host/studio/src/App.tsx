@@ -2,9 +2,17 @@ import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "./api/daemonClient";
 import { createDaemonClient } from "./api/daemonClient";
+import { toDaemonError } from "./api/daemonError";
 import { keyboardSyncState } from "./api/keyboardSync";
 import { createStudioServices, type StudioServices } from "./api/services";
-import { type ActiveProfileState, type KeyboardSetupOrigin, type V2ModuleRecord, v2Client } from "./api/v2Client";
+import {
+  type ActiveProfileState,
+  type CopyChoices,
+  type KeyboardSetupOrigin,
+  type SetupModuleNeed,
+  type V2ModuleRecord,
+  v2Client,
+} from "./api/v2Client";
 import { AboutSettings } from "./components/AboutSettings";
 import { ActuationPanel } from "./components/ActuationPanel";
 import { CopyFromKeyboardDialog } from "./components/CopyFromKeyboardDialog";
@@ -20,6 +28,7 @@ import { hasStudioPage, ModuleIcon, moduleLabel, sidebarModules } from "./compon
 import { ProfilesView } from "./components/ProfilesView";
 import { QmkKeymapView } from "./components/QmkKeymapView";
 import { type SettingsSection, SettingsSectionHeader, SettingsView } from "./components/SettingsView";
+import { SetupModulesDialog } from "./components/SetupModulesDialog";
 import { ShortcutsProfilesPanel } from "./components/ShortcutsProfilesPanel";
 import { StreamDeckView } from "./components/StreamDeckView";
 import { TopBarDockTab } from "./components/TopBarDockTab";
@@ -110,6 +119,13 @@ export const App: React.FC<AppProps> = ({
     bgMedia?: string | null;
   } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [moduleReview, setModuleReview] = useState<{
+    modules: SetupModuleNeed[];
+    generation: number;
+    setupId?: string;
+  } | null>(null);
+  // A slow startup check must not interrupt a newer keyboard copy.
+  const localCheckGeneration = useRef(0);
   const [confirmCopyFromKeyboard, setConfirmCopyFromKeyboard] = useState(false);
   const [previewTick, setPreviewTick] = useState(0);
   const [activeProfile, setActiveProfile] = useState<ActiveProfileState | null>(null);
@@ -262,6 +278,17 @@ export const App: React.FC<AppProps> = ({
           // CLI/API edits change the same daemon state as Studio's own controls.
           // A restarted daemon can reuse a revision number, so check its PID too.
           const daemonChanged = daemonPid !== undefined && daemonPid !== s.pid;
+          if (daemonPid !== s.pid) {
+            const generation = ++localCheckGeneration.current;
+            void v2Client
+              .checkLocalSetupModules()
+              .then(({ missing_modules }) => {
+                if (alive && generation === localCheckGeneration.current && missing_modules.length) {
+                  setModuleReview((current) => current ?? { modules: missing_modules, generation });
+                }
+              })
+              .catch(() => {});
+          }
           daemonPid = s.pid;
           if (daemonChanged) modulesRevRef.current = null;
           if (modulesRevRef.current !== s.modules_rev) void refreshModules();
@@ -436,34 +463,36 @@ export const App: React.FC<AppProps> = ({
     }
   };
 
-  const handleAdoptFromKeyboard = async () => {
+  const handleAdoptFromKeyboard = async (choices?: CopyChoices) => {
+    const generation = ++localCheckGeneration.current;
     setSyncConflict(null);
+    setConfirmCopyFromKeyboard(false);
     setSyncing(true);
-    setToastMsg(null);
+    setToastMsg(choices ? "Applying keyboard settings…" : "Checking which modules this setup needs…");
     try {
-      const adopted = await v2Client.adoptFromKeyboard();
+      const adopted = await v2Client.adoptFromKeyboard(choices);
+      if (!adopted.ok) {
+        setModuleReview({ modules: adopted.missing_modules, generation, setupId: adopted.setup_id });
+        setToastMsg(null);
+        return;
+      }
+      setModuleReview(null);
       void checkSetupOrigin();
       await refreshModules();
       await refreshActiveProfile();
-      const extras = [
-        adopted.adopted_modules && adopted.adopted_modules.length > 0
-          ? `${adopted.adopted_modules.length} modules`
-          : null,
-        adopted.downloaded_media.length > 0 ? `${adopted.downloaded_media.length} media` : null,
-      ]
-        .filter(Boolean)
-        .join(", ");
+      const media = adopted.downloaded_media.length;
+      const skipped = adopted.skipped_modules ?? [];
       const warnings = adopted.warnings ?? [];
       setToastMsg(
-        `Copied keyboard setup onto this computer (${adopted.enabled_modules} active${extras ? ` · downloaded ${extras}` : ""}).${
-          warnings.length > 0 ? ` Not copied: ${warnings.join("; ")}` : ""
-        }`,
+        `Copied keyboard setup onto this computer (${adopted.enabled_modules} active${media ? ` · downloaded ${media} media` : ""}).${
+          skipped.length ? ` Left off: ${skipped.join(", ")}.` : ""
+        }${warnings.length ? ` Not copied: ${warnings.join("; ")}` : ""}`,
       );
     } catch (err) {
-      setToastMsg(err instanceof Error ? err.message : String(err));
+      setModuleReview(null);
+      setToastMsg(toDaemonError(err).message);
     } finally {
       setSyncing(false);
-      setConfirmCopyFromKeyboard(false);
     }
   };
 
@@ -943,6 +972,25 @@ export const App: React.FC<AppProps> = ({
         </div>
       )}
 
+      {moduleReview && (
+        <SetupModulesDialog
+          key={moduleReview.generation}
+          modules={moduleReview.modules}
+          copying={!!moduleReview.setupId}
+          onCancel={() => {
+            setModuleReview(null);
+            void refreshModules();
+          }}
+          onFinish={async (skipped) => {
+            if (moduleReview.setupId)
+              await handleAdoptFromKeyboard({ setup_id: moduleReview.setupId, skip_modules: skipped });
+            else {
+              setModuleReview(null);
+              await refreshModules();
+            }
+          }}
+        />
+      )}
       <CopyFromKeyboardDialog
         open={confirmCopyFromKeyboard}
         busy={syncing}

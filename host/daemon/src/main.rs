@@ -754,6 +754,10 @@ impl DeviceSink for UsbDeviceSink {
         Ok(Vec::new())
     }
 
+    fn bridge_link_generation(&self) -> Option<u64> {
+        self.active_mux().map(|mux| mux.session())
+    }
+
     fn set_system_time(&self, _utc_timestamp: &str, zone: &str) -> Result<(), String> {
         let Some(m) = self.active_mux() else {
             return Err("OFV2 USB bridge not connected yet".into());

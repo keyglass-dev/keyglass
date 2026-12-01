@@ -310,6 +310,7 @@ const CLOCK_CHECK: Duration = Duration::from_secs(5);
 /// The clock last sent to the keyboard, and when it is due again.
 #[derive(Debug, Clone)]
 pub struct ClockSync {
+    bridge_generation: Option<u64>,
     pub sent: HostClock,
     pub next_send: Instant,
     pub next_check: Instant,
@@ -319,6 +320,14 @@ pub struct ClockSync {
 /// Sets the keyboard's clock when the bridge has just attached, every [`CLOCK_RESYNC`], and when
 /// the host's zone or UTC offset changes.
 fn sync_keyboard_clock(device: &dyn DeviceSink, wstate: &mut WorkerLoopState) {
+    let bridge_generation = device.bridge_link_generation();
+    if wstate
+        .clock_sync
+        .as_ref()
+        .is_some_and(|c| c.bridge_generation != bridge_generation)
+    {
+        wstate.clock_sync = None;
+    }
     let now = Instant::now();
     if wstate
         .clock_sync
@@ -349,6 +358,7 @@ fn sync_keyboard_clock(device: &dyn DeviceSink, wstate: &mut WorkerLoopState) {
         }
     }
     wstate.clock_sync = Some(ClockSync {
+        bridge_generation,
         sent: clock,
         next_send: now
             + if res.is_ok() {
@@ -1911,6 +1921,7 @@ pub fn reconcile_tick_with_state(
         g.firmware_runtime = None;
         drop(g);
         wstate.last_live_sent = None;
+        wstate.clock_sync = None;
         wstate.firmware_sync = FirmwareSync::default();
         wstate.pull_backoff_secs = 0;
         wstate.next_versions_retry_at = None;
@@ -2716,12 +2727,20 @@ mod tests {
     #[derive(Default)]
     struct ClockSink {
         attached: AtomicBool,
+        bridge_generation: std::sync::atomic::AtomicU64,
+        reject_clock: AtomicBool,
         clocks: std::sync::Mutex<Vec<String>>,
     }
 
     impl DeviceSink for ClockSink {
         fn is_connected(&self) -> (bool, bool) {
             (self.attached.load(Ordering::SeqCst), false)
+        }
+        fn bridge_link_generation(&self) -> Option<u64> {
+            match self.bridge_generation.load(Ordering::SeqCst) {
+                0 => None,
+                generation => Some(generation),
+            }
         }
         fn versions(&self) -> serde_json::Value {
             serde_json::json!({"bridge": "keyglass-bridge 1.0.0"})
@@ -2741,7 +2760,11 @@ mod tests {
         fn set_system_time(&self, utc: &str, zone: &str) -> Result<(), String> {
             assert_eq!(utc.len(), "2030-01-01 00:00:00".len(), "{utc}");
             self.clocks.lock().unwrap().push(zone.to_string());
-            Ok(())
+            if self.reject_clock.load(Ordering::SeqCst) {
+                Err("mock clock failure".into())
+            } else {
+                Ok(())
+            }
         }
         fn save_config_dir(&self, _: &serde_json::Value) -> Result<(), String> {
             Ok(())
@@ -2803,6 +2826,26 @@ mod tests {
         sink.attached.store(true, Ordering::SeqCst);
         tick(&mut wstate);
         assert_eq!(clocks().len(), 5);
+
+        // A clock RPC failure does not count as an hourly sync; retry sooner, without spinning.
+        sink.reject_clock.store(true, Ordering::SeqCst);
+        wstate.clock_sync.as_mut().unwrap().next_send = Instant::now();
+        tick(&mut wstate);
+        assert_eq!(clocks().len(), 6);
+        let retry = wstate.clock_sync.as_ref().unwrap().next_send;
+        assert!(retry <= Instant::now() + CLOCK_RETRY);
+        sink.reject_clock.store(false, Ordering::SeqCst);
+        tick(&mut wstate);
+        assert_eq!(clocks().len(), 6);
+        wstate.clock_sync.as_mut().unwrap().next_send = Instant::now();
+        tick(&mut wstate);
+        assert_eq!(clocks().len(), 7);
+
+        // A fresh OFV2 handshake resets the cadence even if the USB probe never reported
+        // a disconnect and there is still no RP2040 session.
+        sink.bridge_generation.store(1, Ordering::SeqCst);
+        tick(&mut wstate);
+        assert_eq!(clocks().len(), 8);
     }
 
     #[test]

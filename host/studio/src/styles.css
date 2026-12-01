@@ -3804,3 +3804,35 @@ input[type="text"],
   color: #ede9fe;
   text-decoration: underline;
 }
+
+/* Setup recovery uses a modal dialog so keyboard focus stays with the install decision. */
+.kg-setup-modules {
+  color: inherit;
+  background: #161c28;
+  width: min(500px, 90vw);
+  max-height: 85vh;
+  overflow: auto;
+}
+.kg-setup-modules::backdrop {
+  background: rgba(4, 7, 13, 0.72);
+}
+.kg-setup-modules ul {
+  padding-inline-start: 1.2em;
+}
+.kg-setup-modules > ul {
+  padding: 0;
+  list-style: none;
+}
+.kg-setup-modules > ul > :where(li) {
+  margin-block: 0.6em;
+}
+.kg-setup-modules small {
+  display: block;
+  margin-inline-start: 2em;
+  overflow-wrap: anywhere;
+}
+.kg-setup-modules footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

@@ -16,6 +16,7 @@ export interface SettingField {
   min?: number;
   max?: number;
   options?: string[];
+  option_labels?: Record<string, string>;
   description?: string;
   secret?: boolean;
   /**
@@ -360,6 +361,24 @@ export interface UpdateDisclosureDiff {
   summary_lines: string[];
 }
 
+export interface SetupModuleNeed {
+  id: string;
+  name: string;
+  required_version: string | null;
+  installed_version: string | null;
+  source: string | null;
+  note: string | null;
+}
+
+export interface CopyChoices {
+  setup_id: string;
+  skip_modules: string[];
+}
+
+export type CopyResult =
+  | { ok: false; setup_id: string; missing_modules: SetupModuleNeed[] }
+  | { ok: true; enabled_modules: number; downloaded_media: string[]; skipped_modules?: string[]; warnings?: string[] };
+
 export interface InstallPreview {
   disclosure: DisclosureReport;
   update_diff?: UpdateDisclosureDiff | null;
@@ -503,8 +522,8 @@ export const v2Client = {
     v2Call("POST", "/v2/modules/create", body),
   forkModule: (body: { source_id: string; new_id: string; name?: string; enable?: boolean }) =>
     v2Call("POST", "/v2/modules/fork", body),
-  inspectModule: (source: string) =>
-    v2Call<{ preview: InstallPreview; inspect_token: string }>("POST", "/v2/modules/inspect", { source }),
+  inspectModule: (source: string, expected?: { expected_id: string; required_version: string | null }) =>
+    v2Call<{ preview: InstallPreview; inspect_token: string }>("POST", "/v2/modules/inspect", { source, ...expected }),
   installModule: (source: string, accept_disclosure: boolean, inspect_token?: string) =>
     v2Call<{ installed: boolean; requires_acceptance?: boolean; preview: InstallPreview }>(
       "POST",
@@ -581,15 +600,8 @@ export const v2Client = {
    * and the next sync replaces it without asking.
    */
   keepLocalSetup: () => v2Call<KeyboardSetupOrigin>("POST", "/v2/keyboard/keep-local", {}),
-  adoptFromKeyboard: () =>
-    v2Call<{
-      ok: boolean;
-      enabled_modules: number;
-      adopted_modules?: string[];
-      downloaded_media: string[];
-      /** Nonfatal problems, e.g. a module or media file the keyboard's setup uses that couldn't be copied. */
-      warnings?: string[];
-    }>("POST", "/v2/keyboard/adopt", {}),
+  adoptFromKeyboard: (choices?: CopyChoices) => v2Call<CopyResult>("POST", "/v2/keyboard/adopt", choices ?? {}),
+  checkLocalSetupModules: () => v2Call<{ missing_modules: SetupModuleNeed[] }>("POST", "/v2/setup/check-modules", {}),
   renderPreviewFrame: (steps = 2, step_ms = 16.667, width = 960, height = 540, overlay_only = false) =>
     v2Call<PreviewFrameResponse>("POST", "/v2/preview/frame", { steps, step_ms, width, height, overlay_only }),
   getMediaUrl: (name: string) => invoke<string>("v2_media_url", { name }),

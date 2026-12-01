@@ -202,6 +202,9 @@ pub struct SettingField {
     pub max: Option<f64>,
     #[serde(default)]
     pub options: Vec<String>,
+    /// Optional display labels keyed by the stable values in `options`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub option_labels: BTreeMap<String, String>,
     #[serde(default)]
     pub description: Option<String>,
     /// Secret fields (API keys, tokens) are automatically stripped when exporting a shared preset.

@@ -484,7 +484,14 @@ pub async fn v2_request(
     if m == reqwest::Method::GET {
         st.get_api(&path).await
     } else {
-        let timeout = if path.starts_with("/v2/modules/") && path.ends_with("/binding-layout") {
+        let timeout = if (path.starts_with("/v2/modules/") && path.ends_with("/binding-layout"))
+            || matches!(
+                path.as_str(),
+                "/v2/keyboard/adopt"
+                    | "/v2/modules/inspect"
+                    | "/v2/modules/install"
+                    | "/v2/setup/check-modules"
+            ) {
             Duration::from_secs(120)
         } else {
             Duration::from_secs(20)

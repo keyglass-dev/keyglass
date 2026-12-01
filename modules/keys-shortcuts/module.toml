@@ -1,6 +1,6 @@
 id = "keys-shortcuts"
 name = "App & OS Shortcuts"
-version = "2.1.1"
+version = "2.1.2"
 description = "Shows shortcut hints for the active host pack while the matching modifiers are held; never binds or invokes shortcuts"
 author = "Keyglass"
 category = "effect"
@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/keys-shortcuts"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "Drop application-specific shortcut hints when the host disconnects; fall back to common OS shortcuts or the base key legends."
+changelog = "Use the shared host connection API to switch between active app hints and offline OS shortcuts."
 
 maturity = "stable"
 

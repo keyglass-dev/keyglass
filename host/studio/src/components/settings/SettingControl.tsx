@@ -79,7 +79,7 @@ export const SettingControl: React.FC<SettingControlProps> = ({
         <select {...a11y} value={String(cur)} onChange={(e) => onChange(e.target.value)}>
           {(field.options ?? []).map((opt) => (
             <option key={opt} value={opt}>
-              {opt}
+              {field.option_labels?.[opt] ?? opt}
             </option>
           ))}
         </select>

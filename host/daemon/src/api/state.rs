@@ -185,6 +185,11 @@ pub trait DeviceSink: Send + Sync {
                 .into(),
         )
     }
+    /// Identity of the current connection to the Linux bridge, if the transport exposes it.
+    /// Unlike `FirmwareSession`, it is available before the RP2040 interface is ready.
+    fn bridge_link_generation(&self) -> Option<u64> {
+        None
+    }
     /// Sets the keyboard's clock to `utc_timestamp` (`YYYY-MM-DD HH:MM:SS`, UTC) and its time zone
     /// to the IANA zone `zone`.
     fn set_system_time(&self, _utc_timestamp: &str, _zone: &str) -> Result<(), String> {

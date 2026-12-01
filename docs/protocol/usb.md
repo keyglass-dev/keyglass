@@ -200,7 +200,9 @@ filesystem's size.
 `SET_SYSTEM_TIME` is refused unless the date and time are valid, the year is
 1970 or later and the zone exists in the keyboard's time zone database. The
 bridge points `/etc/localtime` at the zone and then sets the clock; if
-setting the clock fails, the previous zone is restored.
+setting the clock fails, the previous zone is restored. The OFV2 `SetClock`
+RPC (Unix seconds plus IANA zone) uses the same operation and returns an
+error on failure, so keyglassd can retry.
 
 ### Files on the keyboard
 

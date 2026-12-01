@@ -1,6 +1,6 @@
 id = "keys-keymap"
 name = "Base Keymap Legends"
-version = "2.1.2"
+version = "2.1.3"
 description = "Publishes base keycap legends with dynamic Shift case (a/A), shifted symbols (1/!), Caps Lock badge, and Fn layer media keys onto `keys/providers/keymap`"
 author = "Keyglass"
 category = "effect"
@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/keys-keymap"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "Keep synced action legends offline, mark only host-owned actions as unavailable, and leave unknown action slots blank."
+changelog = "Honor an explicitly empty action caption. The renderer now marks unavailable host bindings across all providers."
 
 maturity = "stable"
 

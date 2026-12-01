@@ -238,6 +238,53 @@ it("offers the keyboard's setup from another computer when the keyboard connects
   );
 });
 
+it("reviews the selected full package before copying; unavailable and deselected modules are explicitly skipped", async () => {
+  v2.origin = macSetup;
+  const need = (id: string, name: string) => ({
+    id,
+    name,
+    source: id,
+    required_version: "1.0.0",
+    installed_version: null,
+    note: null,
+  });
+  v2.keyboardNeeds = [
+    need("printer-host-network", "Prusa Connect"),
+    need("buttons", "MQTT Buttons"),
+    { ...need("local-clock", "Local Clock"), source: null, note: "Get the full package from the other computer." },
+  ];
+  renderApp(upToDateKeyboard());
+  fireEvent.click(await screen.findByRole("button", { name: "Copy setup from keyboard" }));
+  const dialog = within(await screen.findByRole("dialog", { name: /Modules for the keyboard/ }));
+  expect(dialog.getByText(/Get the full package/)).toBeTruthy();
+  expect(dialog.getByRole("button", { name: "Install all available" })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("checkbox", { name: "MQTT Buttons" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Install selected" }));
+  expect(await dialog.findByText(/outbound host network/)).toBeTruthy();
+  expect(dialog.getByText(/runs on your computer with your user permissions/)).toBeTruthy();
+  expect(v2.installBodies).toEqual([]);
+  expect(v2.origin.from_other_computer).toBe(true);
+  fireEvent.click(dialog.getByRole("button", { name: "Approve and install Prusa Connect" }));
+  await screen.findByText(/Copied keyboard setup/);
+  expect(v2.installBodies).toEqual([
+    { source: "printer-host-network", inspect_token: "token-printer-host-network", accept_disclosure: true },
+  ]);
+  expect(v2.adoptBodies).toEqual([{}, { setup_id: "from-mac", skip_modules: ["buttons", "local-clock"] }]);
+});
+
+it("offers to restore a missing enabled local module without copying the keyboard", async () => {
+  v2.localNeeds = [
+    { id: "clock", name: "Desk Clock", required_version: null, installed_version: null, source: "clock", note: null },
+  ];
+  renderApp(upToDateKeyboard());
+  const dialog = within(await screen.findByRole("dialog", { name: /missing from this computer/ }));
+  fireEvent.click(dialog.getByRole("button", { name: "Install all available" }));
+  fireEvent.click(await dialog.findByRole("button", { name: "Approve and install Desk Clock" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(v2.installBodies).toHaveLength(1);
+  expect(v2.adoptBodies).toEqual([]);
+});
+
 it("keeps this computer's setup on request; the next sync replaces the keyboard's without asking again", async () => {
   v2.origin = macSetup;
   renderApp(upToDateKeyboard());

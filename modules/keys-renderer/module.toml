@@ -1,6 +1,6 @@
 id = "keys-renderer"
 name = "Key Legends & Icons Renderer"
-version = "2.3.2"
+version = "2.3.3"
 description = "Draws key faces from keys/providers/# rules at each key’s parallax-corrected position; responds to modifier, layer, app and bus conditions"
 author = "Keyglass"
 category = "effect"
@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/keys-renderer"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "Dim unavailable host action legends with a vector corner marker; ignore active-app conditions without a host."
+changelog = "Mark offline host bindings after provider composition, including custom images, labels and MQTT buttons. Keep symbol captions within the key."
 
 maturity = "stable"
 
@@ -23,7 +23,7 @@ maturity = "stable"
 script = "script.lua"
 
 [channels]
-subscribes = ["keys/providers/#", "input/keys/event", "keyboard/state", "keyboard/geometry", "display/parallax", "keyboard/keymap", "host/app/active", "host/profile/active", "keyboard/resolved_keys", "system/actions", "host/connection", "keys/signal", "keys/inspect/request"]
+subscribes = ["keys/providers/#", "input/keys/event", "keyboard/state", "keyboard/geometry", "display/parallax", "keyboard/keymap", "host/app/active", "host/profile/active", "keyboard/resolved_keys", "keyboard/tap_dances", "system/actions", "host/connection", "keys/signal", "keys/inspect/request"]
 publishes = ["layout/regions/keys", "layout/regions/slots", "keys/inspect/result"]
 
 [[settings]]

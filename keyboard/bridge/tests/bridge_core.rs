@@ -856,3 +856,31 @@ fn streaming_put_file_rejects_over_limit_cleans_partial_on_abort_and_naks_oversi
     drop(sysroot_guard);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn ofv2_clock_rpc_rejects_a_zone_that_is_not_installed() {
+    use keyglass_bridge::v2_mux::V2BridgeMux;
+    use keyglass_bus::{BulkRpcRequest, BulkRpcResponse, MuxChannel, MuxDecoder, MuxFrame};
+
+    let mut mux = V2BridgeMux::new();
+    assert!(mux.try_feed_usb(&keyglass_bus::V2_UPGRADE_MAGIC));
+    assert_eq!(mux.pop_next_usb_tx().unwrap(), keyglass_bus::V2_UPGRADE_ACK);
+    let req = BulkRpcRequest::SetClock {
+        utc_sec: 1_800_000_000,
+        timezone: "Invalid/Keyglass_Test_Zone_Not_Installed".into(),
+    };
+    let frame = MuxFrame::new(
+        MuxChannel::BulkReq,
+        0,
+        42,
+        serde_json::to_vec(&req).unwrap(),
+    );
+    assert!(mux.try_feed_usb(&frame.encode()));
+    let frames = MuxDecoder::new().feed(&mux.pop_next_usb_tx().unwrap());
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].stream_id, 42);
+    let response: BulkRpcResponse = serde_json::from_slice(&frames[0].payload).unwrap();
+    assert!(
+        matches!(response, BulkRpcResponse::Err { message } if message.contains("time zone is not installed"))
+    );
+}

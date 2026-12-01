@@ -16,6 +16,7 @@ host-net = ["dep:base64", "dep:reqwest", "dep:rustls", "dep:rustls-native-certs"
 
 [dependencies]
 base64 = { version = "0.22", optional = true }
+jiff = "0.2"
 mlua = { version = "0.10", features = ["lua54", "vendored", "serialize", "send"] }
 keyglass-bus = { path = "../keyglass-bus" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "default-tls"], optional = true }

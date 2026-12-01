@@ -1,6 +1,6 @@
 # Key Legends & Icons Renderer
 
-`v2.3.2` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.3.3` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![Key Legends & Icons Renderer preview](preview.png)
 
@@ -8,7 +8,7 @@ Draws the winning rules from `keys/providers/#` at each key's parallax-corrected
 
 A provider can request the closed padlock with `icon = "lock"`; `power` remains a separate icon for power actions. Both are vector icons and do not rely on the keycap font.
 
-A face with `host_unavailable = true` keeps its label and icon at reduced brightness and gets a small crossed-out monitor. App-specific rules match only while the host is connected.
+When the computer disconnects, a key bound to a computer-only action keeps its face at reduced brightness with a small crossed-out monitor, whichever provider supplies the face. App-specific rules match only while the computer is connected.
 
 ## Settings
 

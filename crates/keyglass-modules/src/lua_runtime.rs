@@ -7,7 +7,9 @@ use crate::ir::{
 };
 use crate::manifest::CompositorStage;
 use crate::registry::{DiscoveredModule, ModuleInstanceState};
-use keyglass_bus::{Broker, KeyboardGeometry, PublishOptions, SubscribeOptions, Subscription};
+use keyglass_bus::{
+    topics, Broker, KeyboardGeometry, PublishOptions, SubscribeOptions, Subscription,
+};
 use mlua::{
     Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, StdLib, Table, UserData, UserDataMethods,
     Value as LuaValue, VmState,
@@ -16,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
 
@@ -552,6 +555,7 @@ struct LoadedLuaModule {
     discovered: DiscoveredModule,
     instance: ModuleInstanceState,
     lua: Lua,
+    host_connected: Arc<AtomicBool>,
     subscriptions: Arc<Mutex<Vec<Subscription>>>,
     logs: LogBuffer,
     deadline: Arc<Mutex<Option<std::time::Instant>>>,
@@ -576,6 +580,32 @@ impl Drop for LoadedLuaModule {
 
 fn file_mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok().and_then(|m| m.modified().ok())
+}
+
+/// The runtime uses the retained link state, not USB presence or app/stream telemetry.
+fn host_is_connected(broker: &Broker) -> bool {
+    broker
+        .get_retained(topics::HOST_CONNECTION)
+        .is_some_and(|msg| msg.payload.get("connected").and_then(JsonValue::as_bool) == Some(true))
+}
+
+fn system_time_zone() -> jiff::tz::TimeZone {
+    use jiff::tz::TimeZone;
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("TZ").is_none() {
+        // The keyboard bridge atomically replaces this link. Follow it immediately, even
+        // in a running display process (libc and Jiff both cache the system zone).
+        if let Ok(path) = std::fs::read_link("/etc/localtime") {
+            let name = path
+                .strip_prefix("/usr/share/zoneinfo")
+                .ok()
+                .and_then(Path::to_str);
+            if let Some(tz) = name.and_then(|name| TimeZone::get(name).ok()) {
+                return tz;
+            }
+        }
+    }
+    TimeZone::system()
 }
 
 impl LoadedLuaModule {
@@ -693,6 +723,7 @@ impl LoadedLuaModule {
             discovered,
             instance,
             lua,
+            host_connected: Arc::new(AtomicBool::new(host_is_connected(&broker))),
             subscriptions,
             logs,
             deadline,
@@ -778,6 +809,26 @@ impl LoadedLuaModule {
                 }
             }
         }
+
+        let host_tbl = self.lua.create_table()?;
+        let connected = self.host_connected.clone();
+        host_tbl.set(
+            "is_connected",
+            self.lua
+                .create_function(move |_, ()| Ok(connected.load(Ordering::Relaxed)))?,
+        )?;
+        globals.set("host", host_tbl)?;
+
+        let clock_tbl = self.lua.create_table()?;
+        clock_tbl.set(
+            "local_time",
+            self.lua.create_function(|_, ()| {
+                let now = jiff::Timestamp::now();
+                let offset = system_time_zone().to_offset(now).seconds();
+                Ok((now.as_second(), offset))
+            })?,
+        )?;
+        globals.set("clock", clock_tbl)?;
 
         // `bus` table
         let bus_tbl = self.lua.create_table()?;
@@ -1783,6 +1834,7 @@ impl ModuleRuntime {
 
         // 1. Deliver queued pub/sub events to every healthy module (and LWT-purge on crash!).
         let mut newly_crashed = Vec::new();
+        let host_connected = host_is_connected(&self.broker);
         for (id, loaded) in self.modules.iter_mut() {
             loaded.last_step_us = 0;
             loaded.events_last = 0;
@@ -1790,6 +1842,31 @@ impl ModuleRuntime {
                 continue;
             }
             let t0 = std::time::Instant::now();
+            if loaded
+                .host_connected
+                .swap(host_connected, Ordering::Relaxed)
+                != host_connected
+            {
+                self.tiles_dirty |= loaded
+                    .discovered
+                    .manifest
+                    .stages
+                    .contains(&CompositorStage::Tile);
+                if let Ok(on_host_connection_changed) = loaded
+                    .lua
+                    .globals()
+                    .get::<Function>("on_host_connection_changed")
+                {
+                    loaded.arm_watchdog(std::time::Duration::from_millis(150));
+                    let result = on_host_connection_changed.call::<()>(host_connected);
+                    loaded.clear_watchdog();
+                    if let Err(e) = result {
+                        loaded.record_error(format!("on_host_connection_changed error: {e}"));
+                        newly_crashed.push(id.clone());
+                        continue;
+                    }
+                }
+            }
             let events: Vec<keyglass_bus::BusMessage> = {
                 let subs = loaded.subscriptions.lock().unwrap();
                 let mut all = Vec::new();

@@ -5,8 +5,8 @@
 //! its declared `entrypoints.host` script).
 //!
 //! [`validate_module_behavior`] verifies a module against the real [`ModuleRuntime`] and canonical
-//! `keyglass-bus` fixtures across every lifecycle hook (`on_init`, `on_event`, `on_update`, and
-//! `on_render` for every declared stage).
+//! `keyglass-bus` fixtures across lifecycle hooks (`on_init`, `on_host_connection_changed`,
+//! `on_event`, `on_update`, and `on_render` for every declared stage).
 
 use crate::lua_runtime::ModuleRuntime;
 use crate::registry::{DiscoveredModule, ModuleInstanceState};
@@ -28,8 +28,7 @@ pub struct ModuleValidationReport {
 /// 1. Manifest schema validation.
 /// 2. Filesystem existence check for every declared entrypoint (`script`, `host`, `shader`).
 /// 3. Live Lua execution inside an isolated [`ModuleRuntime`] with canonical bus fixtures,
-///    verifying `on_init`, `on_event` (for canonical topics), `on_update`, and `on_render` across
-///    every declared render stage with zero Lua runtime errors.
+///    verifying lifecycle hooks and every declared render stage with zero Lua runtime errors.
 pub fn validate_module_behavior(
     discovered: &DiscoveredModule,
 ) -> Result<ModuleValidationReport, Vec<String>> {
@@ -119,6 +118,12 @@ pub fn validate_module_behavior(
         PublishOptions::retained(),
     );
     let _scene2 = runtime.step_frame(0.016, 1_700_000_000_032);
+    let _ = broker.publish(
+        topics::HOST_CONNECTION,
+        json!({ "connected": false }),
+        PublishOptions::retained(),
+    );
+    let _scene3 = runtime.step_frame(0.016, 1_700_000_000_048);
 
     for st in runtime.statuses() {
         if st.id == m.id && !st.healthy {

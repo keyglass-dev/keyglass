@@ -218,3 +218,146 @@ fn older_synced_files_keep_labels_and_use_any_synced_module_manifest_for_ownersh
     assert_eq!(slots["23"]["keycode"], 0x7e17);
     assert_eq!(slots["23"]["dispatch"], "host");
 }
+
+#[test]
+fn lua_modules_observe_the_host_link_without_subscribing_to_the_bus() {
+    let fixture = KeyboardFixture::new("lua-link");
+    let module = fixture.0.join("bundled/link-test");
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(
+        module.join("module.toml"),
+        r#"
+        id = "link-test"
+        name = "Host Link"
+        version = "1.0.0"
+        description = "Shows whether the computer is available"
+        author = "Keyglass"
+        category = "widget"
+        [entrypoints]
+        script = "script.lua"
+    "#,
+    )
+    .unwrap();
+    std::fs::write(
+        module.join("script.lua"),
+        r#"
+        function on_init()
+            bus.publish("modules/link-test/state", host.is_connected(), true)
+        end
+        function on_host_connection_changed(connected)
+            assert(connected == host.is_connected())
+            bus.publish("modules/link-test/state", connected, true)
+        end
+    "#,
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.0.join("modules_state.json"),
+        r#"{"modules":{"link-test":{"enabled":true}}}"#,
+    )
+    .unwrap();
+    let mut display = fixture.display();
+    let topic = "modules/link-test/state";
+    assert_eq!(retained(&display, topic), false, "initially standalone");
+    let states = display.broker.subscribe(topic, Default::default()).unwrap();
+    from_host(
+        &mut display,
+        topics::HOST_CONNECTION,
+        json!({"connected":true}),
+    );
+    display.runtime.step_frame(0.016, 16);
+    assert_eq!(states.try_recv().unwrap().payload, true);
+    from_host(
+        &mut display,
+        topics::HOST_CONNECTION,
+        json!({"connected":true,"host_asleep":true}),
+    );
+    display.runtime.step_frame(0.016, 32);
+    assert!(
+        states.try_recv().is_none(),
+        "screen sleep is not a link change"
+    );
+    display.poll_host_liveness(Instant::now() + Duration::from_secs(30));
+    display.runtime.step_frame(0.016, 48);
+    assert_eq!(states.try_recv().unwrap().payload, false);
+    from_host(
+        &mut display,
+        topics::HOST_CONNECTION,
+        json!({"connected":true}),
+    );
+    display.runtime.step_frame(0.016, 64);
+    assert_eq!(states.try_recv().unwrap().payload, true);
+}
+
+#[test]
+fn bundled_clock_uses_local_wall_time_even_after_the_computer_disconnects() {
+    use keyglass_modules::DrawCommand;
+
+    let fixture = KeyboardFixture::new("clock-local-time");
+    let module = fixture.0.join("bundled/widget-clock");
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(
+        module.join("module.toml"),
+        include_str!("../../../modules/widget-clock/module.toml"),
+    )
+    .unwrap();
+    std::fs::write(
+        module.join("script.lua"),
+        include_str!("../../../modules/widget-clock/script.lua"),
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.0.join("modules_state.json"),
+        r#"{"modules":{"widget-clock":{"enabled":true,"slot":0,"slot_span":2.0,"config":{"use_24h":true}}}}"#,
+    )
+    .unwrap();
+    let mut display = fixture.display();
+    from_host(
+        &mut display,
+        topics::HOST_CONNECTION,
+        json!({"connected":true}),
+    );
+    // A stale telemetry sample must not overwrite the system clock the bridge set.
+    from_host(
+        &mut display,
+        "host/time",
+        json!({"unix_sec":1_100_000_000,"tz_offset_sec":32400}),
+    );
+    let take_time = |display: &mut KeyboardV2Display, ms| {
+        let time = || {
+            let now = jiff::Zoned::now();
+            (
+                now.strftime("%H:%M").to_string(),
+                now.strftime(":%S").to_string(),
+            )
+        };
+        let before = time();
+        let scene = display.runtime.step_frame(0.016, ms);
+        let after = time();
+        let texts: Vec<_> = scene
+            .tile_draws
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCommand::Text { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&&before.0) || texts.contains(&&after.0),
+            "local time was absent: {texts:?}"
+        );
+        let seconds = texts
+            .into_iter()
+            .find(|text| *text == &before.1 || *text == &after.1)
+            .expect("clock at double width should show local seconds");
+        seconds.clone()
+    };
+    let online = take_time(&mut display, 1);
+    display.on_host_disconnect();
+    std::thread::sleep(Duration::from_millis(1100));
+    let offline = take_time(&mut display, 1200);
+    assert_ne!(
+        online, offline,
+        "the local clock must tick with no further host messages"
+    );
+}

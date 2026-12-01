@@ -1,7 +1,13 @@
 /** A fake of the daemon's v2 routes the Updates and sync tests use, and their sample data. */
 import { vi } from "vitest";
 import type { NoticeMemory } from "../api/updateCenter";
-import type { KeyboardSetupOrigin, KeyboardSyncMeta, ModuleUpdateInfo, V2ModuleRecord } from "../api/v2Client";
+import type {
+  KeyboardSetupOrigin,
+  KeyboardSyncMeta,
+  ModuleUpdateInfo,
+  SetupModuleNeed,
+  V2ModuleRecord,
+} from "../api/v2Client";
 import { MockDaemon } from "./mockDaemon";
 
 /** The daemon's v2 routes Studio uses here, answered from plain state the test changes. */
@@ -13,6 +19,10 @@ export class V2Fake {
   /** What `POST /v2/modules/inspect` reports per source. */
   previews: Record<string, { executable_or_host_changed: boolean; channels_added: string[] } | null> = {};
   calls: string[] = [];
+  keyboardNeeds: SetupModuleNeed[] = [];
+  localNeeds: SetupModuleNeed[] = [];
+  installBodies: unknown[] = [];
+  adoptBodies: unknown[] = [];
   syncBodies: unknown[] = [];
 
   install() {
@@ -40,7 +50,15 @@ export class V2Fake {
               reconciled: this.origin.remote,
             };
             return Response.json(this.origin);
+          case "/v2/setup/check-modules":
+            return Response.json({ missing_modules: this.localNeeds });
           case "/v2/keyboard/adopt":
+            this.adoptBodies.push(body);
+            if (!body.setup_id && this.keyboardNeeds.length)
+              return Response.json(
+                { ok: false, setup_id: "from-mac", missing_modules: this.keyboardNeeds },
+                { status: 202 },
+              );
             this.origin = {
               ...this.origin,
               conflict: false,
@@ -97,6 +115,7 @@ export class V2Fake {
             });
           }
           case "/v2/modules/install":
+            this.installBodies.push(body);
             return Response.json({ installed: true, preview: { disclosure: disclosure(body.source) } });
         }
         return Response.json({ error: "Not available in this test" }, { status: 404 });
@@ -120,7 +139,7 @@ function disclosure(source: string) {
     publishes: [],
     total_bytes: 10,
     files: [],
-    warnings: [],
+    warnings: source.includes("network") ? ["Requests outbound host network access (HTTP/TCP)."] : [],
     summary_lines: [],
   };
 }

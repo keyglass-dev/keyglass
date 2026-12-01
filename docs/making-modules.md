@@ -183,6 +183,7 @@ default = 1.0
 min = 0.1
 max = 5.0
 # options = ["mode_a", "mode_b"]   # for kind = "select"
+# option_labels = { mode_a = "Tile", mode_b = "Overlay" } # optional, does not change stored values
 # secret = true                    # stripped automatically when exporting shared presets!
 
 # A list setting is a JSON array of rows; `fields` describes one row (scalar kinds only).
@@ -203,6 +204,7 @@ default = []
 [[actions]]
 id = "pulse"
 label = "Trigger Pulse"
+# short_label = ""                # optional; no keycap caption, useful with an image
 topic = "modules/my-module/command"
 payload = { action = "pulse" }
 retain = false
@@ -210,7 +212,7 @@ retain = false
 
 ### What a key does comes only from the keymap
 
-A key's behavior and its face both come from one place: the keycode bound to it in the keymap. A module never decides by itself that some physical key triggers one of its features. It declares `[[actions]]`, and the user binds them to keys (and tap/hold halves, tap dances or layers) in Studio's keymap editor. Keycap faces are drawn from the same binding, so what a key shows and what it does can't drift apart.
+A key's behavior and its face both come from one place: the keycode bound to it in the keymap. A module never decides by itself that some physical key triggers one of its features. It declares `[[actions]]`, and the user binds them to keys (and tap/hold halves, tap dances or layers) in Studio's keymap editor. Keycap faces are drawn from the same binding, so what a key shows and what it does can't drift apart. An omitted `short_label` falls back to the action label; set `short_label = ""` to show only the artwork. The built-in renderer dims bindings whose action dispatches on the computer when it disconnects, even when another provider supplies the face.
 
 Subscribing to `input/keys/event` is for reacting visually to whatever is being typed (ripples, glows, particles), not for turning a particular key into a trigger. A setting of `kind = "key"` that ties a feature to a physical key is rejected by `fluxctl modules validate`; declare an action instead.
 
@@ -239,6 +241,7 @@ There are 472 module action slots, shared by every module. The first 56 work on 
 
 ```lua
 function on_init() end                  -- called once on load / hot-reload
+function on_host_connection_changed(connected) end -- called before events/update after the link changes
 function on_event(topic, payload) end   -- called for every message matching channels.subscribes
 function on_update(dt) end              -- called once per frame; dt is seconds (e.g. 0.016)
 function on_render(ctx, stage) end      -- called once per declared stage in manifest.stages
@@ -265,11 +268,30 @@ local mathx = require("lib.mathx")
 - **`bus.publish(topic, payload, retain)`** → publishes a Lua table/value onto the unified pub/sub bus (`retain` is boolean).
 - **`bus.get(topic)`** → returns the current retained payload for an exact topic, or `nil`.
 - **`bus.list(pattern)`** → returns a list of `{ topic = ..., payload = ... }` for all retained messages matching an MQTT wildcard pattern (e.g. `"keys/providers/#"`).
+- **`host.is_connected()`** → whether the computer running Keyglass is connected (see below).
+- **`clock.local_time()`** → `unix_sec, utc_offset_sec` for the current system clock and time zone on the device running the module, including DST. On the keyboard this continues after the computer disconnects.
 - **`keyboard.layout()`** → full physical geometry table (`width`, `height`, `header_rect`, `key_area_rect`, `slots`, `keys[]` where each key has `key_index`, `row`, `col`, `rect = {x,y,w,h}`, `center_x`, `center_y`, `visual_x`, `visual_y`, `parallax_dx`, `parallax_dy`).
 - **`keyboard.nearest_key(x, y)`** → nearest key table for pixel `(x, y)`.
 - **`keyboard.sample_sdf(x, y)`** → `{ dist, nx, ny, key_index }` signed distance field (`< 0` inside a keycap, `> 0` in the inter-key trench).
 - **`json.decode(str)` / `json.encode(val)`** → fast JSON conversion.
 - **`fs.list_dir(path)`** → sorted array of filenames in a directory.
+
+### Reacting to computer connection changes
+
+```lua
+local connected
+
+function on_init()
+  connected = host.is_connected()
+end
+
+function on_host_connection_changed(value)
+  connected = value
+  -- Drop stale computer-only state or invalidate cached drawing here.
+end
+```
+
+On the keyboard, this reports the live link to Keyglass on the computer, not USB power or whether the computer's screen is awake. The host runtime and Studio Live Preview already run on the computer and report `true` even if no keyboard is attached. The API reads retained `host/connection`: absent state counts as disconnected. State is initialized before `on_init` and refreshed at the start of each frame; the optional callback only runs when the boolean changes, before `on_event` or rendering. No `channels.subscribes` entry is needed. If supporting older displays without this API, check `host and host.is_connected` and subscribe to `host/connection` as a fallback. A module that needs the OS name can still read the payload's `host_platform` separately.
 
 ### Render Context (`ctx`) Methods
 

@@ -918,7 +918,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
                             >
                               {(field.options ?? []).map((opt) => (
                                 <option key={opt} value={opt}>
-                                  {opt}
+                                  {field.option_labels?.[opt] ?? opt}
                                 </option>
                               ))}
                             </select>

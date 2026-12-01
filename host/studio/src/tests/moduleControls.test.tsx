@@ -31,7 +31,17 @@ it("shows module installs and settings from the daemon without reopening Studio"
       stackable: true,
       entrypoints: {},
       channels: { subscribes: [], publishes: [] },
-      settings: [{ key: "demo", kind: "boolean", label, default: false }],
+      settings: [
+        { key: "demo", kind: "boolean", label, default: false },
+        {
+          key: "video_while_printing",
+          kind: "select",
+          label: "Live Camera While Printing",
+          options: ["off", "tile"],
+          option_labels: { off: "Off", tile: "Top-bar tile" },
+          default: "off",
+        },
+      ],
     },
     tier: "local",
     path: `/modules/${id}`,
@@ -40,11 +50,16 @@ it("shows module installs and settings from the daemon without reopening Studio"
   };
   let modules: V2ModuleRecord[] = [];
   let revision = 1;
+  let savedSettings: unknown;
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (url: string) => {
+    vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/v2/status") return Response.json({ pid: 123, modules_rev: revision, usb_protocol: "ofv2" });
       if (url === "/v2/modules") return Response.json({ modules, modules_rev: revision });
+      if (url === `/v2/modules/${id}/state` && init?.method === "PUT") {
+        savedSettings = JSON.parse(String(init.body));
+        return Response.json({});
+      }
       return Response.json({ error: "Not available in this test" }, { status: 404 });
     }),
   );
@@ -69,6 +84,13 @@ it("shows module installs and settings from the daemon without reopening Studio"
     await vi.advanceTimersByTimeAsync(5000);
   });
   expect((screen.getByRole("checkbox", { name: label }) as HTMLInputElement).checked).toBe(true);
+
+  const videoSetting = screen.getByRole("combobox", { name: "Live Camera While Printing" });
+  expect(within(videoSetting).getByRole("option", { name: "Top-bar tile" })).toBeTruthy();
+  await act(async () => {
+    fireEvent.change(videoSetting, { target: { value: "tile" } });
+  });
+  expect(savedSettings).toEqual({ config: { video_while_printing: "tile" } });
 });
 
 it("distinguishes readback from display activation and reports a failed verification", async () => {

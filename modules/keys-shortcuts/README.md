@@ -1,6 +1,6 @@
 # App & OS Shortcuts
 
-`v2.1.1` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.1.2` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![App & OS Shortcuts preview](preview.png)
 

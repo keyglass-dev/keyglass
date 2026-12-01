@@ -633,26 +633,12 @@ impl V2BridgeMux {
                 }
             }
             BulkRpcRequest::SetClock { utc_sec, timezone } => {
-                #[cfg(target_os = "linux")]
-                {
-                    let ts = libc::timespec {
-                        tv_sec: utc_sec as _,
-                        tv_nsec: 0,
-                    };
-                    unsafe {
-                        let _ = libc::clock_settime(libc::CLOCK_REALTIME, &ts);
-                    }
-                    if !timezone.is_empty() && !timezone.contains("..") {
-                        let tz_src = format!("/usr/share/zoneinfo/{timezone}");
-                        if Path::new(&tz_src).is_file() {
-                            let _ = std::fs::remove_file("/etc/localtime");
-                            let _ = std::os::unix::fs::symlink(&tz_src, "/etc/localtime");
-                        }
-                    }
-                }
-                let _ = (utc_sec, timezone);
-                BulkRpcResponse::Ok {
-                    data: serde_json::json!({ "set": true }),
+                use crate::usb_commands::{apply_system_clock, set_realtime_clock};
+                match apply_system_clock(utc_sec, &timezone, set_realtime_clock) {
+                    Ok(()) => BulkRpcResponse::Ok {
+                        data: serde_json::json!({ "set": true }),
+                    },
+                    Err(message) => BulkRpcResponse::Err { message },
                 }
             }
             BulkRpcRequest::SideloadIpk { remote_path } => {

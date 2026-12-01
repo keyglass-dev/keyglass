@@ -30,6 +30,9 @@ local keys_by_binding = {} -- firmware keycode -> all positions on the resolved 
 local legacy_bindings = nil -- named bindings on older hosts
 local resolved = nil          -- keyboard/resolved_keys payload
 local action_keycodes = {}    -- action_id -> numeric keycode (from system/actions)
+local host_keycodes = {}      -- physical action keycode -> requires the computer
+local tap_dances = {}         -- Vial tap dance index -> action entry
+local legacy_codes = {}      -- physical position -> numeric layer-zero binding, when available
 local bus_values = {}         -- topic -> latest payload for topics conditions watch
 local bus_watched = {}        -- topic -> true (runtime subscriptions owned by conditions)
 local MAX_WATCHED = 32
@@ -123,12 +126,14 @@ local function apply_hardware_keymap(km)
   if type(acts) ~= "table" or #acts == 0 then return end
   local next_mods = {}
   legacy_bindings = {}
+  legacy_codes = {}
   group_cache = {}
   for idx, act in ipairs(acts) do
     if type(act) == "table" then
       local ki = idx - 1
       local mk = mod_kind_for_action(act)
       if mk then next_mods[ki] = mk end
+      legacy_codes[ki] = tonumber(act.keyCode)
       local kc = string.upper(tostring(act.keyCode or ""))
       kc = KEYCODE_ALIAS[kc] or kc
       if kc ~= "" then
@@ -167,7 +172,24 @@ local function legacy_keyboard_asset(ref)
   return nil
 end
 
+local function legacy_host_connection(p)
+  return type(p) == "table" and p.connected == true
+end
+
+function on_host_connection_changed(connected)
+  if connected ~= host_connected then
+    host_connected = connected
+    if not connected then active_app = {} end
+    needs_redraw = true
+  end
+end
+
 function on_init()
+  if host and host.is_connected then
+    host_connected = host.is_connected()
+  else
+    host_connected = legacy_host_connection(bus.get("host/connection"))
+  end
   geom = keyboard.layout()
   local km = bus.get("keyboard/keymap")
   if type(km) == "table" then
@@ -446,20 +468,35 @@ function on_event(topic, payload)
     return
   elseif topic == "system/actions" then
     action_keycodes = {}
+    host_keycodes = {}
     local slots = type(payload) == "table" and (payload.slots or payload) or {}
-    for _, a in pairs(slots) do
-      if type(a) == "table" and type(a.action_id) == "string" and tonumber(a.keycode) then
-        action_keycodes[a.action_id] = math.floor(tonumber(a.keycode))
+    for slot, a in pairs(slots) do
+      if type(a) == "table" then
+        local code = tonumber(a.keycode)
+        local index = tonumber(slot) or tonumber(a.slot)
+        if not code and index then code = 0x7e00 + index end
+        if code then
+          if type(a.action_id) == "string" then action_keycodes[a.action_id] = code end
+          if a.dispatch == "host" then host_keycodes[code] = true end
+        end
+      end
+    end
+    needs_redraw = true
+    return
+  elseif topic == "keyboard/tap_dances" then
+    tap_dances = {}
+    local entries = type(payload) == "table" and payload.entries or nil
+    for _, entry in ipairs(type(entries) == "table" and entries or {}) do
+      if type(entry) == "table" and math.type(entry.index) == "integer" then
+        tap_dances[entry.index] = entry
       end
     end
     needs_redraw = true
     return
   elseif topic == "host/connection" then
-    local now = type(payload) == "table" and payload.connected ~= false
-    if now ~= host_connected then
-      host_connected = now
-      if not now then active_app = {} end
-      needs_redraw = true
+    -- Compatibility with keyboard displays from before the link API.
+    if not (host and host.is_connected) then
+      on_host_connection_changed(legacy_host_connection(payload))
     end
     return
   end
@@ -1010,8 +1047,9 @@ local function fit_label(text, limit)
 end
 
 -- One inset corner slot. `item` is text, or { text | icon | dot = true | dot = "on"/"off", color }.
-local function draw_corner(ctx, corner, item, rx, ry, r, col)
+local function draw_corner(ctx, corner, item, rx, ry, r, col, alpha)
   if item == nil or item == false then return end
+  alpha = alpha or 1.0
   if type(item) ~= "table" then item = { text = tostring(item) } end
   local c = type(item.color) == "string" and parse_hex(item.color, col) or col
   local right = corner == "tr" or corner == "br"
@@ -1023,15 +1061,15 @@ local function draw_corner(ctx, corner, item, rx, ry, r, col)
   if item.dot ~= nil then
     local on = item.dot == true or item.dot == "on"
     local dc = on and (type(item.color) == "string" and c or { 0.35, 1.0, 0.55, 1.0 }) or { 0.45, 0.5, 0.58, 0.5 }
-    ctx:circle(cx, cy, 6.0, { dc[1], dc[2], dc[3], dc[4] or 1.0 })
+    ctx:circle(cx, cy, 6.0, { dc[1], dc[2], dc[3], (dc[4] or 1.0) * alpha })
   elseif type(item.icon) == "string" and #item.icon > 0 then
-    draw_icon(ctx, item.icon, cx, cy, { c[1], c[2], c[3], 0.95 }, 0.55)
+    draw_icon(ctx, item.icon, cx, cy, { c[1], c[2], c[3], 0.95 * alpha }, 0.55)
   elseif item.text ~= nil and tostring(item.text) ~= "" then
     local t = fit_label(tostring(item.text), 8)
     local align = right and "right" or "left"
     -- Text hangs from the slot like a superscript (or sits on it, at the bottom).
     local ty = bottom and (cy - 13) or (cy - 7)
-    ctx:text(cx, ty, t, 13, { c[1], c[2], c[3], 0.95 }, align)
+    ctx:text(cx, ty, t, 13, { c[1], c[2], c[3], 0.95 * alpha }, align)
   end
 end
 
@@ -1189,6 +1227,31 @@ local function wanted_bus_topics()
   return wanted
 end
 
+-- Apply availability after provider composition so a face replacement cannot hide it and
+-- rules decorating an ordinary HID key are never mistaken for host actions.
+local function binding_needs_host(ki)
+  local entry = resolved and resolved.keys[ki + 1]
+  local code = type(entry) == "table" and tonumber(entry.keycode) or (not resolved and legacy_codes[ki])
+  if not code then return false end
+  local dance = code >= 0x5700 and code <= 0x57ff and tap_dances[code - 0x5700]
+  if dance then
+    -- Follow the main tap-dance action; do not dim a normal tap because its hold needs a host.
+    for _, field in ipairs({ "on_tap", "on_hold", "on_double_tap", "on_tap_hold" }) do
+      local action = tonumber(dance[field]) or 0
+      if action > 1 then return host_keycodes[action] == true end
+    end
+    return false
+  end
+  return host_keycodes[code] == true
+end
+
+local function apply_availability(ki, face)
+  if face and not face.blank then
+    face.host_unavailable = (not host_connected and binding_needs_host(ki)) or nil
+  end
+  return face
+end
+
 local function resolve_faces(mod_mask)
   uses_held = false
   uses_clock = false
@@ -1199,7 +1262,7 @@ local function resolve_faces(mod_mask)
     if #lst > 1 then sort_matches(lst) end
     local face = nil
     for _, m in ipairs(lst) do face = apply_rule(face, m.rule, m.mode) end
-    faces[ki] = face
+    faces[ki] = apply_availability(ki, face)
   end
   -- Keep runtime subscriptions in step with the topics conditions mention (capped).
   local count = 0
@@ -1276,7 +1339,7 @@ handle_inspect = function(p)
     table.insert(steps, step)
   end
   local out_face = {}
-  for k2, v2 in pairs(face or {}) do
+  for k2, v2 in pairs(apply_availability(ki, face) or {}) do
     if type(v2) ~= "function" then out_face[k2] = v2 end
   end
   local sg = signal_fx(ki)
@@ -1359,7 +1422,7 @@ function on_render(ctx, stage)
       local pulse = ult_ready and (0.55 + 0.45 * math.sin(anim_t * 7.5)) or 0.0
 
       -- Optional subtle translucent tile frame (ONLY when a module explicitly asks for tile_bg = true!)
-      if rule.tile_bg then
+      if rule.tile_bg and not rule.host_unavailable then
         local border_a = on_cd and 0.35 or (0.75 + pulse * 0.25)
         ctx:round_rect(
           rx + 3, ry + 3, r.w - 6, r.h - 6, 10,
@@ -1410,7 +1473,7 @@ function on_render(ctx, stage)
       key_boxes[ki].gy = ((has_icon or has_img) and #label > 0) and (vy - 10) or vy
       local tg = nil
       for _, part in ipairs(FX_PARTS) do
-        local spec = fx_spec(part, rule[part], col)
+        local spec = not rule.host_unavailable and fx_spec(part, rule[part], col)
         if spec then tg = tg or {}; tg[part] = spec end
       end
       fx_targets[ki] = tg
@@ -1424,7 +1487,7 @@ function on_render(ctx, stage)
         ctx:image(ix, iy, isz, isz, img_path, { 1, 1, 1, (on_cd and 0.4 or 1.0) * legend_alpha })
         if #label > 0 then
           local lsz = (#label <= 7) and 13 or 11
-          draw_crisp_text(vx, vy + 13, label, lsz, { col[1], col[2], col[3], on_cd and 0.50 or 0.96 }, bold_leg)
+          draw_crisp_text(vx, vy + 13, fit_label(label, math.max(7, math.floor((r.w - 16) / lsz))), lsz, { col[1], col[2], col[3], on_cd and 0.50 or 0.96 }, bold_leg)
         end
       elseif has_icon then
         local icon_y = (#label > 0) and (vy - 10) or vy
@@ -1434,7 +1497,7 @@ function on_render(ctx, stage)
           local lsz = (#label <= 6) and 14 or 12
           -- Keep caption tucked closely below the symbol (centered inside the keycap sweet-spot
           -- so optical parallax never clips the caption off the bottom keycap edge!)
-          draw_crisp_text(vx, vy + 11, label, lsz, { col[1], col[2], col[3], on_cd and 0.50 or 0.95 }, bold_leg)
+          draw_crisp_text(vx, vy + 11, fit_label(label, math.max(7, math.floor((r.w - 16) / lsz))), lsz, { col[1], col[2], col[3], on_cd and 0.50 or 0.95 }, bold_leg)
         end
       elseif has_dual then
         -- Dual-Legend Shift Highlight mode (`!` above `1`, `@` above `2`, etc.):
@@ -1470,7 +1533,7 @@ function on_render(ctx, stage)
       -- Sweeping cooldown curtain + countdown timer (for game decks / timers)
       local cd = tonumber(rule.cd) or 0
       local max_cd = tonumber(rule.max_cd) or 0
-      if cd > 0 and max_cd > 0 then
+      if cd > 0 and max_cd > 0 and not rule.host_unavailable then
         local frac = math.max(0.0, math.min(1.0, cd / max_cd))
         local ring_r = math.min(r.w, r.h) * 0.5 * RING_FRAC
         if on_cd then
@@ -1496,7 +1559,7 @@ function on_render(ctx, stage)
       end
 
       -- Ultimate radial ring
-      if rule.ult_pct ~= nil then
+      if rule.ult_pct ~= nil and not rule.host_unavailable then
         local pct = math.floor(tonumber(rule.ult_pct) + 0.5)
         ctx:arc(vx, vy - 11, 21, -90, -90 + (pct / 100.0) * 360.0, 2.8, { col[1], col[2], col[3], 0.92 })
         if pct < 100 then
@@ -1512,15 +1575,15 @@ function on_render(ctx, stage)
         tr = { text = tostring(rule.charges or 0) }
       end
       if rule.ult_pct == nil or math.floor(tonumber(rule.ult_pct) + 0.5) >= 100 then
-        draw_corner(ctx, "tr", tr, rx, ry, r, col)
+        draw_corner(ctx, "tr", tr, rx, ry, r, col, legend_alpha)
       end
       local tl = corners.tl
       if rule.host_unavailable == true then
         tl = { icon = "computer_off", color = "#a9b6c8" }
       end
-      draw_corner(ctx, "tl", tl, rx, ry, r, col)
-      draw_corner(ctx, "bl", corners.bl, rx, ry, r, col)
-      draw_corner(ctx, "br", corners.br, rx, ry, r, col)
+      draw_corner(ctx, "tl", tl, rx, ry, r, col, rule.host_unavailable and 1.0 or legend_alpha)
+      draw_corner(ctx, "bl", corners.bl, rx, ry, r, col, legend_alpha)
+      draw_corner(ctx, "br", corners.br, rx, ry, r, col, legend_alpha)
     end
 
   end

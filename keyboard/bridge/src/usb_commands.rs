@@ -50,24 +50,28 @@ pub trait CommandHooks {
         b"[]".to_vec()
     }
     fn clock_set(&mut self, utc_sec: i64) -> Result<(), String> {
-        #[cfg(target_os = "linux")]
-        {
-            let ts = libc::timespec {
-                tv_sec: utc_sec as _,
-                tv_nsec: 0,
-            };
-            let rc = unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) };
-            if rc == 0 {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error().to_string())
-            }
+        set_realtime_clock(utc_sec)
+    }
+}
+
+pub(crate) fn set_realtime_clock(utc_sec: i64) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let ts = libc::timespec {
+            tv_sec: utc_sec as _,
+            tv_nsec: 0,
+        };
+        let rc = unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error().to_string())
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = utc_sec;
-            Err("clock_settime only supported on Linux".into())
-        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = utc_sec;
+        Err("clock_settime only supported on Linux".into())
     }
 }
 
@@ -533,7 +537,6 @@ fn handle_set_system_time(payload: &[u8], hooks: &mut dyn CommandHooks) {
         || ts.len() != 8
         || ts[2] != b':'
         || ts[5] != b':'
-        || !is_valid_tz_name(zs)
     {
         bridge_send_response(hooks, RESP_NAK, &[]);
         return;
@@ -570,30 +573,45 @@ fn handle_set_system_time(payload: &[u8], hooks: &mut dyn CommandHooks) {
         + (min as i64) * 60
         + (sec as i64);
 
+    let response = match apply_system_clock(utc_sec, zs, |utc| hooks.clock_set(utc)) {
+        Ok(()) => RESP_ACK,
+        Err(_) => RESP_NAK,
+    };
+    bridge_send_response(hooks, response, &[]);
+}
+
+/// Same clock contract for legacy USB and OFV2: validate the zone, replace it atomically,
+/// and restore the previous zone if setting CLOCK_REALTIME fails.
+pub(crate) fn apply_system_clock(
+    utc_sec: i64,
+    zone: &str,
+    clock_set: impl FnOnce(i64) -> Result<(), String>,
+) -> Result<(), String> {
+    if utc_sec < 0 || !is_valid_tz_name(zone) {
+        return Err("invalid UTC timestamp or IANA time zone".into());
+    }
     let root = sysroot_prefix();
-    let zoneinfo = PathBuf::from(format!("{root}/usr/share/zoneinfo/{zs}"));
+    let zone_target = format!("/usr/share/zoneinfo/{zone}");
+    let zoneinfo = PathBuf::from(format!("{root}{zone_target}"));
     let localtime = PathBuf::from(format!("{root}/etc/localtime"));
     if !is_tzif_file(&zoneinfo) {
-        bridge_send_response(hooks, RESP_NAK, &[]);
-        return;
+        return Err(format!("time zone is not installed: {zone}"));
     }
-    let Ok(prev) = PreviousLocaltime::save(&localtime) else {
-        bridge_send_response(hooks, RESP_NAK, &[]);
-        return;
-    };
-    let zone_target = format!("/usr/share/zoneinfo/{zs}");
+    if std::fs::read_link(&localtime).ok().as_deref() == Some(Path::new(&zone_target)) {
+        return clock_set(utc_sec);
+    }
+    let prev = PreviousLocaltime::save(&localtime)
+        .map_err(|()| "could not back up /etc/localtime".to_string())?;
     if atomic_symlink_replace(&zone_target, &localtime).is_err() {
-        prev.restore(&localtime);
-        bridge_send_response(hooks, RESP_NAK, &[]);
-        return;
+        prev.discard();
+        return Err("could not update /etc/localtime".into());
     }
-    if hooks.clock_set(utc_sec).is_err() {
+    if let Err(e) = clock_set(utc_sec) {
         prev.restore(&localtime);
-        bridge_send_response(hooks, RESP_NAK, &[]);
-        return;
+        return Err(format!("could not set CLOCK_REALTIME: {e}"));
     }
     prev.discard();
-    bridge_send_response(hooks, RESP_ACK, &[]);
+    Ok(())
 }
 
 /// Whether `path` is a readable file in the compiled time zone format (it starts with `TZif`).

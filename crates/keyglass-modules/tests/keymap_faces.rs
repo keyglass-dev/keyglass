@@ -195,7 +195,7 @@ fn only_host_actions_dim_and_keep_their_icon_and_caption_without_a_connection() 
             "21":{"short_label":"Meeting","icon":"star","accent":"#ff8844","dispatch":"host"},
             "23":{"short_label":"Timer","icon":"play","dispatch":"keyboard"},
             "26":{"action_id":"lighting.scenes_medium"},
-            "27":{"label":"Home","icon":"preview.png","dispatch":"host","module_id":"keys-keymap"}
+            "27":{"label":"Prusa Camera Glance — descriptive action title","short_label":"","icon":"preview.png","dispatch":"host","module_id":"keys-keymap"}
         }}),
     );
     let mut display = Display::start(bus.clone());
@@ -205,9 +205,13 @@ fn only_host_actions_dim_and_keep_their_icon_and_caption_without_a_connection() 
     assert_eq!(meeting["icon"], "star");
     assert_eq!(meeting["color"], "#ff8844");
     assert_eq!(meeting["host_unavailable"], true);
-    let home = display.face(5);
-    assert_eq!(home["image"], "module://keys-keymap/preview.png");
-    assert_eq!(home["host_unavailable"], true);
+    let camera = display.face(5);
+    assert_eq!(camera["image"], "module://keys-keymap/preview.png");
+    assert_eq!(camera["label"], "", "explicitly image-only action");
+    assert_eq!(camera["host_unavailable"], true);
+    assert!(!offline_draws
+        .iter()
+        .any(|cmd| matches!(cmd, DrawCommand::Text { text, .. } if text.starts_with("Prusa"))));
     let locals = [1, 2, 3, 7].map(|key| display.face(key));
     assert_eq!(locals[0]["label"], "Timer");
     assert_eq!(locals[1]["icon"], "brightness");
@@ -269,6 +273,78 @@ fn only_host_actions_dim_and_keep_their_icon_and_caption_without_a_connection() 
 
     retained(&bus, "host/connection", json!({"connected":false}));
     assert_eq!(display.face(0), meeting);
+}
+
+#[test]
+fn a_provider_cannot_hide_the_offline_state_of_a_host_binding() {
+    let bus = Broker::new("fixture");
+    retained(&bus, "host/connection", json!({"connected":true}));
+    retained(
+        &bus,
+        "system/actions",
+        json!({"slots":{
+            "21":{"keycode":0x7e15,"action_id":"mqtt-bridge.light","dispatch":"host"}
+        }}),
+    );
+    retained(
+        &bus,
+        "keyboard/resolved_keys",
+        json!({"keys":[
+            {"keycode":0x7e15,"source_layer":0}, {"keycode":4,"source_layer":2},
+            {"keycode":0x5702,"source_layer":2}, {"keycode":0x5703,"source_layer":2}
+        ]}),
+    );
+    retained(
+        &bus,
+        "keyboard/tap_dances",
+        json!({"entries":[
+            dance(2, 0x7e15, 4), dance(3, 4, 0x7e15)
+        ]}),
+    );
+    // Like MQTT, a higher-priority provider can replace the label/icon and show live state.
+    retained(
+        &bus,
+        "keys/providers/custom",
+        json!({"priority":42,"mode":"replace","rules":[
+            {"key":0,"label":"Office","icon":"bulb","glow":true},
+            {"key":1,"label":"Local","icon":"bulb"}
+        ]}),
+    );
+    let mut display = Display::start(bus.clone());
+    let online = display.face(0);
+    assert_eq!(online["label"], "Office");
+    assert!(online["host_unavailable"].is_null());
+
+    retained(&bus, "host/connection", json!({"connected":false}));
+    let mut offline = online.clone();
+    offline["host_unavailable"] = json!(true);
+    assert_eq!(display.face(0), offline);
+    assert!(display.face(1)["host_unavailable"].is_null());
+    assert_eq!(
+        display.face(2)["host_unavailable"],
+        true,
+        "a tap dance displaying a host action is also marked"
+    );
+    assert!(
+        display.face(3)["host_unavailable"].is_null(),
+        "a keyboard tap is still available even if the hold needs the computer"
+    );
+
+    retained(
+        &bus,
+        "keyboard/resolved_keys",
+        json!({"keys":[
+            {"keycode":4,"source_layer":0}, {"keycode":0x7e15,"source_layer":2}
+        ]}),
+    );
+    assert_eq!(
+        display.face(0),
+        online,
+        "the mark follows the binding, not the face"
+    );
+    assert_eq!(display.face(1)["host_unavailable"], true);
+    retained(&bus, "host/connection", json!({"connected":true}));
+    assert!(display.face(1)["host_unavailable"].is_null());
 }
 
 #[test]

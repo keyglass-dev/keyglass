@@ -1,9 +1,13 @@
 //! The keyboard uses Linux paths regardless of which host last synced it. Copy the setup
 //! by module ID and re-home file settings in the destination registry's own media library.
 use super::{sync_origin, ProfilesFile, V2State};
-use crate::api::state::{ApiState, DeviceSink};
+use crate::api::state::DeviceSink;
 use crate::usb::vial::ModuleActionsMap;
-use keyglass_modules::{ModuleManifest, ModulesStateFile, SettingKind};
+use keyglass_modules::registry::{SyncedModuleInfo, OFFICIAL_CATALOG_URL};
+use keyglass_modules::{
+    DiscoveredModule, ModuleManifest, ModuleTier, ModulesStateFile, SettingKind,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -42,48 +46,135 @@ fn portable_name(name: &str) -> bool {
             .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")))
 }
 
-/// Install only the keyboard module's declared display/logic entrypoints. Never overwrite an
-/// existing installation, or start a host executable recovered from another computer.
-fn copy_missing_module(
-    device: &dyn DeviceSink,
-    installed: &Path,
-    staging: &Path,
-    id: &str,
-) -> Result<ModuleManifest> {
-    let dst = installed.join(id);
-    if fs::symlink_metadata(&dst).is_ok() {
-        return Err("installation path already exists".into());
+/// Exact legacy versions or a compatible SemVer upgrade (never an older or breaking version).
+pub(super) fn compatible(have: &str, want: &str) -> bool {
+    have == want
+        || semver::Version::parse(have).is_ok_and(|v| {
+            semver::Version::parse(want).is_ok()
+                && semver::VersionReq::parse(&format!("^{want}")).is_ok_and(|req| req.matches(&v))
+        })
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct CopyOptions {
+    pub setup_id: Option<String>,
+    #[serde(default)]
+    pub skip_modules: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct MissingModule {
+    id: String,
+    name: String,
+    required_version: Option<String>,
+    installed_version: Option<String>,
+    source: Option<String>,
+    note: Option<String>,
+}
+
+// A missing source path on another OS is not an install candidate. Never probe network shares.
+fn installable_source(source: &str) -> bool {
+    if ["github:", "https://", "http://", "git@"]
+        .iter()
+        .any(|p| source.starts_with(p))
+    {
+        return true;
     }
-    fs::create_dir(staging).map_err(|e| e.to_string())?;
-    let result = (|| {
-        let remote = format!("{REMOTE}/modules/{id}");
-        let manifest_bytes = device.get_file(&format!("{remote}/module.toml"))?;
-        write(&staging.join("module.toml"), &manifest_bytes)?;
-        let manifest = ModuleManifest::load_from_dir(staging).map_err(|e| e.to_string())?;
-        if manifest.id != id {
-            return Err("module.toml ID doesn't match the configured ID".into());
-        }
-        if manifest.entrypoints.host.is_some() {
-            return Err("install this module's host program on this computer after reviewing its disclosure".into());
-        }
-        for rel in [&manifest.entrypoints.script, &manifest.entrypoints.shader]
-            .into_iter()
-            .flatten()
-        {
-            if !rel.split('/').all(portable_name) {
-                return Err("entrypoint isn't a portable relative path".into());
+    let path = Path::new(source);
+    if !path.is_absolute() || source.starts_with("//") {
+        return false;
+    }
+    // Windows canonicalizes normal disk paths as \\?\C:\...; allow those, but not UNC paths.
+    #[cfg(windows)]
+    if !matches!(path.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+    {
+        return false;
+    }
+    path.join("module.toml").is_file()
+        || (path.is_file()
+            && [".zip", ".tgz", ".tar.gz"]
+                .iter()
+                .any(|ext| source.ends_with(ext)))
+}
+
+fn missing_module(
+    id: &str,
+    info: Option<SyncedModuleInfo>,
+    installed: Option<&DiscoveredModule>,
+) -> Option<MissingModule> {
+    let version = info.as_ref().map(|m| m.version.as_str());
+    if installed.is_some_and(|dm| version.is_none_or(|v| compatible(&dm.manifest.version, v))) {
+        return None;
+    }
+    let note = installed.filter(|dm| dm.tier == ModuleTier::Local).map(|_| {
+        "A local development module overrides installed versions. Update or move the local module, then try again.".into()
+    });
+    Some(MissingModule {
+        id: id.into(),
+        name: info.as_ref().map_or_else(|| id.into(), |m| m.name.clone()),
+        required_version: info.map(|m| m.version),
+        installed_version: installed.map(|dm| dm.manifest.version.clone()),
+        source: None,
+        note,
+    })
+}
+
+/// Resolve remaining IDs against the daemon's official catalog, never a subscription supplied by
+/// the keyboard. Only read the list if a module actually needs it, at most once per request.
+fn resolve_sources(modules: &mut [MissingModule], catalog: &str) {
+    let mut needed = modules
+        .iter_mut()
+        .filter(|m| m.source.is_none() && m.note.is_none())
+        .peekable();
+    if needed.peek().is_none() {
+        return;
+    }
+    let catalog = keyglass_modules::fetch_curated_list_document(catalog);
+    for m in needed {
+        let Ok(doc) = &catalog else {
+            m.note = Some("Couldn't read the official catalog. Check the connection and try again, or install the full module from its author.".into());
+            continue;
+        };
+        let entry = doc.entries.iter().find(|e| {
+            e.id == m.id
+                && installable_source(&e.source)
+                && m.required_version
+                    .as_ref()
+                    .is_none_or(|v| compatible(&e.version, v))
+        });
+        if let Some(e) = entry {
+            m.source = Some(e.source.clone());
+            if m.name == m.id {
+                m.name.clone_from(&e.name);
             }
-            let bytes = device.get_file(&format!("{remote}/{rel}"))?;
-            write(&staging.join(rel), &bytes)?;
+        } else {
+            m.note = Some("No compatible source found. Get the full module from the other computer or its author and install it in Manage Modules.".into());
         }
-        if let Ok(source) = device.get_file(&format!("{remote}/.keyglass-source.json")) {
-            write(&staging.join(".keyglass-source.json"), &source)?;
+    }
+}
+
+pub(super) fn local_missing(v2: &V2State) -> Vec<MissingModule> {
+    let state = v2.registry.load_state();
+    let installed = v2.registry.discover();
+    let mut missing = vec![];
+    for (id, _) in state.modules.iter().filter(|(_, inst)| inst.enabled) {
+        if let Some(mut m) = missing_module(id, None, installed.get(id)) {
+            if let Some(record) = state.removed_sources.iter().find(|r| r.id == *id) {
+                m.name.clone_from(&record.name);
+                if installable_source(&record.source) {
+                    m.source = Some(record.source.clone());
+                }
+            }
+            missing.push(m);
         }
-        fs::rename(staging, dst).map_err(|e| e.to_string())?;
-        Ok(manifest)
-    })();
-    let _ = fs::remove_dir_all(staging);
-    result
+    }
+    resolve_sources(&mut missing, OFFICIAL_CATALOG_URL);
+    missing
+}
+
+pub(super) enum CopyOutcome {
+    Review(Value),
+    Applied(Value),
 }
 
 struct Media<'a> {
@@ -141,7 +232,12 @@ impl Media<'_> {
     }
 }
 
-pub(super) fn from_keyboard(v2: &V2State, device: &dyn DeviceSink) -> Result<Value> {
+pub(super) fn from_keyboard(
+    v2: &V2State,
+    device: &dyn DeviceSink,
+    options: &CopyOptions,
+    official_catalog: &str,
+) -> Result<CopyOutcome> {
     let registry = &v2.registry;
     let v2_dir = registry.state_path.parent().ok_or("no v2 data directory")?;
     let base = v2_dir.parent().ok_or("no host data directory")?;
@@ -157,6 +253,65 @@ pub(super) fn from_keyboard(v2: &V2State, device: &dyn DeviceSink) -> Result<Val
             return Err(format!("module ID {id:?} isn't portable"));
         }
     }
+
+    let marker = sync_origin::read_remote(device)?;
+    let setup_id = super::sha256_hex_bytes(
+        &serde_json::to_vec(&(super::sha256_hex_bytes(&bytes), &marker))
+            .map_err(|e| e.to_string())?,
+    );
+    if options.setup_id.as_ref().is_some_and(|s| s != &setup_id)
+        || (!options.skip_modules.is_empty() && options.setup_id.is_none())
+    {
+        return Err(
+            "Keyboard setup changed or wasn't reviewed. Start Copy setup from keyboard again."
+                .into(),
+        );
+    }
+    let manifests = registry.discover();
+    let mut missing = vec![];
+    let mut skipped = vec![];
+    for (id, inst) in adopted.modules.iter_mut().filter(|(_, m)| m.enabled) {
+        if options.skip_modules.contains(id) {
+            inst.enabled = false;
+            skipped.push(id.clone());
+            continue;
+        }
+        let meta = optional_file(device, &format!("modules/{id}/module.toml"))?
+            .map(|bytes| SyncedModuleInfo::parse(&bytes))
+            .transpose()
+            .map_err(|e| format!("Cannot read module.toml for {id}: {e}"))?;
+        if meta.as_ref().is_some_and(|m| m.id != *id) {
+            return Err(format!("Module manifest ID doesn't match {id}"));
+        }
+        let Some(mut m) = missing_module(id, meta, manifests.get(id)) else {
+            continue;
+        };
+        if m.note.is_none() {
+            let path = format!(
+                "modules/{id}/{}",
+                keyglass_modules::installer::ORIGIN_FILENAME
+            );
+            m.source = optional_file(device, &path)?
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .and_then(|v| {
+                    v["source"]
+                        .as_str()
+                        .filter(|s| installable_source(s))
+                        .map(str::to_owned)
+                });
+        }
+        missing.push(m);
+    }
+    if !missing.is_empty() {
+        resolve_sources(&mut missing, official_catalog);
+        return Ok(CopyOutcome::Review(
+            json!({"ok":false, "setup_id":setup_id, "missing_modules":missing}),
+        ));
+    }
+    // Subscriptions and uninstall history belong to this computer, not the keyboard.
+    let local = registry.load_state();
+    adopted.curated_lists = local.curated_lists;
+    adopted.removed_sources = local.removed_sources;
 
     // Fetch optional setup documents before committing the new configuration. Don't silently
     // treat a dropped connection, corrupted JSON or unwritable directory as a successful copy.
@@ -176,41 +331,22 @@ pub(super) fn from_keyboard(v2: &V2State, device: &dyn DeviceSink) -> Result<Val
         .map(serde_json::from_value)
         .transpose()
         .map_err(|e| e.to_string())?;
-    let marker = sync_origin::read_remote_lenient(device);
     let mut media = Media {
         device,
         dir: base.join("media"),
         downloaded: vec![],
         warnings: vec![],
     };
-    let mut manifests: BTreeMap<_, _> = registry
-        .discover()
-        .into_iter()
-        .map(|(id, dm)| (id, dm.manifest))
-        .collect();
-    let mut adopted_modules = Vec::new();
     for (id, inst) in &mut adopted.modules {
-        if !manifests.contains_key(id) && inst.enabled {
-            let staging = v2_dir.join(format!("adopt-{}", ApiState::generate_csprng_token()?));
-            match copy_missing_module(device, &registry.installed_dir, &staging, id) {
-                Ok(manifest) => {
-                    manifests.insert(id.clone(), manifest);
-                    adopted_modules.push(id.clone());
-                }
-                Err(e) => media
-                    .warnings
-                    .push(format!("Module {id} not installed: {e}")),
-            }
-        }
         if let Some(m) = manifests.get(id) {
-            media.rehome_config(m, &mut inst.config);
+            media.rehome_config(&m.manifest, &mut inst.config);
         }
     }
     if let Some(p) = profiles.as_mut() {
         for profile in &mut p.profiles {
             for (id, config) in &mut profile.module_overrides {
                 if let Some(m) = manifests.get(id) {
-                    media.rehome_config(m, config);
+                    media.rehome_config(&m.manifest, config);
                 }
             }
         }
@@ -239,8 +375,8 @@ pub(super) fn from_keyboard(v2: &V2State, device: &dyn DeviceSink) -> Result<Val
     if let Some(meta) = marker {
         sync_origin::record_reconciled(&sync_origin::reconciled_path(&registry.state_path), &meta)?;
     }
-    Ok(json!({
+    Ok(CopyOutcome::Applied(json!({
         "ok": true, "enabled_modules": adopted.modules.values().filter(|m| m.enabled).count(),
-        "adopted_modules": adopted_modules, "downloaded_media": media.downloaded, "warnings": media.warnings,
-    }))
+        "skipped_modules": skipped, "downloaded_media": media.downloaded, "warnings": media.warnings,
+    })))
 }

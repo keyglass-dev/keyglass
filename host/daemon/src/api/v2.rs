@@ -434,16 +434,20 @@ impl V2State {
             &geometry,
             PublishOptions::retained(),
         );
-        let _ = broker.publish_typed(
-            topics::HOST_CONNECTION,
-            &HostConnectionState {
-                connected: true,
-                host_asleep: false,
-                last_seen_ms: keyglass_bus::now_unix_ms(),
-                host_platform: Some(std::env::consts::OS.to_string()),
-            },
-            PublishOptions::retained(),
-        );
+        let host_connection = HostConnectionState {
+            connected: true,
+            host_asleep: false,
+            last_seen_ms: keyglass_bus::now_unix_ms(),
+            host_platform: Some(std::env::consts::OS.to_string()),
+        };
+        // Both runtimes run on the computer; the preview doesn't depend on a keyboard being plugged in.
+        for bus in [&broker, &preview_broker] {
+            let _ = bus.publish_typed(
+                topics::HOST_CONNECTION,
+                &host_connection,
+                PublishOptions::retained(),
+            );
+        }
         // Seed live `display/parallax` and `display/power` from pure-v2 `v2/display_prefs.json`
         // (migrating once from legacy `config/settings.json` if present!).
         let prefs_path = base.join("v2/display_prefs.json");
@@ -2399,6 +2403,9 @@ async fn fork_module(
 
 #[derive(Deserialize)]
 struct InspectInstallBody {
+    // Copy-setup callers expect a specific module, not just whatever the URL resolves to.
+    expected_id: Option<String>,
+    required_version: Option<String>,
     #[serde(default)]
     path: Option<String>,
     #[serde(default)]
@@ -2440,7 +2447,24 @@ async fn inspect_module_api(
             .v2
             .registry
             .preview_install(&staged.module_dir)?;
-        let token = format!("stg_{}", keyglass_bus::now_unix_ms());
+        let report = &preview.disclosure;
+        if let Some(id) = &body.expected_id {
+            if id != &report.module_id {
+                return Err(format!(
+                    "Expected {id}, but this source contains {}",
+                    report.module_id
+                ));
+            }
+        }
+        if let Some(want) = &body.required_version {
+            if !adopt::compatible(&report.version, want) {
+                return Err(format!(
+                    "This setup requires a version compatible with {want}; the source provides {}",
+                    report.version
+                ));
+            }
+        }
+        let token = ApiState::generate_csprng_token()?;
         let mut map = state_clone.v2.staged_installs.lock().unwrap();
         // Prune expired inspection tickets (> 10 minutes old)
         map.retain(|_, t| t.created_at.elapsed() < std::time::Duration::from_secs(600));
@@ -3619,17 +3643,37 @@ async fn keyboard_keep_local_v2(State(state): State<Arc<ApiState>>) -> impl Into
     }
 }
 
-/// Copy this trusted keyboard's v2 setup to this host, whether or not sync reported a conflict.
-/// Unlike a shareable preset, this includes whatever settings (including secrets) were synced
-/// to the keyboard. Host identity, host executables and Vial EEPROM aren't copied. Nonfatal
-/// missing modules or media are reported in `warnings`.
-async fn keyboard_adopt_v2(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
+/// The local setup can outlive its installed packages (e.g. after a reinstall).
+async fn local_missing_modules(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(move || adopt::local_missing(&state.v2)).await {
+        Ok(modules) => (StatusCode::OK, Json(json!({"missing_modules": modules}))),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// Copy settings (including secrets), never keyboard package bytes. If packages are needed,
+/// return a read-only plan first. After inspected installs, POST again with the reviewed
+/// setup_id and any explicit skip_modules. Recheck the keyboard and installed versions.
+async fn keyboard_adopt_v2(
+    State(state): State<Arc<ApiState>>,
+    options: Option<Json<adopt::CopyOptions>>,
+) -> impl IntoResponse {
     let device = state.device.clone();
     let v2 = state.v2.clone();
-    let res = tokio::task::spawn_blocking(move || adopt::from_keyboard(&v2, &*device)).await;
+    let options = options.map(|Json(o)| o).unwrap_or_default();
+    let res = tokio::task::spawn_blocking(move || {
+        adopt::from_keyboard(
+            &v2,
+            &*device,
+            &options,
+            keyglass_modules::registry::OFFICIAL_CATALOG_URL,
+        )
+    })
+    .await;
 
     match res {
-        Ok(Ok(summary)) => {
+        Ok(Ok(adopt::CopyOutcome::Review(plan))) => (StatusCode::ACCEPTED, Json(plan)),
+        Ok(Ok(adopt::CopyOutcome::Applied(summary))) => {
             state.v2.sync_all_with_reason("adopt", None);
             let prefs = state.v2.load_display_prefs();
             if let Some(p) = prefs.get("parallax") {
@@ -5783,6 +5827,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v2/modules/removed/:id", delete(forget_removed_source_api))
         .route("/v2/modules/create", post(create_module))
         .route("/v2/modules/fork", post(fork_module))
+        .route("/v2/setup/check-modules", post(local_missing_modules))
         .route("/v2/modules/inspect", post(inspect_module_api))
         .route("/v2/modules/install", post(install_module_api))
         .route(
@@ -6075,9 +6120,43 @@ topic = "travel/play"
             br#"{"profiles":[{"id":"windows","name":"Windows","qmk_layer":1}]}"#,
         );
         put("v2/module_actions.json", br#"{"slots":{"23":"travel-demo_2.play"},"entries":{"23":{"action_id":"travel-demo_2.play","module_id":"travel-demo_2","name":"play","short_name":"play","title":"Play"}}}"#);
-        let summary = adopt::from_keyboard(&v2, &kb).unwrap();
+        // This local-only module cannot be recovered as a partial package. The first call
+        // only plans; installing the full module from its author lets copy finish as usual.
+        let catalog = tmp.join("catalog.json");
+        std::fs::write(
+            &catalog,
+            br#"{"name":"Official","description":"fixture","entries":[]}"#,
+        )
+        .unwrap();
+        let copy = |options: &adopt::CopyOptions| {
+            adopt::from_keyboard(&v2, &kb, options, catalog.to_str().unwrap()).unwrap()
+        };
+        let adopt::CopyOutcome::Review(plan) = copy(&Default::default()) else {
+            panic!("expected module review")
+        };
+        assert_eq!(plan["missing_modules"][0]["name"], "Travel display");
+        assert!(plan["missing_modules"][0]["source"].is_null());
+        assert!(!v2.registry.installed_dir.join("travel-demo_2").exists());
+        assert!(!v2
+            .registry
+            .load_state()
+            .modules
+            .contains_key("travel-demo_2"));
+        let local = v2.registry.installed_dir.join("travel-demo_2");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::write(
+            local.join("module.toml"),
+            kb.get_file("/home/root/keyglass/v2/modules/travel-demo_2/module.toml")
+                .unwrap(),
+        )
+        .unwrap();
+        let adopt::CopyOutcome::Applied(summary) = copy(&adopt::CopyOptions {
+            setup_id: plan["setup_id"].as_str().map(String::from),
+            ..Default::default()
+        }) else {
+            panic!("expected settings")
+        };
         assert_eq!(summary["warnings"], json!([]));
-        assert_eq!(summary["adopted_modules"], json!(["travel-demo_2"]));
         v2.sync_all_with_reason("adopt", None);
         let local = &v2.registry.load_state().modules["travel-demo_2"];
         assert_eq!(local.slot, Some(2));
@@ -6102,6 +6181,95 @@ topic = "travel/play"
         );
         drop(v2);
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn copy_reviews_enabled_module_versions_and_installs_full_packages_before_settings() {
+        let dst = Computer::new("pc", "Windows PC", "unrelated");
+        let kb = FakeKeyboardDevice::new();
+        let put = |path: &str, bytes: &[u8]| {
+            kb.put_file(&format!("/home/root/keyglass/v2/{path}"), bytes)
+                .unwrap()
+        };
+        let manifest = |id: &str, version: &str| {
+            format!("id=\"{id}\"\nname=\"{id}\"\ncategory=\"widget\"\nversion=\"{version}\"\n[permissions]\nnetwork=true\n")
+        };
+        let state = json!({"modules":{
+            "printer":{"enabled":true,"config":{"printer_name":"Office"}}, "mqtt":{"enabled":true},
+            "deck":{"enabled":true}, "off":{"enabled":false}
+        }});
+        let state_bytes = serde_json::to_vec(&state).unwrap();
+        put("modules_state.json", &state_bytes);
+        for (id, version) in [("printer", "2.4.0"), ("mqtt", "2.0.0"), ("deck", "1.0.0")] {
+            put(
+                &format!("modules/{id}/module.toml"),
+                manifest(id, version).as_bytes(),
+            );
+        }
+        // One older, one incompatible major, and one newer compatible version (leave it alone).
+        for (id, version) in [("printer", "2.1.0"), ("mqtt", "3.0.0"), ("deck", "1.8.0")] {
+            let dir = dst.v2.registry.installed_dir.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("module.toml"), manifest(id, version)).unwrap();
+        }
+        let printer = dst.dir.join("complete-printer");
+        std::fs::create_dir_all(printer.join("lib")).unwrap();
+        std::fs::write(printer.join("module.toml"), manifest("printer", "2.4.1")).unwrap();
+        std::fs::write(printer.join("lib/client.lua"), "return {}").unwrap();
+        put(
+            "modules/printer/.keyglass-source.json",
+            &serde_json::to_vec(&json!({"source":printer})).unwrap(),
+        );
+        let catalog = dst.dir.join("catalog.json");
+        let list = json!({"name":"Official", "description":"", "entries":[
+            {"id":"printer","name":"Printer","version":"2.4.1","category":"widget","description":"","source":"github:example/other-printer"},
+            {"id":"mqtt","name":"MQTT","version":"2.1.0","category":"widget","description":"","source":"github:example/buttons"}
+        ]});
+        std::fs::write(&catalog, list.to_string()).unwrap();
+        let copy = |options: &adopt::CopyOptions| {
+            adopt::from_keyboard(&dst.v2, &kb, options, catalog.to_str().unwrap())
+        };
+        let adopt::CopyOutcome::Review(plan) = copy(&Default::default()).unwrap() else {
+            panic!("expected review before copy")
+        };
+        let needed = plan["missing_modules"].as_array().unwrap();
+        assert_eq!(needed.len(), 2);
+        assert_eq!(needed[0]["id"], "mqtt");
+        assert_eq!(needed[0]["source"], "github:example/buttons");
+        assert_eq!(needed[1]["id"], "printer");
+        assert_eq!(needed[1]["installed_version"], "2.1.0");
+        assert_eq!(needed[1]["source"], json!(printer));
+        let staged = keyglass_modules::stage_module_source(
+            needed[1]["source"].as_str().unwrap(),
+            &[],
+            &dst.v2.registry.bundled_dir,
+        )
+        .unwrap();
+        let preview = dst.v2.registry.preview_install(&staged.module_dir).unwrap();
+        assert!(preview
+            .disclosure
+            .warnings
+            .iter()
+            .any(|w| w.contains("network")));
+        let installed = dst.v2.registry.install_from_staged(&staged).unwrap();
+        assert!(installed.path.join("lib/client.lua").is_file());
+        let choices = adopt::CopyOptions {
+            setup_id: plan["setup_id"].as_str().map(String::from),
+            skip_modules: vec!["mqtt".into()],
+        };
+        // The KVM switched while the permission popup was open.
+        put("modules_state.json", br#"{"modules":{}}"#);
+        assert!(copy(&choices).is_err());
+        assert!(dst.v2.registry.load_state().modules["unrelated"].enabled);
+        put("modules_state.json", &state_bytes);
+        let adopt::CopyOutcome::Applied(summary) = copy(&choices).unwrap() else {
+            panic!("expected copied settings")
+        };
+        assert_eq!(summary["skipped_modules"], json!(["mqtt"]));
+        let config = dst.v2.registry.load_state();
+        assert_eq!(config.modules["printer"].config["printer_name"], "Office");
+        assert!(config.modules["printer"].enabled && config.modules["deck"].enabled);
+        assert!(!config.modules["mqtt"].enabled);
     }
 
     #[test]
@@ -6326,9 +6494,27 @@ publishes = []
             Err(PushRefusal::OtherComputer(_))
         ));
 
-        // Copying it settles it.
-        adopt::from_keyboard(&win.v2, &kb).unwrap();
-        assert!(win.v2.registry.load_state().modules["mac-clock"].enabled);
+        // Review doesn't reconcile the keyboard. Explicitly skipping the unavailable module
+        // settles it, keeping its settings but not enabling a missing package.
+        let catalog = win.dir.join("fixture-catalog.json");
+        std::fs::write(
+            &catalog,
+            br#"{"name":"Official","description":"fixture","entries":[]}"#,
+        )
+        .unwrap();
+        let copy = |options: &adopt::CopyOptions| {
+            adopt::from_keyboard(&win.v2, &kb, options, catalog.to_str().unwrap()).unwrap()
+        };
+        let adopt::CopyOutcome::Review(plan) = copy(&Default::default()) else {
+            panic!("expected module review")
+        };
+        assert!(win.origin(&kb).from_other_computer);
+        let options = adopt::CopyOptions {
+            setup_id: plan["setup_id"].as_str().map(String::from),
+            skip_modules: vec!["mac-clock".into()],
+        };
+        assert!(matches!(copy(&options), adopt::CopyOutcome::Applied(_)));
+        assert!(!win.v2.registry.load_state().modules["mac-clock"].enabled);
         assert!(!win.origin(&kb).from_other_computer);
 
         // The Mac changes only a shortcut (the module state is the same) and syncs.

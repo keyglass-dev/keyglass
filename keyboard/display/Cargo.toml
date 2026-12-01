@@ -34,3 +34,6 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-client = { version = "0.31", features = ["system", "dlopen"] }
 wayland-protocols = { version = "0.32", features = ["client"] }
+
+[dev-dependencies]
+jiff = "0.2"

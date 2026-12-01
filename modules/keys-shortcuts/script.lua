@@ -1,6 +1,7 @@
 -- A shortcut is a hint about the focused application, never an action. The host already
 -- resolves Studio's packs, custom entries, hidden rows and single-stroke platform bindings.
-local active_pack, connected, platform
+local active_pack, platform
+local connected = false
 local function icon_for(label, hint)
   local s = string.lower(tostring(hint or "") .. " " .. label)
   for _, pair in ipairs({
@@ -44,27 +45,51 @@ local function publish()
   bus.publish("keys/providers/shortcuts", { priority = 30, mode = "replace", rules = rules, when = when }, true)
 end
 
-local function connection(p)
-  connected = type(p) == "table" and p.connected ~= false
-  if type(p) == "table" and type(p.host_platform) == "string" and p.host_platform ~= "" then platform = p.host_platform end
+local function read_platform(p)
+  if type(p) == "table" and type(p.host_platform) == "string" and p.host_platform ~= "" then
+    platform = p.host_platform
+  end
+end
+
+local function legacy_host_connection(p)
+  return type(p) == "table" and p.connected == true
+end
+
+function on_host_connection_changed(value)
+  if connected == value then return end
+  connected = value
+  if not connected then active_pack = nil end
+  publish()
 end
 
 function on_init()
-  local host = bus.get("host/connection")
-  connection(host)
+  local link = bus.get("host/connection")
+  read_platform(link)
+  if host and host.is_connected then
+    connected = host.is_connected()
+  else
+    connected = legacy_host_connection(link)
+  end
   local pack = bus.get("host/app/shortcuts")
-  if type(pack) == "table" and type(pack.overlays) == "table" then active_pack = pack end
+  if connected and type(pack) == "table" and type(pack.overlays) == "table" then active_pack = pack end
   publish()
 end
 
 function on_event(topic, payload)
   if topic == "host/app/shortcuts" then
+    if not connected then return end
     active_pack = type(payload) == "table" and type(payload.overlays) == "table" and payload or nil
   elseif topic == "host/connection" then
-    local prev, os = connected, platform
-    connection(payload)
-    if not connected then active_pack = nil end
-    if prev == connected and os == platform then return end
+    local prev_platform = platform
+    read_platform(payload)
+    if not (host and host.is_connected) then
+      local value = legacy_host_connection(payload)
+      if value ~= connected then
+        on_host_connection_changed(value)
+        return
+      end
+    end
+    if prev_platform == platform then return end
   end
   publish()
 end

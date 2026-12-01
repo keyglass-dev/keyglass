@@ -1,46 +1,39 @@
--- Responsive Digital Clock Widget (`widget-clock`)
--- Follows the host computer's exact time & timezone via retained `host/time` (so even an
--- embedded keyboard without an RTC or local timezone always shows the exact local time & date!).
--- Supports 0.5x (compact time + day), 1x (classic v1 time + full date), and 2x (widescreen + seconds).
+-- Responsive Digital Clock Widget (`widget-clock`). The computer sets the keyboard's
+-- system clock and zone; the display uses that same local clock with or without the computer.
 
-local synced_unix = nil
-local synced_tz_offset = 0
-local synced_os_time = 0
+local read_local_clock = clock and clock.local_time
+local legacy_unix, legacy_offset, legacy_received
 
-local function apply_host_time(p)
-  if type(p) ~= "table" then return end
-  local u = tonumber(p.unix_sec)
-  if u and u > 1000000000 then
-    synced_unix = math.floor(u)
-    synced_tz_offset = math.floor(tonumber(p.tz_offset_sec) or 0)
-    synced_os_time = os.time()
+-- Old displays may cache their local zone at process start. Preserve the previous host-time
+-- fallback if the widget is synced before the display/runtime update is installed.
+local function apply_legacy_time(payload)
+  local unix_sec = type(payload) == "table" and tonumber(payload.unix_sec)
+  if unix_sec and unix_sec > 1000000000 then
+    legacy_unix = math.floor(unix_sec)
+    legacy_offset = math.floor(tonumber(payload.tz_offset_sec) or 0)
+    legacy_received = os.time()
   end
 end
 
 function on_init()
-  apply_host_time(bus.get("host/time"))
+  if not read_local_clock then apply_legacy_time(bus.get("host/time")) end
 end
 
 function on_event(topic, payload)
-  if topic == "host/time" then
-    apply_host_time(payload)
-  end
+  if not read_local_clock and topic == "host/time" then apply_legacy_time(payload) end
 end
 
 local function current_local_time()
-  if synced_unix then
-    local elapsed = math.max(0, os.time() - synced_os_time)
-    local local_ts = synced_unix + synced_tz_offset + elapsed
-    return os.date("!*t", local_ts), local_ts, true
+  local wall_time
+  if read_local_clock then
+    local unix_sec, offset = read_local_clock()
+    wall_time = unix_sec + offset
+  elseif legacy_unix then
+    wall_time = legacy_unix + legacy_offset + math.max(0, os.time() - legacy_received)
   end
-  return os.date("*t"), os.time(), false
-end
-
-local function fmt_date(fmt, ts, is_utc_shifted)
-  if is_utc_shifted then
-    return os.date("!" .. fmt, ts)
-  end
-  return os.date(fmt, ts)
+  if wall_time then return os.date("!*t", wall_time), wall_time, "!" end
+  local now = os.time()
+  return os.date("*t", now), now, ""
 end
 
 function on_render(ctx, stage)
@@ -50,7 +43,7 @@ function on_render(ctx, stage)
 
   local tx, ty, tw, th = sr.x, sr.y, sr.w, sr.h
   local use_24h = module.config().use_24h == true
-  local now, ts, shifted = current_local_time()
+  local now, ts, date_prefix = current_local_time()
   local white = { 1.0, 1.0, 1.0, 0.98 }
   local subtle = { 0.74, 0.80, 0.88, 0.78 }
   local cx = tx + tw * 0.5
@@ -62,7 +55,7 @@ function on_render(ctx, stage)
     local h_val = use_24h and now.hour or ((now.hour % 12 == 0) and 12 or (now.hour % 12))
     local time_s = use_24h and string.format("%02d:%02d", h_val, now.min) or string.format("%d:%02d", h_val, now.min)
     ctx:text(cx, ty + 20, time_s, 46, white, "center")
-    local day_s = string.upper(fmt_date("%a %d", ts, shifted))
+    local day_s = string.upper(os.date(date_prefix .. "%a %d", ts))
     local sub = use_24h and day_s or (day_s .. "  " .. (now.hour >= 12 and "PM" or "AM"))
     ctx:text(cx, ty + 84, sub, 15, subtle, "center")
   elseif tw > 580 then
@@ -78,8 +71,8 @@ function on_render(ctx, stage)
     end
     ctx:rect(tx + tw * 0.60, ty + 18, 1.0, th - 54, { 1, 1, 1, 0.14 })
     local rx = tx + tw * 0.64
-    ctx:text(rx, ty + 30, string.upper(fmt_date("%A", ts, shifted)), 26, white, "left")
-    ctx:text(rx, ty + 68, string.upper(fmt_date("%B %d, %Y", ts, shifted)), 18, subtle, "left")
+    ctx:text(rx, ty + 30, string.upper(os.date(date_prefix .. "%A", ts)), 26, white, "left")
+    ctx:text(rx, ty + 68, string.upper(os.date(date_prefix .. "%B %d, %Y", ts)), 18, subtle, "left")
   else
     -- Classic 1-slot layout: lifted cleanly out of the bottom 15% bezel lip so date stays
     -- crisp whether sitting upright or slouching!
@@ -97,7 +90,7 @@ function on_render(ctx, stage)
       local ampm_x = cx + (#time_s >= 5 and 76 or 58)
       ctx:text(ampm_x, y_time + 40, ampm, 24, subtle, "left")
     end
-    local date_s = string.upper(fmt_date("%A, %b %d, %Y", ts, shifted))
+    local date_s = string.upper(os.date(date_prefix .. "%A, %b %d, %Y", ts))
     ctx:text(cx, ty + 114, date_s, 15, subtle, "center")
   end
 

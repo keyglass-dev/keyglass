@@ -6,7 +6,6 @@ local last_caps = false
 local hw_keymap = nil
 local resolved_keys = nil
 local host_platform = nil
-local host_connected = false
 local active_profile = nil
 local layer_names = {}
 local tap_dances = {} -- zero-based Vial index -> keyboard/tap_dances entry
@@ -75,21 +74,20 @@ local function index_tap_dances(payload)
 end
 
 local function read_host_connection(payload)
-  local was_connected, was_platform = host_connected, host_platform
-  host_connected = type(payload) == "table" and payload.connected == true
+  local was_platform = host_platform
   -- The USB keyboard still sends OS shortcuts when keyglassd is not running. Keep the
   -- last known modifier style unless the user selects one or the next host supplies one.
   if type(payload) == "table" and normalize_os(payload.host_platform) then
     host_platform = payload.host_platform
   end
-  return host_connected ~= was_connected or host_platform ~= was_platform
+  return host_platform ~= was_platform
 end
 
 local function action_label(entry)
-  for _, field in ipairs({ "short_label", "label" }) do
-    local v = entry[field]
-    if type(v) == "string" and v:find("%S") then return v end
-  end
+  -- An explicit empty short label requests art without a caption. Only an omitted short
+  -- label falls back to the action's display name (which is still available in Studio).
+  if type(entry.short_label) == "string" then return entry.short_label end
+  if type(entry.label) == "string" and entry.label:find("%S") then return entry.label end
   -- A legacy slots-only file still knows what is assigned: use the action name, not its QMK index.
   if type(entry.action_id) == "string" then
     local name = entry.action_id:match("[^.:]+$")
@@ -350,7 +348,6 @@ local function rule_from_qmk_keycode(ki, kc, src_layer, lower_default, os_name)
         icon = vec_icon,
         image = img,
         color = col,
-        host_unavailable = act.dispatch == "host" and not host_connected or nil,
       }
     end
     local m = QK_KB_LABELS[idx]

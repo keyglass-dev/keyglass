@@ -109,6 +109,21 @@ pub struct ModulesStateFile {
     pub removed_sources: Vec<RemovedModuleRecord>,
 }
 
+/// Identity and version in a synced module.toml. Reading metadata does not install any files.
+#[derive(Deserialize)]
+pub struct SyncedModuleInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+}
+
+impl SyncedModuleInfo {
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        toml::from_str(std::str::from_utf8(bytes).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())
+    }
+}
+
 /// Where the built-in Keyglass Official catalog lives.
 pub const OFFICIAL_CATALOG_URL: &str =
     "https://keyglass-dev.github.io/keyglass-registry/catalog.json";
