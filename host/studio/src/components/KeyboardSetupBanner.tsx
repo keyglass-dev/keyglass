@@ -37,8 +37,7 @@ export const KeyboardSetupBanner: React.FC<Props> = ({ origin, busy, onCopy, onK
           Synced{when(remote?.synced_at_ms)}
           {modules > 0 ? ` · ${modules} active ${modules === 1 ? "module" : "modules"}` : ""}
           {remote?.bg_media ? ` · background: ${remote.bg_media}` : ""}. This computer is still showing its own setup.
-          Copy the keyboard's to use it here too, or keep this computer's — the next Sync to Keyboard then replaces the
-          keyboard's.
+          Copy the keyboard's to use it here too, or keep this computer's — the next sync then replaces the keyboard's.
         </div>
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>

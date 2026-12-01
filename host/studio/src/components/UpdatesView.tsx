@@ -10,12 +10,14 @@ import { COMPONENT_LABELS, type ComponentStatus } from "../api/updates";
 import { type InstallPreview, v2Client } from "../api/v2Client";
 import type { UpdateCenter } from "../hooks/useUpdateCenter";
 import { ModuleDisclosureReview } from "./ModuleDisclosureReview";
+import { SettingsSectionHeader } from "./SettingsView";
 
 interface Props {
   center: UpdateCenter;
   /** Re-reads the module list after modules were updated. */
   onModulesChanged: () => Promise<void>;
-  onOpenDevice: () => void;
+  /** Opens Settings › Keyboard, where a factory keyboard is converted. */
+  onOpenKeyboardSettings: () => void;
   onOpenStore: () => void;
   openUrl: (url: string) => Promise<void>;
 }
@@ -185,7 +187,10 @@ const componentNote = (c: ComponentStatus): string | null => {
   return c.reason;
 };
 
-const KeyboardCard: React.FC<{ center: UpdateCenter; onOpenDevice: () => void }> = ({ center, onOpenDevice }) => {
+const KeyboardCard: React.FC<{ center: UpdateCenter; onOpenKeyboardSettings: () => void }> = ({
+  center,
+  onOpenKeyboardSettings,
+}) => {
   const kb = center.daemon?.keyboard ?? null;
   const run = center.keyboardRun;
   const running = !!run && !run.done;
@@ -254,10 +259,10 @@ const KeyboardCard: React.FC<{ center: UpdateCenter; onOpenDevice: () => void }>
           {kb.mode === "needsConversion" && (
             <div className="kg-calm-row" style={{ marginTop: 10 }}>
               <span className="kg-muted">
-                This keyboard runs its factory software. Converting it to Keyglass is in Device &amp; About.
+                This keyboard runs its factory software. Converting it to Keyglass is in Settings › Keyboard.
               </span>
-              <button type="button" className="kg-btn-ghost" onClick={onOpenDevice}>
-                Open Device &amp; About
+              <button type="button" className="kg-btn-ghost" onClick={onOpenKeyboardSettings}>
+                Open Keyboard settings
               </button>
             </div>
           )}
@@ -478,37 +483,43 @@ function someCheckFailed(c: UpdateCenter): boolean {
   );
 }
 
-export const UpdatesView: React.FC<Props> = ({ center, onModulesChanged, onOpenDevice, onOpenStore, openUrl }) => (
-  <div className="kg-module-page">
-    <div className="kg-page-header">
-      <div className="kg-page-title-row">
-        <h1>Updates</h1>
-        <span className="kg-pill-subtle">
-          {center.checking
-            ? "Checking…"
-            : center.available.length > 0
-              ? `${center.available.length} available`
-              : someCheckFailed(center)
-                ? "Some checks didn't finish"
-                : center.checkedAt
-                  ? "Everything is up to date"
-                  : "Not checked yet"}
-        </span>
-      </div>
-      <div className="kg-header-actions">
-        <span className="kg-muted">{ago(center.checkedAt)}</span>
-        <button
-          type="button"
-          className="kg-btn-ghost"
-          disabled={center.checking}
-          onClick={() => void center.checkNow()}
-        >
-          {center.checking ? "Checking…" : "Check now"}
-        </button>
-      </div>
-    </div>
+export const UpdatesView: React.FC<Props> = ({
+  center,
+  onModulesChanged,
+  onOpenKeyboardSettings,
+  onOpenStore,
+  openUrl,
+}) => (
+  <>
+    <SettingsSectionHeader
+      title="Updates"
+      subtitle={
+        center.checking
+          ? "Checking…"
+          : center.available.length > 0
+            ? `${center.available.length} available`
+            : someCheckFailed(center)
+              ? "Some checks didn't finish"
+              : center.checkedAt
+                ? "Everything is up to date"
+                : "Not checked yet"
+      }
+      actions={
+        <>
+          <span className="kg-muted">{ago(center.checkedAt)}</span>
+          <button
+            type="button"
+            className="kg-btn-ghost"
+            disabled={center.checking}
+            onClick={() => void center.checkNow()}
+          >
+            {center.checking ? "Checking…" : "Check now"}
+          </button>
+        </>
+      }
+    />
     <StudioCard center={center} openUrl={openUrl} />
-    <KeyboardCard center={center} onOpenDevice={onOpenDevice} />
+    <KeyboardCard center={center} onOpenKeyboardSettings={onOpenKeyboardSettings} />
     <ModulesCard center={center} onModulesChanged={onModulesChanged} onOpenStore={onOpenStore} />
-  </div>
+  </>
 );

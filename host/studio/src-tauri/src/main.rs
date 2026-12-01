@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Manager, State, WindowEvent};
 
+mod app_menu;
 mod daemon_api;
 mod daemon_presence;
 // Each platform uses only the parts for its own service manager.
@@ -780,7 +781,12 @@ async fn shutdown_preview_drain(st: &DesktopState, _max_wait: Duration) {
 
 fn main() {
     let initial_page = navigation::page_from_args(std::env::args().skip(1));
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .menu(app_menu::build)
+        .on_menu_event(|app, event| app_menu::on_menu_event(app, event.id().as_ref()));
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             navigation::on_second_launch(app, args);
         }))

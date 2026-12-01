@@ -2,14 +2,21 @@
 //!
 //! The tray and other launchers start Studio with `--page <name>`. When Studio is already
 //! running, the single-instance plugin hands the arguments to the running instance, which
-//! brings its window forward and switches to the page.
+//! brings its window forward and switches to the page. The macOS app menu's About, Check for
+//! Updates… and Settings… items open their pages the same way (see `app_menu`).
 
 use std::sync::Mutex;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
 
-/// Pages a launcher may ask for.
+/// Pages a launcher may ask for. `settings`, `keyboard`, `actuation`, `updates` and `about` are
+/// Settings sections (`settings` is the one shown last); `check-updates` opens Updates and checks
+/// right away; `firmware` is the Keyboard section.
 pub const PAGES: &[&str] = &[
+    "settings",
+    "keyboard",
+    "about",
+    "check-updates",
     "updates",
     "apps",
     "themes",
@@ -71,14 +78,28 @@ pub fn subscribe_navigation(st: State<'_, NavigationState>, channel: Channel<Str
 
 /// Called with the arguments of a second launch.
 pub fn on_second_launch<R: Runtime>(app: &AppHandle<R>, args: Vec<String>) {
+    show_main_window(app);
+    if let Some(page) = page_from_args(args.iter().skip(1)) {
+        deliver(app, page);
+    }
+}
+
+/// Brings Studio's window forward and switches it to `page`.
+pub fn open_page<R: Runtime>(app: &AppHandle<R>, page: &str) {
+    show_main_window(app);
+    deliver(app, page.to_string());
+}
+
+fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
     }
-    let Some(page) = page_from_args(args.iter().skip(1)) else {
-        return;
-    };
+}
+
+/// Hands `page` to the interface, or keeps it for when the interface asks at startup.
+fn deliver<R: Runtime>(app: &AppHandle<R>, page: String) {
     if let Some(st) = app.try_state::<NavigationState>() {
         let delivered = st
             .listener
@@ -104,6 +125,10 @@ mod tests {
             Some("updates".into())
         );
         assert_eq!(page_from_args(["-x", "--page=apps"]), Some("apps".into()));
+        assert_eq!(
+            page_from_args(["--page", "settings"]),
+            Some("settings".into())
+        );
         assert_eq!(page_from_args(["--page", "nowhere"]), None);
         assert_eq!(page_from_args(["--page"]), None);
         assert_eq!(page_from_args(Vec::<String>::new()), None);

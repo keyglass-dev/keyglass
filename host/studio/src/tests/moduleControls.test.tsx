@@ -96,7 +96,7 @@ it("distinguishes readback from display activation and reports a failed verifica
   await act(async () => {
     render(<App />);
   });
-  const sync = screen.getByRole("button", { name: "Sync to Keyboard" });
+  const sync = screen.getByRole("button", { name: "Sync to keyboard" });
   fireEvent.click(sync);
   await screen.findByText(/verified on keyboard; display activation not confirmed/);
 

@@ -524,7 +524,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
         <div className="danger-zone">
           <span className="danger-label">Advanced Firmware, Recovery &amp; Reset (Caution)</span>
           <p className="muted" style={{ fontSize: 12, margin: "6px 0 0" }}>
-            Regular updates for Keyglass, the keyboard and modules are on the Updates page.
+            Regular updates for Keyglass, the keyboard and modules are in Settings › Updates.
           </p>
           <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 10 }}>
             <button
@@ -631,15 +631,6 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
           </div>
         </div>
         {log && <p className="status-msg">{log}</p>}
-
-        <div className="rail-divider" style={{ margin: "18px 0 12px" }} />
-        <div className="kg-about-disclaimer">
-          <strong>About Keyglass</strong>
-          <p className="muted" style={{ margin: "6px 0 0", fontSize: 12, lineHeight: 1.5 }}>
-            Keyglass is an independent, community-driven open-source modular keyboard software project. It is not
-            affiliated with, endorsed by, sponsored by, or an official product of Flux.
-          </p>
-        </div>
       </div>
     </div>
   );

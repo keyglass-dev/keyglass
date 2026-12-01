@@ -2,162 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "../App";
 import type { NoticeMemory } from "../api/updateCenter";
-import type { KeyboardSetupOrigin, ModuleUpdateInfo, V2ModuleRecord } from "../api/v2Client";
+import type { KeyboardSetupOrigin } from "../api/v2Client";
 import { MockDaemon, type MockDaemon as MockDaemonType, mockHostUpdater, mockServices } from "./mockDaemon";
-
-/** The daemon's v2 routes Studio uses here, answered from plain state the test changes. */
-class V2Fake {
-  usb = "ofv2";
-  modules: V2ModuleRecord[] = [];
-  moduleUpdates: ModuleUpdateInfo[] = [];
-  origin: KeyboardSetupOrigin = { conflict: false, from_other_computer: false, local_host_id: "windows-pc" };
-  /** What `POST /v2/modules/inspect` reports per source. */
-  previews: Record<string, { executable_or_host_changed: boolean; channels_added: string[] } | null> = {};
-  calls: string[] = [];
-  syncBodies: unknown[] = [];
-
-  install() {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string, init?: RequestInit) => {
-        const method = init?.method ?? "GET";
-        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-        if (method !== "GET") this.calls.push(`${method} ${url}`);
-        switch (url) {
-          case "/v2/status":
-            return Response.json({ pid: 1, modules_rev: 1, usb_protocol: this.usb });
-          case "/v2/modules":
-            return Response.json({ modules: this.modules, modules_rev: 1 });
-          case "/v2/modules/updates":
-            return Response.json({ updates: this.moduleUpdates, available_count: 0 });
-          case "/v2/keyboard/sync-check":
-            return Response.json(this.origin);
-          case "/v2/keyboard/keep-local":
-            this.origin = { ...this.origin, conflict: false, from_other_computer: false };
-            return Response.json(this.origin);
-          case "/v2/keyboard/adopt":
-            this.origin = { ...this.origin, conflict: false, from_other_computer: false };
-            return Response.json({ ok: true, enabled_modules: 3, downloaded_media: [], warnings: [] });
-          case "/v2/keyboard/sync":
-            this.syncBodies.push(body);
-            return Response.json({
-              ok: true,
-              uploaded_files: ["/home/root/keyglass/v2/modules_state.json"],
-              uploaded_bytes: 10,
-              skipped_unchanged: 0,
-              persisted_verified: true,
-              runtime_applied: true,
-            });
-          case "/v2/modules/inspect": {
-            const diff = this.previews[body.source];
-            return Response.json({
-              inspect_token: `token-${body.source}`,
-              preview: {
-                disclosure: disclosure(body.source),
-                update_diff: diff
-                  ? {
-                      module_id: body.source,
-                      old_version: "1.0.0",
-                      new_version: "1.1.0",
-                      added_files: [],
-                      removed_files: [],
-                      modified_files: [],
-                      channels_removed: [],
-                      summary_lines: diff.executable_or_host_changed ? ["Now runs a program on this computer"] : [],
-                      ...diff,
-                    }
-                  : null,
-              },
-            });
-          }
-          case "/v2/modules/install":
-            return Response.json({ installed: true, preview: { disclosure: disclosure(body.source) } });
-        }
-        return Response.json({ error: "Not available in this test" }, { status: 404 });
-      }),
-    );
-  }
-}
-
-function disclosure(source: string) {
-  return {
-    module_id: source,
-    name: source,
-    version: "1.1.0",
-    host_requirement: "none",
-    runs_host_process: source.includes("host"),
-    host_entrypoint: source.includes("host") ? "host/run" : null,
-    has_native_binaries: false,
-    has_lua_script: true,
-    has_shaders: false,
-    subscribes: [],
-    publishes: [],
-    total_bytes: 10,
-    files: [],
-    warnings: [],
-    summary_lines: [],
-  };
-}
-
-function installedModule(id: string, name: string, version = "1.0.0"): V2ModuleRecord {
-  return {
-    id,
-    manifest: {
-      id,
-      name,
-      version,
-      description: "",
-      author: "Test",
-      category: "widget",
-      stages: [],
-      host_requirement: "none",
-      slot_capable: false,
-      stackable: true,
-      entrypoints: {},
-      channels: { subscribes: [], publishes: [] },
-      settings: [],
-    },
-    tier: "installed",
-    path: `/modules/${id}`,
-    healthy: true,
-    state: { enabled: false, config: {} },
-  };
-}
-
-function moduleUpdate(id: string, name: string, to: string): ModuleUpdateInfo {
-  return {
-    id,
-    name,
-    current_version: "1.0.0",
-    available_version: to,
-    has_update: true,
-    source: id,
-    list_name: "Official",
-  };
-}
-
-function memory(): NoticeMemory & { keys: string[] } {
-  const m = {
-    keys: [] as string[],
-    told: () => new Set(m.keys),
-    remember: (keys: string[]) => {
-      m.keys = keys;
-    },
-  };
-  return m;
-}
-
-const upToDateKeyboard = () => {
-  const d = new MockDaemon();
-  for (const c of d.status.keyboard.components) {
-    c.installed = "1.0.1";
-    c.latest = "1.0.1";
-    c.state = "upToDate";
-  }
-  d.status.keyboard.plan = null;
-  d.status.host = { installed: "1.0.0", latest: "1.0.0", state: "upToDate", reason: null, notesUrl: null };
-  return d;
-};
+import { installedModule, memory, moduleUpdate, upToDateKeyboard, V2Fake } from "./v2Fake";
 
 let v2: V2Fake;
 
@@ -188,12 +35,19 @@ const newRelease = { available: true, currentVersion: "1.0.0", version: "1.1.0",
 
 const sidebar = () => within(screen.getByRole("complementary", { name: "Keyglass Modules" }));
 
+/** Opens Settings from the sidebar's gear, then one of its sections. */
+async function openSettings(section: string) {
+  fireEvent.click(await sidebar().findByRole("button", { name: /^Settings/ }));
+  const tabs = within(screen.getByRole("navigation", { name: "Settings sections" }));
+  fireEvent.click(tabs.getByRole("button", { name: new RegExp(`^${section}`) }));
+}
+
 it("shows what's installed and what's newest for Keyglass, the keyboard and modules, even when all is current", async () => {
   v2.modules = [installedModule("weather", "Weather")];
   v2.moduleUpdates = [{ ...moduleUpdate("weather", "Weather", "1.0.0"), has_update: false }];
   renderApp(upToDateKeyboard());
 
-  fireEvent.click(await sidebar().findByRole("button", { name: "Updates" }));
+  await openSettings("Updates");
   await screen.findByText("Everything is up to date");
 
   const studio = screen.getByRole("region", { name: "Keyglass on this computer" });
@@ -212,7 +66,7 @@ it("shows what's installed and what's newest for Keyglass, the keyboard and modu
   expect(screen.queryByRole("status", { name: "Updates available" })).toBeNull();
 });
 
-it("announces new updates once, counts them in the sidebar and links to the Updates page", async () => {
+it("announces new updates once, counts them on the Settings gear and links to Settings › Updates", async () => {
   v2.modules = [installedModule("weather", "Weather")];
   v2.moduleUpdates = [moduleUpdate("weather", "Weather", "1.2.0")];
   const mem = memory();
@@ -223,16 +77,17 @@ it("announces new updates once, counts them in the sidebar and links to the Upda
   expect(notice.textContent).toContain("Keyglass 1.1.0");
   expect(notice.textContent).toContain("Keyboard bridge 1.0.1");
   expect(notice.textContent).toContain("Weather 1.2.0");
-  expect(sidebar().getByRole("button", { name: "Updates (4 available)" })).toBeTruthy();
+  expect(sidebar().getByRole("button", { name: "Settings (4 updates available)" })).toBeTruthy();
 
   fireEvent.click(within(notice).getByRole("button", { name: "View updates" }));
   expect(screen.getByRole("heading", { name: "Updates" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Updates (4 available)", current: "page" })).toBeTruthy();
   expect(screen.queryByRole("status", { name: "Updates available" })).toBeNull();
 
   // Opening Studio again with the same versions available: the badge stays, no second notice.
   cleanup();
   renderApp(new MockDaemon(), { memory: mem, hostCheck: async () => newRelease });
-  await sidebar().findByRole("button", { name: "Updates (4 available)" });
+  await sidebar().findByRole("button", { name: "Settings (4 updates available)" });
   expect(screen.queryByRole("status", { name: "Updates available" })).toBeNull();
 
   // A newer Keyglass is announced, on its own.
@@ -262,7 +117,7 @@ it("checks again every few hours while Studio is open", async () => {
 it("updates Keyglass with the desktop updater: download, stop the service, install, restart", async () => {
   const daemon = upToDateKeyboard();
   renderApp(daemon, { hostCheck: async () => newRelease });
-  fireEvent.click(await sidebar().findByRole("button", { name: /^Updates/ }));
+  await openSettings("Updates");
   const studio = screen.getByRole("region", { name: "Keyglass on this computer" });
   await within(studio).findByText(/Latest/);
   await waitFor(() => expect(studio.textContent).toContain("Latest v1.1.0"));
@@ -285,7 +140,7 @@ it("says plainly when the Keyglass update can't be downloaded, and nothing was s
     }),
   });
   render(<App services={mockServices(daemon, { hostUpdater })} updateOptions={{ pollMs: 5, memory: memory() }} />);
-  fireEvent.click(await sidebar().findByRole("button", { name: /^Updates/ }));
+  await openSettings("Updates");
   const studio = screen.getByRole("region", { name: "Keyglass on this computer" });
   fireEvent.click(await within(studio).findByRole("button", { name: "Update Keyglass" }));
   const alert = await within(studio).findByRole("alert");
@@ -297,7 +152,7 @@ it("says plainly when the Keyglass update can't be downloaded, and nothing was s
 it("updates the keyboard through the signed update job and shows its progress", async () => {
   const daemon = new MockDaemon();
   renderApp(daemon);
-  fireEvent.click(await sidebar().findByRole("button", { name: /^Updates/ }));
+  await openSettings("Updates");
   const keyboard = screen.getByRole("region", { name: "Keyboard software" });
   expect(within(keyboard).getByRole("row", { name: "Keyboard bridge" }).textContent).toMatch(/v1\.0\.0.*v1\.0\.1/);
   expect(keyboard.textContent).toContain("Installs Keyboard bridge v1.0.1, Display v1.0.1");
@@ -317,7 +172,7 @@ it("updates the keyboard through the signed update job and shows its progress", 
 it("explains a failed keyboard update", async () => {
   const daemon = new MockDaemon();
   renderApp(daemon);
-  fireEvent.click(await sidebar().findByRole("button", { name: /^Updates/ }));
+  await openSettings("Updates");
   const keyboard = screen.getByRole("region", { name: "Keyboard software" });
   fireEvent.click(within(keyboard).getByRole("button", { name: "Update keyboard" }));
   await within(keyboard).findByText(/step 1 of 2/);
@@ -336,7 +191,7 @@ it("updates modules, asking first only about the update that changes what a modu
     "host-meter": { executable_or_host_changed: true, channels_added: [] },
   };
   renderApp(upToDateKeyboard());
-  fireEvent.click(await sidebar().findByRole("button", { name: /^Updates/ }));
+  await openSettings("Updates");
   const modules = screen.getByRole("region", { name: "Modules" });
   fireEvent.click(await within(modules).findByRole("button", { name: "Update all (2)" }));
 
@@ -393,7 +248,7 @@ it("keeps this computer's setup on request; the next sync replaces the keyboard'
   expect(v2.calls).not.toContain("POST /v2/keyboard/adopt");
   expect(screen.queryByRole("region", { name: /has a setup from/ })).toBeNull();
 
-  fireEvent.click(sidebar().getByRole("button", { name: "Sync to Keyboard" }));
+  fireEvent.click(sidebar().getByRole("button", { name: "Sync to keyboard" }));
   await screen.findByText(/Settings active on keyboard/);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(v2.syncBodies).toEqual([{ force: false }]);
@@ -413,9 +268,9 @@ it("'Not now' hides the offer until the keyboard is connected again, and changes
   await screen.findByRole("region", { name: "This keyboard has a setup from Scott's Mac" }, { timeout: 5000 });
 }, 15_000);
 
-it("Device & About shows the versions up top and no update channel", async () => {
+it("Settings › About shows every version and no update channel", async () => {
   renderApp(new MockDaemon());
-  fireEvent.click(await sidebar().findByRole("button", { name: /Device & About/ }));
+  await openSettings("About");
   const versions = screen.getByRole("region", { name: "Versions" });
   await waitFor(() => expect(versions.textContent).toContain("Background servicev1.0.0"));
   expect(versions.textContent).toContain("Keyglass on this computerv1.0.0");

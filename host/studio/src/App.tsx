@@ -2,25 +2,28 @@ import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "./api/daemonClient";
 import { createDaemonClient } from "./api/daemonClient";
+import { keyboardSyncState } from "./api/keyboardSync";
 import { createStudioServices, type StudioServices } from "./api/services";
 import { type ActiveProfileState, type KeyboardSetupOrigin, type V2ModuleRecord, v2Client } from "./api/v2Client";
+import { AboutSettings } from "./components/AboutSettings";
 import { ActuationPanel } from "./components/ActuationPanel";
 import { CopyFromKeyboardDialog } from "./components/CopyFromKeyboardDialog";
 import { DevicePanel } from "./components/DevicePanel";
 import { HomeView } from "./components/HomeView";
 import { KeyboardSetupBanner } from "./components/KeyboardSetupBanner";
 import type { SurfaceKeyGeom } from "./components/KeyboardSurface";
+import { KeyboardSyncCard, KeyboardSyncControl } from "./components/KeyboardSyncControl";
 import { KeycapsTab } from "./components/KeycapsTab";
 import { ModuleStoreView } from "./components/ModuleStoreView";
 import { ModuleView } from "./components/ModuleView";
 import { hasStudioPage, ModuleIcon, moduleLabel, sidebarModules } from "./components/moduleNav";
 import { ProfilesView } from "./components/ProfilesView";
 import { QmkKeymapView } from "./components/QmkKeymapView";
+import { type SettingsSection, SettingsSectionHeader, SettingsView } from "./components/SettingsView";
 import { ShortcutsProfilesPanel } from "./components/ShortcutsProfilesPanel";
 import { StreamDeckView } from "./components/StreamDeckView";
 import { TopBarDockTab } from "./components/TopBarDockTab";
 import { UpdatesView } from "./components/UpdatesView";
-import { VersionsSummary } from "./components/VersionsSummary";
 import { type UpdateCenterOptions, useUpdateCenter } from "./hooks/useUpdateCenter";
 import type { AssetCatalog, DeviceStatus, KeyglassConfig, PreviewKeyRect } from "./types/keyglass";
 import { isKeyboardConnected, PLACEHOLDER_CONFIG } from "./types/keyglass";
@@ -28,25 +31,41 @@ import { isKeyboardConnected, PLACEHOLDER_CONFIG } from "./types/keyglass";
 export type StudioView =
   | { kind: "home" }
   | { kind: "module"; moduleId: string; focusKey?: number | null; focusProfileId?: string | null }
-  | { kind: "actuation" }
+  /** Manage Modules: install, update, turn on and remove modules. */
   | { kind: "store" }
-  | { kind: "updates" }
-  | { kind: "device" };
+  | { kind: "settings"; section: SettingsSection };
 
-/** The view a launcher's `--page` asks for (see `src-tauri/src/navigation.rs`). */
-function viewForPage(page: string): StudioView | null {
+/**
+ * What a launcher's `--page` or an app-menu item asks for (see `src-tauri/src/navigation.rs`).
+ * `settings` is Settings at the section last shown; `check-updates` also checks right away.
+ */
+interface PageRequest {
+  /** `"settings"`: Settings at the section shown last. */
+  view: StudioView | "settings";
+  checkUpdates?: boolean;
+}
+
+function pageRequest(page: string): PageRequest | null {
+  const settings = (section: SettingsSection): PageRequest => ({ view: { kind: "settings", section } });
   switch (page) {
+    case "settings":
+      return { view: "settings" };
     case "updates":
-      return { kind: "updates" };
+      return settings("updates");
+    case "check-updates":
+      return { ...settings("updates"), checkUpdates: true };
+    case "about":
+      return settings("about");
+    case "keyboard":
     case "firmware":
-      return { kind: "device" };
+      return settings("keyboard");
     case "actuation":
-      return { kind: "actuation" };
+      return settings("actuation");
     case "keymap":
-      return { kind: "module", moduleId: "keys-keymap" };
+      return { view: { kind: "module", moduleId: "keys-keymap" } };
     case "profiles":
     case "named_profiles":
-      return { kind: "module", moduleId: "profiles" };
+      return { view: { kind: "module", moduleId: "profiles" } };
     default:
       return null;
   }
@@ -268,46 +287,84 @@ export const App: React.FC<AppProps> = ({
   const updates = useUpdateCenter(services, modules, updateOptions);
   const refreshUpdates = updates.refresh;
   const dismissUpdateNotice = updates.dismissNotice;
-  const viewingUpdates = view.kind === "updates";
+  const checkUpdatesNow = updates.checkNow;
+  const viewingUpdates = view.kind === "settings" && view.section === "updates";
   useEffect(() => {
     if (viewingUpdates) dismissUpdateNotice();
   }, [viewingUpdates, dismissUpdateNotice]);
 
+  // Settings opens at the section shown last, like a desktop app's Settings window.
+  const lastSettingsRef = useRef<SettingsSection>("keyboard");
+  const shownSection = view.kind === "settings" ? view.section : null;
+  useEffect(() => {
+    if (shownSection) lastSettingsRef.current = shownSection;
+  }, [shownSection]);
+  const openSettings = useCallback((section?: SettingsSection) => {
+    setView({ kind: "settings", section: section ?? lastSettingsRef.current });
+  }, []);
+
+  // The tray's `--page`, a second launch and the macOS app menu (About, Check for Updates…,
+  // Settings…) all arrive here.
+  const handlePage = useCallback(
+    (page: string) => {
+      const req = pageRequest(page);
+      if (!req) return;
+      if (req.view === "settings") openSettings();
+      else setView(req.view);
+      if (req.checkUpdates) void checkUpdatesNow();
+    },
+    [openSettings, checkUpdatesNow],
+  );
+
   useEffect(() => {
     let alive = true;
     void services.navigation.initialPage().then((p) => {
-      const v = p ? viewForPage(p) : null;
-      if (alive && v) setView(v);
+      if (alive && p) handlePage(p);
     });
-    const off = services.navigation.subscribe((p) => {
-      const v = viewForPage(p);
-      if (v) setView(v);
-    });
+    const off = services.navigation.subscribe(handlePage);
     return () => {
       alive = false;
       off();
     };
-  }, [services]);
+  }, [services, handlePage]);
 
-  // When the keyboard connects (or Studio opens with it connected), find out whether it holds a
-  // setup another computer synced that this one hasn't caught up with.
-  const [setupOrigin, setSetupOrigin] = useState<KeyboardSetupOrigin | null>(null);
-  const dismissedSetupRef = useRef<string | null>(null);
+  // Cmd+, (Ctrl+, elsewhere) opens Settings, as in most desktop apps. On macOS the app menu's
+  // Settings… item carries the same shortcut; opening Settings twice is harmless.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "," && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        openSettings();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openSettings]);
+
+  // When the keyboard connects (or Studio opens with it connected), find out whose setup it holds:
+  // the sidebar's sync status shows it, and the banner offers a setup another computer synced that
+  // this one hasn't caught up with (until "Not now" for that setup).
+  const [syncOrigin, setSyncOrigin] = useState<KeyboardSetupOrigin | null>(null);
+  const [dismissedSetup, setDismissedSetup] = useState<string | null>(null);
   const checkSetupOrigin = useCallback(async (): Promise<boolean> => {
     try {
-      const o = await v2Client.checkKeyboardSync();
-      const fromOther = o.from_other_computer ?? o.conflict;
-      setSetupOrigin(fromOther && setupSignature(o) !== dismissedSetupRef.current ? o : null);
+      setSyncOrigin(await v2Client.checkKeyboardSync());
       return true;
     } catch {
       return false;
     }
   }, []);
+  const setupOrigin =
+    syncOrigin &&
+    (syncOrigin.from_other_computer ?? syncOrigin.conflict) &&
+    setupSignature(syncOrigin) !== dismissedSetup
+      ? syncOrigin
+      : null;
 
   useEffect(() => {
     if (!keyboardConnected) {
-      setSetupOrigin(null);
-      dismissedSetupRef.current = null;
+      setSyncOrigin(null);
+      setDismissedSetup(null);
       return;
     }
     void refreshUpdates();
@@ -328,9 +385,8 @@ export const App: React.FC<AppProps> = ({
 
   const handleKeepLocalSetup = async () => {
     try {
-      const o = await v2Client.keepLocalSetup();
-      setSetupOrigin((o.from_other_computer ?? o.conflict) ? o : null);
-      setToastMsg("Keeping this computer's setup. The next Sync to Keyboard replaces the one on the keyboard.");
+      setSyncOrigin(await v2Client.keepLocalSetup());
+      setToastMsg("Keeping this computer's setup. The next sync replaces the one on the keyboard.");
     } catch (err) {
       setToastMsg(err instanceof Error ? err.message : String(err));
     }
@@ -426,6 +482,8 @@ export const App: React.FC<AppProps> = ({
     }
     await runKeyboardPush(false);
   };
+
+  const syncState = keyboardSyncState(keyboardConnected, syncOrigin);
 
   // The sidebar lists only the modules the person has turned on.
   const navModules = useMemo(() => sidebarModules(modules), [modules]);
@@ -638,65 +696,32 @@ export const App: React.FC<AppProps> = ({
                 </div>
               );
             })()}
+          <KeyboardSyncControl
+            state={syncState}
+            busy={syncing}
+            onSync={() => void handleSyncToKeyboard()}
+            onCopy={() => setConfirmCopyFromKeyboard(true)}
+          />
           <button
             type="button"
-            className={`kg-nav-item ${view.kind === "store" ? "is-active" : ""}`}
-            onClick={() => setView({ kind: "store" })}
+            className={`kg-nav-item ${view.kind === "settings" ? "is-active" : ""}`}
+            onClick={() => openSettings()}
+            title={`Keyboard, Hall actuation, updates and about (${platform === "macos" ? "⌘," : "Ctrl+,"})`}
+            aria-label={
+              updates.available.length > 0
+                ? `Settings (${updates.available.length} ${updates.available.length === 1 ? "update" : "updates"} available)`
+                : "Settings"
+            }
           >
             <span className="kg-nav-glyph" aria-hidden="true">
-              ⊞
+              ⚙
             </span>
-            <span className="kg-nav-label">Manage Modules</span>
-          </button>
-          <button type="button" className="kg-nav-item" disabled={syncing} onClick={() => void handleSyncToKeyboard()}>
-            <span className="kg-nav-glyph" aria-hidden="true">
-              ↻
-            </span>
-            <span className="kg-nav-label">{syncing ? "Syncing…" : "Sync to Keyboard"}</span>
-          </button>
-          <button
-            type="button"
-            className="kg-nav-item"
-            disabled={syncing}
-            title="Replace this computer's setup with the one on the keyboard (asks first)"
-            onClick={() => setConfirmCopyFromKeyboard(true)}
-          >
-            <span className="kg-nav-glyph" aria-hidden="true">
-              ⤓
-            </span>
-            <span className="kg-nav-label">Copy from Keyboard</span>
-          </button>
-          <button
-            type="button"
-            className={`kg-nav-item ${view.kind === "actuation" ? "is-active" : ""}`}
-            onClick={() => setView({ kind: "actuation" })}
-          >
-            <span className="kg-nav-glyph">∿</span>
-            <span className="kg-nav-label">Hall Actuation</span>
-          </button>
-          <button
-            type="button"
-            className={`kg-nav-item ${view.kind === "updates" ? "is-active" : ""}`}
-            onClick={() => setView({ kind: "updates" })}
-            aria-label={updates.available.length > 0 ? `Updates (${updates.available.length} available)` : "Updates"}
-          >
-            <span className="kg-nav-glyph" aria-hidden="true">
-              ⇪
-            </span>
-            <span className="kg-nav-label">Updates</span>
+            <span className="kg-nav-label">Settings</span>
             {updates.available.length > 0 && (
               <span className="kg-nav-badge" aria-hidden="true">
                 {updates.available.length}
               </span>
             )}
-          </button>
-          <button
-            type="button"
-            className={`kg-nav-item ${view.kind === "device" ? "is-active" : ""}`}
-            onClick={() => setView({ kind: "device" })}
-          >
-            <span className="kg-nav-glyph">⚙</span>
-            <span className="kg-nav-label">Device &amp; About</span>
           </button>
         </div>
       </aside>
@@ -715,20 +740,7 @@ export const App: React.FC<AppProps> = ({
             busy={syncing}
             onCopy={() => void handleAdoptFromKeyboard()}
             onKeep={() => void handleKeepLocalSetup()}
-            onNotNow={() => {
-              dismissedSetupRef.current = setupSignature(setupOrigin);
-              setSetupOrigin(null);
-            }}
-          />
-        )}
-
-        {view.kind === "updates" && (
-          <UpdatesView
-            center={updates}
-            onModulesChanged={refreshModules}
-            onOpenDevice={() => setView({ kind: "device" })}
-            onOpenStore={() => setView({ kind: "store" })}
-            openUrl={(url) => services.updates.openUrl(url)}
+            onNotNow={() => setDismissedSetup(setupSignature(setupOrigin))}
           />
         )}
 
@@ -838,50 +850,68 @@ export const App: React.FC<AppProps> = ({
           <ModuleStoreView modules={modules} onUpdated={refreshModules} onOpenModule={(id) => openModule(id)} />
         )}
 
-        {view.kind === "actuation" && (
-          <div className="kg-module-page">
-            <div className="kg-page-header">
-              <div className="kg-page-title-row">
-                <h1>Hall Actuation</h1>
-                <span className="kg-pill-subtle">Hardware · Magnetic Travel</span>
-              </div>
-            </div>
-            <ActuationPanel
-              config={config}
-              previewRects={previewRects}
-              selectedKeyIndex={selectedKeyIndex}
-              keymapBlocked={false}
-              onSelectKey={setSelectedKeyIndex}
-              onChangeActuation={(actuationModes) => void pushConfigPatch({ actuationModes })}
-              onApplyConfigEdit={(patch) => void pushConfigPatch(patch)}
-            />
-          </div>
-        )}
-
-        {view.kind === "device" && (
-          <div className="kg-module-page">
-            <div className="kg-page-header">
-              <div className="kg-page-title-row">
-                <h1>Device &amp; About</h1>
-                <span className="kg-pill-subtle">Keyglass · Hardware &amp; Optical Calibration</span>
-              </div>
-            </div>
-            <VersionsSummary center={updates} onOpenUpdates={() => setView({ kind: "updates" })} />
-            <DevicePanel
-              client={client}
-              updatesClient={services.updates}
-              onKeyboardSoftwareChanged={() => void updates.refresh()}
-              platform={platform}
-              status={status}
-              settings={config.settings}
-              onChangeSettings={(settings) => void pushConfigPatch({ settings })}
-              onRestoreDefaults={() => void client.getDefaultConfig().then((d) => setConfig(d))}
-            />
-          </div>
+        {view.kind === "settings" && (
+          <SettingsView
+            section={view.section}
+            onSection={(section) => setView({ kind: "settings", section })}
+            updateCount={updates.available.length}
+          >
+            {view.section === "keyboard" && (
+              <>
+                <SettingsSectionHeader title="Keyboard" subtitle="Hardware, display, backup & recovery" />
+                <KeyboardSyncCard
+                  state={syncState}
+                  busy={syncing}
+                  onSync={() => void handleSyncToKeyboard()}
+                  onCopy={() => setConfirmCopyFromKeyboard(true)}
+                />
+                <DevicePanel
+                  client={client}
+                  updatesClient={services.updates}
+                  onKeyboardSoftwareChanged={() => void updates.refresh()}
+                  platform={platform}
+                  status={status}
+                  settings={config.settings}
+                  onChangeSettings={(settings) => void pushConfigPatch({ settings })}
+                  onRestoreDefaults={() => void client.getDefaultConfig().then((d) => setConfig(d))}
+                />
+              </>
+            )}
+            {view.section === "actuation" && (
+              <>
+                <SettingsSectionHeader title="Hall Actuation" subtitle="How far each key travels before it acts" />
+                <ActuationPanel
+                  config={config}
+                  previewRects={previewRects}
+                  selectedKeyIndex={selectedKeyIndex}
+                  keymapBlocked={false}
+                  onSelectKey={setSelectedKeyIndex}
+                  onChangeActuation={(actuationModes) => void pushConfigPatch({ actuationModes })}
+                  onApplyConfigEdit={(patch) => void pushConfigPatch(patch)}
+                />
+              </>
+            )}
+            {view.section === "updates" && (
+              <UpdatesView
+                center={updates}
+                onModulesChanged={refreshModules}
+                onOpenKeyboardSettings={() => openSettings("keyboard")}
+                onOpenStore={() => setView({ kind: "store" })}
+                openUrl={(url) => services.updates.openUrl(url)}
+              />
+            )}
+            {view.section === "about" && (
+              <AboutSettings
+                center={updates}
+                onOpenUpdates={() => openSettings("updates")}
+                openUrl={(url) => services.updates.openUrl(url)}
+              />
+            )}
+          </SettingsView>
         )}
       </main>
 
-      {updates.notice && updates.notice.length > 0 && view.kind !== "updates" && (
+      {updates.notice && updates.notice.length > 0 && !viewingUpdates && (
         <div className="kg-update-notice" role="status" aria-label="Updates available">
           <div style={{ flex: 1 }}>
             <div className="kg-row-title">
@@ -898,7 +928,7 @@ export const App: React.FC<AppProps> = ({
             className="kg-btn-primary"
             onClick={() => {
               updates.dismissNotice();
-              setView({ kind: "updates" });
+              openSettings("updates");
             }}
           >
             View updates
