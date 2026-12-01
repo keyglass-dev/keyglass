@@ -1,6 +1,6 @@
 id = "keys-renderer"
 name = "Key Legends & Icons Renderer"
-version = "2.3.0"
+version = "2.3.1"
 description = "Draws key faces from keys/providers/# rules at each key’s parallax-corrected position; responds to modifier, layer, app and bus conditions"
 author = "Keyglass"
 category = "effect"
@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/keys-renderer"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "v2.3.0: Resolve binding selectors on the active layer and image references through the local asset library. Fix time ranges and false or nonnumeric bus conditions. Retains the vector padlock and UTF-8 label fitting."
+changelog = "Key images (module and media icons) show again on keyboards whose display software predates module.resolve_asset."
 
 maturity = "stable"
 

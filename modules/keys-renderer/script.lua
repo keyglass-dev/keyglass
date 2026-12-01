@@ -154,6 +154,19 @@ local function publish_layout_regions()
   end
 end
 
+-- Keyboard display runtimes before 2.0.0-beta.2 have no module.resolve_asset, but this module
+-- can be synced to them before the keyboard itself is updated. There, modules live side by side
+-- under one folder and media under /home/root/keyglass/media.
+local function legacy_keyboard_asset(ref)
+  if string.sub(ref, 1, 9) == "module://" then
+    local parent = module.dir():gsub("\\", "/"):gsub("/[^/]+$", "")
+    return parent .. "/" .. string.sub(ref, 10)
+  elseif string.sub(ref, 1, 8) == "media://" then
+    return "/home/root/keyglass/media/" .. string.sub(ref, 9)
+  end
+  return nil
+end
+
 function on_init()
   geom = keyboard.layout()
   local km = bus.get("keyboard/keymap")
@@ -1368,8 +1381,11 @@ function on_render(ctx, stage)
 
       local img_path = rule.image
       if type(img_path) == "string" and img_path:find("://", 1, true) then
-        -- Older display runtimes may not have a resolver yet. Keep the caption in that case.
-        img_path = module.resolve_asset and module.resolve_asset(img_path) or nil
+        if module.resolve_asset then
+          img_path = module.resolve_asset(img_path)
+        else
+          img_path = legacy_keyboard_asset(img_path)
+        end
       end
       local has_img = type(img_path) == "string" and #img_path > 0
       local has_icon = type(rule.icon) == "string" and #rule.icon > 0

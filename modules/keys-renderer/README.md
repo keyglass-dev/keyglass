@@ -1,6 +1,6 @@
 # Key Legends & Icons Renderer
 
-`v2.3.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.3.1` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![Key Legends & Icons Renderer preview](preview.png)
 
