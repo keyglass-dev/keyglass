@@ -615,7 +615,7 @@ jobs:
             --arg component host \
             --arg version "$VER" \
             --arg channel "$CH" \
-            --arg tag "host-v${VER}" \
+            --arg tag "$TAG" \
             --arg source_date_epoch "$EPOCH" \
             --arg release_url "$RELEASE_URL" \
             --arg notes_url "$NOTES_URL" \
@@ -685,3 +685,20 @@ jobs:
           TAG: ${{ needs.validate.outputs.tag }}
         run: |
           gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false
+      - name: Check that every download the index and feeds point at exists
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          PAGES_URL: ${{ needs.validate.outputs.pages_url }}
+        run: |
+          # Installed copies download from these URLs; a wrong tag or path is a 404 for every
+          # user. Give Pages and the release CDN a moment, then check each one.
+          sleep 30
+          feed="$(curl -fsSL "${PAGES_URL}/updates/stable/latest.json" | jq -r '.platforms[].url')"
+          index="$(curl -fsSL "${PAGES_URL}/index.json" | jq -r --arg v "${TAG#v}" '.releases[][] | select(.version == $v) | .artifacts[].url')"
+          bad=0
+          for u in $(printf '%s\n%s\n' "$feed" "$index" | sort -u); do
+            code="$(curl -sIL -o /dev/null -w '%{http_code}' "$u")"
+            echo "$code $u"
+            [ "$code" = 200 ] || bad=1
+          done
+          [ "$bad" = 0 ] || { echo "::error::Some published download URLs don't resolve"; exit 1; }
