@@ -249,7 +249,7 @@ fn only_host_actions_dim_and_keep_their_icon_and_caption_without_a_connection() 
             .iter()
             .find_map(|cmd| match cmd {
                 DrawCommand::Image { path, tint, .. }
-                    if path.ends_with("keys-keymap/preview.png") =>
+                    if path.replace('\\', "/").ends_with("keys-keymap/preview.png") =>
                 {
                     Some(tint[3])
                 }

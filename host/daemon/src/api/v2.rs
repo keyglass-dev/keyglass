@@ -6059,8 +6059,13 @@ mod sync_tests {
 
         // Any change to this computer's setup makes a sync worthwhile again.
         let mut state = v2.registry.load_state();
-        let first = state.modules.keys().next().cloned().expect("a module");
-        state.modules.get_mut(&first).unwrap().enabled ^= true;
+        state.modules.insert(
+            "a-module-turned-on-later".into(),
+            keyglass_modules::ModuleInstanceState {
+                enabled: true,
+                ..Default::default()
+            },
+        );
         v2.registry.save_state(&state).unwrap();
         assert_ne!(
             local_setup_digest(&v2, &host).as_deref(),
