@@ -154,7 +154,7 @@ local function publish_layout_regions()
   end
 end
 
--- Keyboard display runtimes before 2.0.0-beta.2 have no module.resolve_asset, but this module
+-- Keyboard display runtimes before 2.0.0 have no module.resolve_asset, but this module
 -- can be synced to them before the keyboard itself is updated. There, modules live side by side
 -- under one folder and media under /home/root/keyglass/media.
 local function legacy_keyboard_asset(ref)
