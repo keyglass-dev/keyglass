@@ -125,6 +125,15 @@ impl KeyboardView {
         if !(self.bridge_connected && self.firmware_connected) {
             return ViewMode::Disconnected;
         }
+        // A component that reported nothing (e.g. read before its USB session was up) says
+        // nothing about which software it runs; don't offer a conversion on that basis.
+        if self
+            .components
+            .iter()
+            .any(|c| matches!(&c.identity, Identity::Unknown(r) if r.is_empty()))
+        {
+            return ViewMode::Disconnected;
+        }
         if self
             .components
             .iter()

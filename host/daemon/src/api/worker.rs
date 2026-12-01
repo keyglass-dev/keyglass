@@ -139,6 +139,11 @@ pub struct FirmwareSync {
 }
 
 impl FirmwareSync {
+    /// The attachment this state was last applied to.
+    pub(super) fn session(&self) -> Option<FirmwareSession> {
+        self.session
+    }
+
     pub(super) fn reconcile(
         &mut self,
         v2: &super::v2::V2State,
@@ -1918,7 +1923,16 @@ pub fn reconcile_tick_with_state(
         wstate.last_live_sent_at = None;
         wstate.clock_sync = None;
     }
+    // A keyboard (re)attaching, or its bridge session coming up, means its versions may have
+    // changed or only now be readable: refresh what Updates shows instead of waiting hours for
+    // the next scheduled check.
+    let attached_anew = session.is_some() && wstate.firmware_sync.session() != session;
     wstate.firmware_sync.reconcile(&state.v2, device, session);
+    if attached_anew {
+        if let Some(updates) = state.updates() {
+            std::thread::spawn(move || updates.refresh_keyboard());
+        }
+    }
     // The bridge leaves the keyboard's clock to the host.
     if has_bridge
         && state
