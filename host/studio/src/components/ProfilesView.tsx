@@ -8,6 +8,7 @@ import {
   type V2ModuleRecord,
   v2Client,
 } from "../api/v2Client";
+import { useNotify } from "./Notifications";
 import { ListSettingEditor } from "./settings/ListSettingEditor";
 
 interface ProfilesViewProps {
@@ -78,7 +79,8 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
   const [activeMatch, setActiveMatch] = useState<ProfileMatchDiagnostics | null>(null);
   const [selectedId, setSelectedId] = useState<string>(initialSelectedId || "default");
   const [overrideModId, setOverrideModId] = useState<string>("bg-media");
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const notify = useNotify();
+  const [refreshFailed, setRefreshFailed] = useState(false);
 
   useEffect(() => {
     if (initialSelectedId) setSelectedId(initialSelectedId);
@@ -112,8 +114,9 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
         setHost(res.host);
         setHostNameDraft((prev) => (prev ? prev : res.host.host_name));
       }
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      setRefreshFailed(false);
+    } catch {
+      setRefreshFailed(true);
     }
   }, []);
 
@@ -128,11 +131,11 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
     setProfiles(nextProfiles);
     try {
       await v2Client.putProfiles(nextManual, nextProfiles);
-      if (note) setStatusMsg(note);
+      if (note) notify({ kind: "success", title: note });
       await loadAll();
       onActiveChanged?.();
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+    } catch {
+      notify({ kind: "error", title: "Couldn’t save your profiles." });
     }
   };
 
@@ -142,9 +145,9 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
       const next = { ...host, host_name: hostNameDraft.trim() };
       await v2Client.putHostIdentity(next);
       setHost(next);
-      setStatusMsg(`Computer name saved as "${next.host_name}" (${next.os}).`);
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({ kind: "success", title: `Computer name saved as "${next.host_name}" (${next.os}).` });
+    } catch {
+      notify({ kind: "error", title: "Couldn’t save this computer’s name." });
     }
   };
 
@@ -234,9 +237,12 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
       setManualId(pid);
       await loadAll();
       onActiveChanged?.();
-      setStatusMsg(pid ? `Pinned profile "${pid}" manually.` : "Returned to automatic profile matching.");
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({
+        kind: "success",
+        title: pid ? `Pinned profile "${pid}" manually.` : "Returned to automatic profile matching.",
+      });
+    } catch {
+      notify({ kind: "error", title: "Couldn’t switch profiles." });
     }
   };
 
@@ -287,6 +293,11 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
         </div>
       </div>
 
+      {refreshFailed && (
+        <p role="status" className="kg-muted">
+          Couldn’t refresh profiles. Trying again…
+        </p>
+      )}
       {/* Live Resolved Overlay Stack Card (Left-to-Right: Shared -> OS -> Computer -> App) */}
       {active && (
         <div
@@ -969,8 +980,6 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
           </div>
         )}
       </div>
-
-      {statusMsg && <div className="kg-muted">{statusMsg}</div>}
     </div>
   );
 };

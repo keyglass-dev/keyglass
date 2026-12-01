@@ -1,6 +1,7 @@
 import type React from "react";
 import { useCallback, useEffect, useState } from "react";
 import { type StreamDeckButton, type StreamDeckPluginInfo, v2Client } from "../api/v2Client";
+import { useNotify } from "./Notifications";
 
 interface StreamDeckViewProps {
   pickFile?: (title: string, extensions?: string[]) => Promise<string | null>;
@@ -66,7 +67,8 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({ pickFile, pickFo
   const [piUrl, setPiUrl] = useState<string | null>(null);
   const [selectedBtnId, setSelectedBtnId] = useState<string | null>(null);
   const [boundByBtnId, setBoundByBtnId] = useState<Record<string, { keyIndex: number; layer: number }>>({});
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const notify = useNotify();
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [importing, setImporting] = useState(false);
 
   const loadState = useCallback(async () => {
@@ -100,8 +102,9 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({ pickFile, pickFo
         });
         setBoundByBtnId(map);
       }
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      setRefreshFailed(false);
+    } catch {
+      setRefreshFailed(true);
     }
   }, []);
 
@@ -118,9 +121,9 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({ pickFile, pickFo
       // Sync updated QMK customKeycodes to firmware so the new button shows up immediately in QMK Keymap!
       await v2Client.vialSyncActions().catch(() => {});
       await loadState();
-      if (note) setStatusMsg(note);
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      if (note) notify({ kind: "success", title: note });
+    } catch {
+      notify({ kind: "error", title: "Couldn’t save the Stream Deck buttons." });
     }
   };
 
@@ -129,13 +132,13 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({ pickFile, pickFo
     const p = await pickFile("Select Elgato .streamDeckPlugin Archive", ["streamDeckPlugin", "zip"]);
     if (!p) return;
     setImporting(true);
-    setStatusMsg(null);
+
     try {
       const res = await v2Client.importStreamDeckPlugin(p);
       await loadState();
-      setStatusMsg(`Imported .sdPlugin "${res.plugin?.name ?? p}"!`);
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({ kind: "success", title: `Imported plugin "${res.plugin?.name ?? p}"!` });
+    } catch {
+      notify({ kind: "error", title: "Couldn’t import the Stream Deck plugin." });
     } finally {
       setImporting(false);
     }
@@ -145,13 +148,13 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({ pickFile, pickFo
     const p = folderPath ?? (pickFolder ? await pickFolder("Select .sdPlugin Folder") : null);
     if (!p) return;
     setImporting(true);
-    setStatusMsg(null);
+
     try {
       const res = await v2Client.importStreamDeckPlugin(p);
       await loadState();
-      setStatusMsg(`Imported .sdPlugin "${res.plugin?.name ?? p}"!`);
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({ kind: "success", title: `Imported plugin "${res.plugin?.name ?? p}"!` });
+    } catch {
+      notify({ kind: "error", title: "Couldn’t import the Stream Deck plugin." });
     } finally {
       setImporting(false);
     }
@@ -201,8 +204,8 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({ pickFile, pickFo
       const res = await v2Client.importMediaFile(p);
       updateButton(btn.id, { icon_media: res.name });
       await v2Client.syncToKeyboard().catch(() => {});
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+    } catch {
+      notify({ kind: "error", title: "Couldn’t import the button image." });
     }
   };
 
@@ -211,7 +214,7 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({ pickFile, pickFo
     window.setTimeout(() => {
       void v2Client.publishBus("modules/streamdeck/key", { button_id: btn.id, pressed: false }, false);
     }, 150);
-    setStatusMsg(`Sent keyDown/keyUp for "${btn.title}".`);
+    notify({ kind: "success", title: `Tested "${btn.title}".` });
   };
 
   const selected = buttons.find((b) => b.id === selectedBtnId) ?? buttons[0] ?? null;
@@ -243,6 +246,11 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({ pickFile, pickFo
 
   return (
     <div className="kg-module-page">
+      {refreshFailed && (
+        <p role="status" className="kg-muted">
+          Couldn’t refresh Stream Deck buttons. Trying again…
+        </p>
+      )}
       <div className="kg-page-header">
         <div className="kg-page-title-row">
           <h1>Stream Deck</h1>
@@ -617,8 +625,6 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({ pickFile, pickFo
           ))}
         </div>
       </div>
-
-      {statusMsg && <div className="kg-muted">{statusMsg}</div>}
     </div>
   );
 };

@@ -24,6 +24,7 @@ import { TapHoldEditor } from "./keymap/TapHoldEditor";
 import { TappingSettingsPanel } from "./keymap/TappingSettingsPanel";
 import { QSID_TAPPING_TERM, tapHoldBehaviorFor, useTappingSettings } from "./keymap/tappingSettings";
 import { useTapDances } from "./keymap/useTapDances";
+import { useNotify } from "./Notifications";
 
 interface QmkKeymapViewProps {
   keys: SurfaceKeyGeom[];
@@ -127,7 +128,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
   const surfaceBoxRef = useRef<HTMLDivElement | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [fillingQwerty, setFillingQwerty] = useState(false);
-  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const notify = useNotify();
   const [syncingActions, setSyncingActions] = useState(false);
   const [showTapping, setShowTapping] = useState(false);
   const [tapDanceFocus, setTapDanceFocus] = useState<number | null>(null);
@@ -206,10 +207,13 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
     setLayerNames(next);
     try {
       await v2Client.putLayerNames(next);
-      setStatusNote(trimmed ? `Renamed Layer ${idx} to "${trimmed}".` : `Cleared custom name for Layer ${idx}.`);
+      notify({
+        kind: "success",
+        title: trimmed ? `Renamed Layer ${idx} to "${trimmed}".` : `Cleared custom name for Layer ${idx}.`,
+      });
       onSynced?.();
-    } catch (err) {
-      setStatusNote(err instanceof Error ? err.message : String(err));
+    } catch {
+      notify({ kind: "error", title: "Couldn’t rename the layer." });
     }
   };
 
@@ -222,14 +226,15 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
       await v2Client.putProfiles(manualProfileId, nextProfiles);
       await loadProfiles();
       const pName = profiles.find((p) => p.id === profileId)?.name ?? profileId;
-      setStatusNote(
-        assignToActiveLayer
+      notify({
+        kind: "success",
+        title: assignToActiveLayer
           ? `Set Layer ${activeLayer} as the default layer for "${pName}".`
           : `Cleared default layer override on "${pName}".`,
-      );
+      });
       onSynced?.();
-    } catch (err) {
-      setStatusNote(err instanceof Error ? err.message : String(err));
+    } catch {
+      notify({ kind: "error", title: "Couldn’t change this profile’s default layer." });
     }
   };
 
@@ -241,8 +246,8 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
       const nextCfg = { ...(mod.state.config ?? {}), ...patch };
       await v2Client.updateModuleState("keys-keymap", { enabled: mod.state.enabled, config: nextCfg });
       onSynced?.();
-    } catch (err) {
-      setStatusNote(err instanceof Error ? err.message : String(err));
+    } catch {
+      notify({ kind: "error", title: "Couldn’t save the layer badge." });
     }
   };
 
@@ -259,7 +264,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
 
   const handleFillPlainQwerty = async () => {
     if (!connected) {
-      setStatusNote("Connect your keyboard via USB to write Layer keycodes.");
+      notify({ kind: "warning", title: "Connect your keyboard to change this layer." });
       return;
     }
     if (
@@ -270,7 +275,6 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
       return;
     }
     setFillingQwerty(true);
-    setStatusNote(`Writing ${PLAIN_QWERTY_LETTERS.length} plain QWERTY keys to Layer ${activeLayer}…`);
     try {
       for (const [r, c, kc] of PLAIN_QWERTY_LETTERS) {
         await vialSetKeycode(activeLayer, r, c, kc);
@@ -282,10 +286,10 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
         }
         return next;
       });
-      setStatusNote(`Filled Layer ${activeLayer} with plain QWERTY (no mod-taps/layer-taps).`);
+      notify({ kind: "success", title: `Filled Layer ${activeLayer} with QWERTY letters.` });
       onSynced?.();
-    } catch (err) {
-      setStatusNote(err instanceof Error ? err.message : String(err));
+    } catch {
+      notify({ kind: "error", title: "Couldn’t finish filling the layer with QWERTY keys." });
     } finally {
       setFillingQwerty(false);
     }
@@ -329,11 +333,11 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
       const res = await vialReadAllLayers(MATRIX_ROWS, MATRIX_COLS);
       setLayerCount(res.layerCount);
       setKeymaps(res.keymaps);
-    } catch (err) {
+    } catch {
       setConnected(false);
-      setStatusNote(err instanceof Error ? err.message : String(err));
+      notify({ kind: "error", title: "Couldn’t read the keyboard layout." });
     }
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
     void loadActions();
@@ -382,12 +386,13 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
         return next;
       });
       const dec = decodeQmkKeycode(kc, actionsBySlot, decodeCtx);
-      setStatusNote(
-        `Saved Key ${targetGeom.index} (L${activeLayer} · ${layerDisplayName(activeLayer)}) → ${labelHint || dec.label} (${hexKeycode(kc)})`,
-      );
+      notify({
+        kind: "success",
+        title: `Set key ${targetGeom.index} on ${layerDisplayName(activeLayer)} to ${labelHint || dec.label}.`,
+      });
       onSynced?.();
     },
-    [connected, activeLayer, actionsBySlot, decodeCtx, layerDisplayName, onSynced],
+    [connected, activeLayer, actionsBySlot, decodeCtx, layerDisplayName, onSynced, notify],
   );
 
   const assignKeycode = useCallback(
@@ -399,11 +404,14 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
       }
       try {
         await writeKeycode(kc, targetGeom, labelHint);
-      } catch (err) {
-        setStatusNote(err instanceof Error ? err.message : String(err));
+      } catch {
+        notify({
+          kind: "error",
+          title: "Couldn’t save this key binding. Check the keyboard connection and try again.",
+        });
       }
     },
-    [keys, selGeom, writeKeycode],
+    [keys, selGeom, writeKeycode, notify],
   );
 
   /** For the tap/hold and tap-dance editors, which report failures themselves. */
@@ -452,26 +460,27 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
       if (hid != null) {
         void assignKeycode(hid);
       } else {
-        setStatusNote(`Unrecognized key "${e.code}" — pick from the grid below.`);
+        notify({ kind: "warning", title: `Unrecognized key "${e.code}" — pick from the grid below.` });
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [capturing, assignKeycode]);
+  }, [capturing, assignKeycode, notify]);
 
   const handleSyncActions = async () => {
     setSyncingActions(true);
-    setStatusNote(null);
+
     try {
       const res = await v2Client.vialSyncActions();
       await loadActions();
-      setStatusNote(
-        res.firmware_synced
-          ? `Synced ${res.slot_count} module actions to keyboard firmware.`
-          : res.warnings[0] || "Saved actions locally (keyboard offline).",
-      );
-    } catch (err) {
-      setStatusNote(err instanceof Error ? err.message : String(err));
+      notify({
+        kind: res.firmware_synced ? "success" : "warning",
+        title: res.firmware_synced
+          ? `Synced ${res.slot_count} module actions to keyboard`
+          : "Actions saved on this computer, but not synced to the keyboard.",
+      });
+    } catch {
+      notify({ kind: "error", title: "Couldn’t sync module actions to the keyboard." });
     } finally {
       setSyncingActions(false);
     }
@@ -736,7 +745,6 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
           onDoubleClickKey={(k) => {
             setSelectedKey(k);
             setCapturing(true);
-            setStatusNote(`Listening on Key ${k} (L${activeLayer}) — press any key to bind it.`);
           }}
           onDropOnKey={handleDropOnKey}
           topBarSummary={
@@ -1035,8 +1043,6 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
             />
           )}
         </div>
-
-        {statusNote && <div className="kg-strip-status">{statusNote}</div>}
       </div>
     </div>
   );

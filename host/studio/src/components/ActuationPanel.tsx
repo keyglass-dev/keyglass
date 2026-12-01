@@ -139,7 +139,6 @@ export const ActuationPanel: React.FC<ActuationPanelProps> = ({
           />
         </fieldset>
       )}
-      {modeEdits.notice && <p className="status-msg">{modeEdits.notice}</p>}
       {modeEdits.dialog}
       <div className="panel-grid">
         {modes.map((mode, idx) => (

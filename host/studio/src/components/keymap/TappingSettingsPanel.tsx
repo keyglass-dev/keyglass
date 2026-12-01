@@ -1,6 +1,7 @@
 /** Keyboard-wide settings that decide whether a tap/hold key was tapped or held. */
 import type React from "react";
 import { useEffect, useState } from "react";
+import { useNotify } from "../Notifications";
 import {
   QSID_LAYER_TAP_STYLE,
   QSID_MOD_TAP_STYLE,
@@ -49,15 +50,14 @@ const MsInput: React.FC<{ def: TappingSettingDef; value: number; onCommit: (v: n
 };
 
 export const TappingSettingsPanel: React.FC<Props> = ({ state, onSet, onReload }) => {
-  const [note, setNote] = useState<string | null>(null);
+  const notify = useNotify();
 
   const write = async (def: TappingSettingDef, value: number) => {
-    setNote(null);
     try {
       await onSet(def.qsid, value);
-      setNote(`Saved ${def.label}.`);
-    } catch (err) {
-      setNote(err instanceof Error ? err.message : String(err));
+      notify({ kind: "success", title: `Saved ${def.label}.` });
+    } catch {
+      notify({ kind: "error", title: `Couldn’t save ${def.label}. Check the keyboard connection and try again.` });
     }
   };
 
@@ -156,11 +156,6 @@ export const TappingSettingsPanel: React.FC<Props> = ({ state, onSet, onReload }
           </div>
         )}
       </div>
-      {note && (
-        <div className="kg-muted" role="status">
-          {note}
-        </div>
-      )}
     </section>
   );
 };

@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CopyFromKeyboardDialog } from "../components/CopyFromKeyboardDialog";
 import { QmkKeymapView } from "../components/QmkKeymapView";
 import { FakeVialKeyboard, GRID_KEYS, stubDaemonWithKeyboard } from "./fakeVialKeyboard";
+import { renderWithNotifications as render } from "./renderWithNotifications";
 
 afterEach(() => {
   cleanup();

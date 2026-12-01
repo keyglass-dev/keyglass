@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PressRefinementInstall, PressRefinementStatus } from "../api/daemonClient";
 import {
@@ -9,6 +9,7 @@ import {
   type PressRefinementRowClient,
 } from "../components/PressRefinementRow";
 import { refusal } from "./mockDaemon";
+import { renderWithNotifications as render } from "./renderWithNotifications";
 
 afterEach(() => {
   cleanup();

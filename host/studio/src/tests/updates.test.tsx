@@ -63,7 +63,7 @@ it("shows what's installed and what's newest for Keyglass, the keyboard and modu
   expect(weather.textContent).toContain("v1.0.0");
   expect(within(weather).getByText("Up to date")).toBeTruthy();
   // Nothing to announce.
-  expect(screen.queryByRole("status", { name: "Updates available" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Updates available" })).toBeNull();
 });
 
 it("announces new updates once, counts them on the Settings gear and links to Settings › Updates", async () => {
@@ -72,7 +72,7 @@ it("announces new updates once, counts them on the Settings gear and links to Se
   const mem = memory();
   renderApp(new MockDaemon(), { memory: mem, hostCheck: async () => newRelease });
 
-  const notice = await screen.findByRole("status", { name: "Updates available" });
+  const notice = await screen.findByRole("region", { name: "Updates available" });
   expect(notice.textContent).toContain("4 updates are available");
   expect(notice.textContent).toContain("Keyglass 1.1.0");
   expect(notice.textContent).toContain("Keyboard bridge 1.0.1");
@@ -82,18 +82,18 @@ it("announces new updates once, counts them on the Settings gear and links to Se
   fireEvent.click(within(notice).getByRole("button", { name: "View updates" }));
   expect(screen.getByRole("heading", { name: "Updates" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Updates (4 available)", current: "page" })).toBeTruthy();
-  expect(screen.queryByRole("status", { name: "Updates available" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Updates available" })).toBeNull();
 
   // Opening Studio again with the same versions available: the badge stays, no second notice.
   cleanup();
   renderApp(new MockDaemon(), { memory: mem, hostCheck: async () => newRelease });
   await sidebar().findByRole("button", { name: "Settings (4 updates available)" });
-  expect(screen.queryByRole("status", { name: "Updates available" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Updates available" })).toBeNull();
 
   // A newer Keyglass is announced, on its own.
   cleanup();
   renderApp(new MockDaemon(), { memory: mem, hostCheck: async () => ({ ...newRelease, version: "1.2.0" }) });
-  const again = await screen.findByRole("status", { name: "Updates available" });
+  const again = await screen.findByRole("region", { name: "Updates available" });
   expect(again.textContent).toContain("An update is available");
   expect(again.textContent).toContain("Keyglass 1.2.0");
 });
@@ -110,7 +110,7 @@ it("checks again every few hours while Studio is open", async () => {
   );
   await waitFor(() => expect(hostUpdater.check).toHaveBeenCalled());
   release = newRelease;
-  const notice = await screen.findByRole("status", { name: "Updates available" }, { timeout: 2000 });
+  const notice = await screen.findByRole("region", { name: "Updates available" }, { timeout: 2000 });
   expect(notice.textContent).toContain("Keyglass 1.1.0");
 });
 
@@ -143,7 +143,7 @@ it("says plainly when the Keyglass update can't be downloaded, and nothing was s
   await openSettings("Updates");
   const studio = screen.getByRole("region", { name: "Keyglass on this computer" });
   fireEvent.click(await within(studio).findByRole("button", { name: "Update Keyglass" }));
-  const alert = await within(studio).findByRole("alert");
+  const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("The update couldn't be downloaded.");
   expect(alert.textContent).toContain("The signature didn't verify");
   expect(daemon.events).not.toContain("lifecycle:stop");
@@ -166,7 +166,7 @@ it("updates the keyboard through the signed update job and shows its progress", 
   daemon.progress(jobId, { step: { index: 2, count: 2, label: "Installing display 1.0.1" }, progress: 0.5 });
   await within(keyboard).findByText("Installing display 1.0.1 (step 2 of 2)");
   act(() => daemon.finish(jobId, "succeeded"));
-  await within(keyboard).findByText("Keyboard software updated and verified.");
+  await screen.findByText("Keyboard software updated and verified.");
 });
 
 it("explains a failed keyboard update", async () => {
@@ -178,7 +178,7 @@ it("explains a failed keyboard update", async () => {
   await within(keyboard).findByText(/step 1 of 2/);
   const jobId = [...daemon.jobs.keys()][0];
   act(() => daemon.finish(jobId, "failed", { code: "keyboardDisconnected", message: "USB went away", recovery: null }));
-  const alert = await within(keyboard).findByRole("alert");
+  const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("The keyboard was disconnected.");
   expect(alert.textContent).toContain("Reconnect the keyboard.");
 });
@@ -199,13 +199,13 @@ it("updates modules, asking first only about the update that changes what a modu
   expect(review.textContent).toContain("Now runs a program on this computer");
   expect(v2.calls).toContain("POST /v2/modules/install");
   expect(v2.calls.filter((c) => c === "POST /v2/modules/install")).toHaveLength(1);
-  expect(within(modules).getByRole("row", { name: "Clock" }).textContent).toContain("Updated to v1.1.0");
+  expect(screen.getByText("Updated Clock to v1.1.0")).toBeTruthy();
   expect(within(modules).getByRole("row", { name: "Host Meter" }).textContent).toContain("Waiting for your review");
 
   fireEvent.click(within(review).getByRole("button", { name: "Approve & Update" }));
   await waitFor(() => expect(within(modules).queryByRole("region", { name: "Review Update" })).toBeNull());
   expect(v2.calls.filter((c) => c === "POST /v2/modules/install")).toHaveLength(2);
-  expect(within(modules).getByRole("row", { name: "Host Meter" }).textContent).toContain("Updated to v1.1.0");
+  expect(screen.getByText("Updated Host Meter to v1.1.0")).toBeTruthy();
 });
 
 const macSetup: KeyboardSetupOrigin = {
@@ -296,7 +296,7 @@ it("keeps this computer's setup on request; the next sync replaces the keyboard'
   expect(screen.queryByRole("region", { name: /has a setup from/ })).toBeNull();
 
   fireEvent.click(sidebar().getByRole("button", { name: "Sync to keyboard" }));
-  await screen.findByText(/Settings active on keyboard/);
+  await screen.findByText("Synced to keyboard");
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(v2.syncBodies).toEqual([{ force: false }]);
 });

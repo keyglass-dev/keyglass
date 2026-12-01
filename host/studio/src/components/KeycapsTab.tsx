@@ -27,6 +27,7 @@ import {
   QUICK_LOOKS,
 } from "./keyRules/rules";
 import { WhyPanel } from "./keyRules/WhyPanel";
+import { useNotify } from "./Notifications";
 
 interface ActionEntry {
   slot: number;
@@ -103,7 +104,8 @@ export const KeycapsTab: React.FC<KeycapsTabProps> = ({ pickFile, initialKey }) 
   const [openIndex, setOpenIndex] = useState<number | null>(null);
   // The map shows one layer, so a new rule starts on that layer; unticking makes it every layer.
   const [onlyThisLayer, setOnlyThisLayer] = useState(true);
-  const [status, setStatus] = useState<string | null>(null);
+  const notify = useNotify();
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const savingOverride = false;
   const [savedTick, setSavedTick] = useState(0);
 
@@ -145,16 +147,16 @@ export const KeycapsTab: React.FC<KeycapsTabProps> = ({ pickFile, initialKey }) 
       });
       serverRows.current = JSON.stringify(toSave);
       if (enabledRef.current === false) setModuleEnabled(true);
-      setStatus(null);
+
       setSavedTick((t) => t + 1);
       scheduleSync();
-    } catch (err) {
-      setStatus(`Couldn't save Custom Legends: ${err instanceof Error ? err.message : String(err)}`);
+    } catch {
+      notify({ kind: "error", title: "Couldn’t save your custom legends." });
     } finally {
       p.inflight = false;
       if (p.rows) void flush();
     }
-  }, [scheduleSync]);
+  }, [scheduleSync, notify]);
 
   const commitRows = useCallback(
     (next: unknown[], batch = false) => {
@@ -236,8 +238,9 @@ export const KeycapsTab: React.FC<KeycapsTabProps> = ({ pickFile, initialKey }) 
         setRows(stored);
       }
       setLoaded(true);
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : String(err));
+      setRefreshFailed(false);
+    } catch {
+      setRefreshFailed(true);
     }
   }, []);
 
@@ -358,8 +361,8 @@ export const KeycapsTab: React.FC<KeycapsTabProps> = ({ pickFile, initialKey }) 
         if (!local) return null;
         try {
           return (await v2Client.importMediaFile(local)).name;
-        } catch (err) {
-          setStatus(err instanceof Error ? err.message : String(err));
+        } catch {
+          notify({ kind: "error", title: "Couldn’t import the key image." });
           return null;
         }
       }
@@ -381,7 +384,7 @@ export const KeycapsTab: React.FC<KeycapsTabProps> = ({ pickFile, initialKey }) 
       return `${keyName(Number(m[2]))}${m[1] === "*" ? "" : ` on layer ${m[1]}`}`;
     };
     commitRows(applyOverrides(rows, nextByKey, nextByAction, nameFor));
-    setStatus(message);
+    notify({ kind: "info", title: message });
   };
 
   const focusAction = actionsByKc[resolvedKeycodes[focusKey]];
@@ -397,6 +400,11 @@ export const KeycapsTab: React.FC<KeycapsTabProps> = ({ pickFile, initialKey }) 
 
   return (
     <div className="kr-page">
+      {refreshFailed && (
+        <p role="status" className="kg-muted">
+          Couldn’t refresh Custom Legends. Trying again…
+        </p>
+      )}
       <section className="card kr-board" aria-label="Keyboard">
         <div className="kr-board-head">
           <div>
@@ -527,11 +535,7 @@ export const KeycapsTab: React.FC<KeycapsTabProps> = ({ pickFile, initialKey }) 
               )}
             />
           )}
-          {status && (
-            <div className="status-msg" role="status">
-              {status}
-            </div>
-          )}
+
           <small className="muted kr-cli-note">
             The same list as <code>fluxctl keys rules list</code> and <code>fluxctl modules config keys-custom</code>.
           </small>

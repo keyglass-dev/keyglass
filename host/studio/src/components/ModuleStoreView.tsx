@@ -1,5 +1,6 @@
 import type React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { toDaemonError } from "../api/daemonError";
 import {
   type CuratedListSubscription,
   type DisclosureReport,
@@ -10,6 +11,7 @@ import {
   v2Client,
 } from "../api/v2Client";
 import { ModuleDisclosureReview } from "./ModuleDisclosureReview";
+import { useNotify } from "./Notifications";
 
 interface ModuleStoreViewProps {
   modules: V2ModuleRecord[];
@@ -140,7 +142,7 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({ modules, onUpd
     migrateFromId?: string;
     changelog?: string | null;
   } | null>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const notify = useNotify();
 
   const loadUpdatesAndRemoved = useCallback(async () => {
     setCheckingUpdates(true);
@@ -249,7 +251,11 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({ modules, onUpd
       await v2Client.updateModuleState(mod.id, { enabled: !mod.state.enabled });
       await onUpdated();
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({
+        kind: "error",
+        title: `Couldn’t change whether ${mod.manifest.name} is enabled.`,
+        detail: toDaemonError(err).message,
+      });
     }
   };
 
@@ -260,7 +266,7 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({ modules, onUpd
     const clean = src.trim();
     if (!clean) return;
     setInspecting(true);
-    setStatusMsg(null);
+
     try {
       const res = await v2Client.inspectModule(clean);
       setPendingDisclosure({
@@ -272,7 +278,7 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({ modules, onUpd
         changelog: opts?.changelog,
       });
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({ kind: "error", title: "Couldn’t check the module package.", detail: toDaemonError(err).message });
     } finally {
       setInspecting(false);
     }
@@ -291,9 +297,10 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({ modules, onUpd
         setPendingDisclosure(null);
         await onUpdated();
         await loadUpdatesAndRemoved();
-        setStatusMsg(
-          `Migrated ${res.old_id} → ${res.new_id} (v${res.preview.disclosure.version}) and preserved your settings.`,
-        );
+        notify({
+          kind: "success",
+          title: `Migrated ${res.old_id} → ${res.new_id} (v${res.preview.disclosure.version}) and preserved your settings.`,
+        });
         return;
       }
       const res = await v2Client.installModule(pendingDisclosure.source, true, pendingDisclosure.inspectToken);
@@ -306,9 +313,9 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({ modules, onUpd
       }
       await onUpdated();
       await loadUpdatesAndRemoved();
-      setStatusMsg(`${verb} ${res.preview.disclosure.name} v${res.preview.disclosure.version}`);
+      notify({ kind: "success", title: `${verb} ${res.preview.disclosure.name} v${res.preview.disclosure.version}` });
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({ kind: "error", title: "Couldn’t install the module.", detail: toDaemonError(err).message });
     }
   };
 
@@ -326,9 +333,9 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({ modules, onUpd
       setNewListSource("");
       await loadCatalogs();
       await loadUpdatesAndRemoved();
-      setStatusMsg(`Added & synced module list "${name}".`);
+      notify({ kind: "success", title: `Added & synced module list "${name}".` });
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({ kind: "error", title: `Couldn’t add the module list “${name}”.`, detail: toDaemonError(err).message });
     }
   };
 
@@ -345,17 +352,15 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({ modules, onUpd
       setLocalName("");
       setShowCreateLocal(false);
       await onUpdated();
-      setStatusMsg(
-        `Created local module "${cleanId}" in ~/.local/share/keyglass/v2/modules/local/${cleanId} — edits hot-reload automatically!`,
-      );
+      notify({ kind: "success", title: `Created local module “${cleanId}”.` });
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({ kind: "error", title: "Couldn’t create the local module.", detail: toDaemonError(err).message });
     }
   };
 
   const handleRefreshAll = async () => {
     await Promise.all([loadCatalogs(), loadUpdatesAndRemoved()]);
-    setStatusMsg("Synced all module registries and checked for updates.");
+    notify({ kind: "success", title: "Refreshed module lists." });
   };
 
   return (
@@ -430,12 +435,6 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({ modules, onUpd
           onApprove={() => void handleApproveInstall()}
           onCancel={() => setPendingDisclosure(null)}
         />
-      )}
-
-      {statusMsg && (
-        <div className="kg-toast-banner" style={{ marginBottom: 0 }}>
-          {statusMsg}
-        </div>
       )}
 
       {/* Shared Category Pills + Search for Installed & Browse tabs */}

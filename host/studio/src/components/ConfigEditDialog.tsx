@@ -2,6 +2,7 @@ import type React from "react";
 import { useState } from "react";
 import type { KeyglassConfig } from "../types/keyglass";
 import type { ConfigEdit } from "./layerModeEdits";
+import { useNotify } from "./Notifications";
 
 type AcceptedEdit = Extract<ConfigEdit, { ok: true }>;
 
@@ -12,22 +13,21 @@ type AcceptedEdit = Extract<ConfigEdit, { ok: true }>;
  */
 export function useConfigEdits(onApply: (patch: Partial<KeyglassConfig>) => void) {
   const [pending, setPending] = useState<{ title: string; edit: AcceptedEdit; after?: () => void } | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const notify = useNotify();
 
   /** Runs `edit`, titled `title` in its confirmation; `after` runs once it is applied. */
   const request = (title: string, edit: ConfigEdit, after?: () => void) => {
     if (!edit.ok) {
-      setNotice(edit.reason);
+      notify({ kind: "warning", title: edit.reason });
       return;
     }
     if (edit.consequences.length > 0) {
-      setNotice(null);
       setPending({ title, edit, after });
       return;
     }
     onApply(edit.patch);
     after?.();
-    setNotice(edit.summary);
+    notify({ kind: "success", title: edit.summary });
   };
 
   const dialog = pending ? (
@@ -49,7 +49,7 @@ export function useConfigEdits(onApply: (patch: Partial<KeyglassConfig>) => void
             onClick={() => {
               onApply(pending.edit.patch);
               pending.after?.();
-              setNotice(pending.edit.summary);
+              notify({ kind: "success", title: pending.edit.summary });
               setPending(null);
             }}
           >
@@ -60,7 +60,7 @@ export function useConfigEdits(onApply: (patch: Partial<KeyglassConfig>) => void
     </div>
   ) : null;
 
-  return { request, dialog, notice };
+  return { request, dialog };
 }
 
 /** A name field with a submit button; submitting passes the name as typed and clears the field. */

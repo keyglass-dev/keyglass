@@ -11,6 +11,7 @@ import type {
   ShortcutPackRow,
 } from "../types/keyglass";
 import { humanKeyName } from "../types/keyglass";
+import { useNotify } from "./Notifications";
 
 interface ShortcutsProfilesPanelProps {
   client: DaemonClient;
@@ -47,7 +48,7 @@ export const ShortcutsProfilesPanel: React.FC<ShortcutsProfilesPanelProps> = ({
   const canListApps = platform === undefined || platform === "macos";
   const [matcher, setMatcher] = useState("");
   const [profileIdx, setProfileIdx] = useState(1);
-  const [msg, setMsg] = useState<string | null>(null);
+  const notify = useNotify();
 
   const [showAppPicker, setShowAppPicker] = useState(false);
   const [installedApps, setInstalledApps] = useState<InstalledAppInfo[]>([]);
@@ -147,7 +148,7 @@ export const ShortcutsProfilesPanel: React.FC<ShortcutsProfilesPanelProps> = ({
       },
     });
     const targetName = humanKeyName(config, targetKey);
-    setMsg(`Applied "${row.label}" (${kc}) to ${targetName} (Layer ${activeLayer})`);
+    notify({ kind: "success", title: `Applied "${row.label}" (${kc}) to ${targetName} (Layer ${activeLayer})` });
   };
 
   const q = packQuery.trim().toLowerCase();
@@ -288,8 +289,8 @@ export const ShortcutsProfilesPanel: React.FC<ShortcutsProfilesPanelProps> = ({
                 try {
                   const apps = await client.getInstalledApps();
                   setInstalledApps(apps);
-                } catch (e) {
-                  setMsg(String(e));
+                } catch {
+                  notify({ kind: "error", title: "Couldn’t list the installed apps." });
                 }
               }}
             >
@@ -355,10 +356,10 @@ export const ShortcutsProfilesPanel: React.FC<ShortcutsProfilesPanelProps> = ({
               ]);
               if (!outPath?.trim()) return;
               try {
-                const res = await onExportBundle(outPath.trim());
-                setMsg(res.message);
-              } catch (err) {
-                setMsg(String(err));
+                await onExportBundle(outPath.trim());
+                notify({ kind: "success", title: "Exported your settings." });
+              } catch {
+                notify({ kind: "error", title: "Couldn’t export your settings." });
               }
             }}
           >
@@ -374,9 +375,9 @@ export const ShortcutsProfilesPanel: React.FC<ShortcutsProfilesPanelProps> = ({
               if (!file?.trim()) return;
               try {
                 const res = await onImportBundle(file.trim());
-                setMsg(`Imported: ${res.profiles.join(", ") || res.message}`);
-              } catch (err) {
-                setMsg(String(err));
+                notify({ kind: "success", title: `Imported: ${res.profiles.join(", ") || res.message}` });
+              } catch {
+                notify({ kind: "error", title: "Couldn’t import settings from this file." });
               }
             }}
           >
@@ -391,17 +392,16 @@ export const ShortcutsProfilesPanel: React.FC<ShortcutsProfilesPanelProps> = ({
               const file = await client.pickFile("Add Custom Key Icon", ["png", "jpg", "jpeg", "bmp", "svg"]);
               if (!file?.trim()) return;
               try {
-                const res = await client.addIcon(file.trim());
-                setMsg(`Imported icon ID: ${res.iconPaths.join(", ")}`);
-              } catch (err) {
-                setMsg(String(err));
+                await client.addIcon(file.trim());
+                notify({ kind: "success", title: "Added the custom key icon." });
+              } catch {
+                notify({ kind: "error", title: "Couldn’t import the key icon." });
               }
             }}
           >
             Add Custom Key Icon...
           </button>
         </div>
-        {msg && <p className="status-msg">{msg}</p>}
       </aside>
 
       {showAppPicker && (

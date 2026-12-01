@@ -93,7 +93,7 @@ it("shows module installs and settings from the daemon without reopening Studio"
   expect(savedSettings).toEqual({ config: { video_while_printing: "tile" } });
 });
 
-it("distinguishes readback from display activation and reports a failed verification", async () => {
+it("shows a verified save as a normal sync and warns if the keyboard didn’t confirm it", async () => {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   let readbackError: string | null = null;
   vi.stubGlobal(
@@ -120,9 +120,13 @@ it("distinguishes readback from display activation and reports a failed verifica
   });
   const sync = screen.getByRole("button", { name: "Sync to keyboard" });
   fireEvent.click(sync);
-  await screen.findByText(/verified on keyboard; display activation not confirmed/);
+  const stack = screen.getByRole("region", { name: "Notifications" });
+  expect(screen.getByRole("main").contains(stack)).toBe(false);
+  await within(stack).findByText("Synced to keyboard");
 
   readbackError = "Keyboard disconnected before settings could be verified.";
   fireEvent.click(sync);
-  await screen.findByText(readbackError);
+  expect((await within(stack).findByRole("alert")).textContent).toContain(
+    "The keyboard didn’t confirm your settings were saved.",
+  );
 });

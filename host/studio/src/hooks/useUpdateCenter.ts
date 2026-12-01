@@ -21,6 +21,8 @@ import {
 import type { Job, UpdatesStatus } from "../api/updates";
 import { type ModuleUpdateInfo, type V2ModuleRecord, v2Client } from "../api/v2Client";
 
+import { useNotify } from "../components/Notifications";
+
 export const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
 export interface UpdateCenterOptions {
@@ -70,6 +72,7 @@ export function useUpdateCenter(
   installedModules: V2ModuleRecord[],
   options: UpdateCenterOptions = {},
 ): UpdateCenter {
+  const notify = useNotify();
   const intervalMs = options.intervalMs ?? DEFAULT_CHECK_INTERVAL_MS;
   const pollMs = options.pollMs ?? 1500;
   const [memory] = useState<NoticeMemory>(() => options.memory ?? localNoticeMemory());
@@ -92,6 +95,7 @@ export function useUpdateCenter(
   const [checking, setChecking] = useState(false);
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
   const [notice, setNotice] = useState<AvailableUpdate[] | null>(null);
+  const dismissNotice = useCallback(() => setNotice(null), []);
   const [keyboardRun, setKeyboardRun] = useState<KeyboardUpdateRun | null>(null);
   const alive = useRef(true);
   const checkingRef = useRef<Promise<void> | null>(null);
@@ -215,8 +219,31 @@ export function useUpdateCenter(
     if (s.phase !== "available" && !(s.phase === "failed" && s.update)) {
       await flow.check();
     }
-    await flow.install();
-  }, [flow]);
+    const result = await flow.install();
+    if (!alive.current) return;
+    const restartHint = "The background service didn’t start again. Quit and reopen Keyglass.";
+    if (result.phase === "failed") {
+      const title = {
+        check: "Couldn’t check for a Keyglass update.",
+        download: "The update couldn't be downloaded.",
+        stop: "The background service couldn’t be stopped for the update.",
+        install: "The update couldn’t be installed.",
+      }[result.stage];
+      notify({
+        kind: "error",
+        title,
+        detail: [result.error.message, result.error.recovery, result.daemonRestarted === false && restartHint]
+          .filter(Boolean)
+          .join(" "),
+      });
+    } else if (result.phase === "cancelled") {
+      notify({
+        kind: result.daemonRestarted === false ? "warning" : "info",
+        title: "Update canceled. Nothing was installed.",
+        detail: result.daemonRestarted === false ? restartHint : undefined,
+      });
+    }
+  }, [flow, notify]);
 
   const cancelStudio = useCallback(() => flow.cancel(), [flow]);
 
@@ -224,11 +251,8 @@ export function useUpdateCenter(
     const latest = (await readDaemon()) ?? daemon;
     const plan = latest?.keyboard.plan;
     if (!plan || plan.steps.length === 0) {
-      setKeyboardRun({
-        job: null,
-        done: true,
-        error: { message: plan?.reason || "There's nothing to install on the keyboard right now.", recovery: "" },
-      });
+      notify({ kind: "info", title: plan?.reason || "There’s nothing to install on the keyboard right now." });
+      setKeyboardRun(null);
       return;
     }
     setKeyboardRun({ job: null, error: null, done: false });
@@ -242,16 +266,32 @@ export function useUpdateCenter(
         const err =
           job.state === "failed" ? explainError(job.error?.code, job.error?.message, job.error?.recovery) : null;
         setKeyboardRun({ job, done: finished, error: err });
-        if (finished) break;
+        if (finished) {
+          if (err)
+            notify({
+              kind: "error",
+              title: "The keyboard update didn’t finish.",
+              detail: `${err.message} ${err.recovery}`.trim(),
+            });
+          else notify({ kind: "success", title: "Keyboard software updated and verified." });
+          break;
+        }
         await sleep(pollMs);
       }
     } catch (e) {
       const err = toDaemonError(e);
       const ex = explainError(err.code, err.message, err.recovery);
-      if (alive.current) setKeyboardRun((r) => ({ job: r?.job ?? null, done: true, error: ex }));
+      if (alive.current) {
+        setKeyboardRun((r) => ({ job: r?.job ?? null, done: true, error: ex }));
+        notify({
+          kind: "error",
+          title: "The keyboard update didn’t finish.",
+          detail: `${ex.message} ${ex.recovery}`.trim(),
+        });
+      }
     }
     await readDaemon();
-  }, [services, daemon, readDaemon, pollMs]);
+  }, [services, daemon, readDaemon, pollMs, notify]);
 
   return {
     checking,
@@ -265,7 +305,7 @@ export function useUpdateCenter(
     moduleError,
     available,
     notice,
-    dismissNotice: () => setNotice(null),
+    dismissNotice,
     keyboardRun,
     checkNow,
     refresh,

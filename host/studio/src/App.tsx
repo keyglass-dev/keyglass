@@ -2,7 +2,6 @@ import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "./api/daemonClient";
 import { createDaemonClient } from "./api/daemonClient";
-import { toDaemonError } from "./api/daemonError";
 import { keyboardSyncState } from "./api/keyboardSync";
 import { createStudioServices, type StudioServices } from "./api/services";
 import {
@@ -25,12 +24,14 @@ import { KeycapsTab } from "./components/KeycapsTab";
 import { ModuleStoreView } from "./components/ModuleStoreView";
 import { ModuleView } from "./components/ModuleView";
 import { hasStudioPage, ModuleIcon, moduleLabel, sidebarModules } from "./components/moduleNav";
+import { NotificationProvider, useNotify } from "./components/Notifications";
 import { ProfilesView } from "./components/ProfilesView";
 import { QmkKeymapView } from "./components/QmkKeymapView";
 import { type SettingsSection, SettingsSectionHeader, SettingsView } from "./components/SettingsView";
 import { SetupModulesDialog } from "./components/SetupModulesDialog";
 import { ShortcutsProfilesPanel } from "./components/ShortcutsProfilesPanel";
 import { StreamDeckView } from "./components/StreamDeckView";
+import { syncNotice } from "./components/syncNotice";
 import { TopBarDockTab } from "./components/TopBarDockTab";
 import { UpdatesView } from "./components/UpdatesView";
 import { type UpdateCenterOptions, useUpdateCenter } from "./hooks/useUpdateCenter";
@@ -94,7 +95,15 @@ interface AppProps {
   updateOptions?: UpdateCenterOptions;
 }
 
-export const App: React.FC<AppProps> = ({
+export const App: React.FC<AppProps> = (props) => (
+  <div className="kg-shell">
+    <NotificationProvider>
+      <Studio {...props} />
+    </NotificationProvider>
+  </div>
+);
+
+const Studio: React.FC<AppProps> = ({
   client: injectedClient,
   initialConfig,
   platform,
@@ -118,7 +127,7 @@ export const App: React.FC<AppProps> = ({
     enabledCount: number;
     bgMedia?: string | null;
   } | null>(null);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const notify = useNotify();
   const [moduleReview, setModuleReview] = useState<{
     modules: SetupModuleNeed[];
     generation: number;
@@ -316,9 +325,6 @@ export const App: React.FC<AppProps> = ({
   const dismissUpdateNotice = updates.dismissNotice;
   const checkUpdatesNow = updates.checkNow;
   const viewingUpdates = view.kind === "settings" && view.section === "updates";
-  useEffect(() => {
-    if (viewingUpdates) dismissUpdateNotice();
-  }, [viewingUpdates, dismissUpdateNotice]);
 
   // Settings opens at the section shown last, like a desktop app's Settings window.
   const lastSettingsRef = useRef<SettingsSection>("keyboard");
@@ -329,6 +335,23 @@ export const App: React.FC<AppProps> = ({
   const openSettings = useCallback((section?: SettingsSection) => {
     setView({ kind: "settings", section: section ?? lastSettingsRef.current });
   }, []);
+
+  const notice = updates.notice;
+  useEffect(() => {
+    if (!notice?.length) return;
+    if (viewingUpdates) {
+      dismissUpdateNotice();
+      return;
+    }
+    return notify({
+      kind: "info",
+      label: "Updates available",
+      title: notice.length === 1 ? "An update is available" : `${notice.length} updates are available`,
+      detail: notice.map((n) => n.label).join(" · "),
+      action: { label: "View updates", run: () => openSettings("updates") },
+      onDismiss: dismissUpdateNotice,
+    });
+  }, [notice, viewingUpdates, dismissUpdateNotice, openSettings, notify]);
 
   // The tray's `--page`, a second launch and the macOS app menu (About, Check for Updates…,
   // Settings…) all arrive here.
@@ -417,9 +440,13 @@ export const App: React.FC<AppProps> = ({
   const handleKeepLocalSetup = async () => {
     try {
       setSyncOrigin(await v2Client.keepLocalSetup());
-      setToastMsg("Keeping this computer's setup. The next sync replaces the one on the keyboard.");
-    } catch (err) {
-      setToastMsg(err instanceof Error ? err.message : String(err));
+      notify({
+        kind: "info",
+        title: "Keeping this computer's setup",
+        detail: "The next sync replaces the setup on the keyboard.",
+      });
+    } catch {
+      notify({ kind: "error", title: "Couldn’t keep this computer’s setup." });
     }
   };
 
@@ -429,35 +456,25 @@ export const App: React.FC<AppProps> = ({
       setConfig(next);
       try {
         await client.updateConfig(patch);
-      } catch (err) {
-        setToastMsg(err instanceof Error ? err.message : String(err));
+      } catch {
+        notify({ kind: "error", title: "Couldn’t save your settings on this computer." });
       }
     },
-    [client],
+    [client, notify],
   );
 
   const runKeyboardPush = async (force: boolean) => {
     setSyncing(true);
-    setToastMsg(null);
     try {
       const res = await v2Client.syncToKeyboard(force);
-      if (!res.ok || res.persisted_verified === false) {
-        setToastMsg(res.persisted_error ?? "Couldn't verify the settings on the keyboard.");
-        return;
-      }
-      if (res.persisted_verified !== true) {
-        setToastMsg(`Sent ${res.uploaded_files.length} files; not verified on the keyboard.`);
-        return;
-      }
-      void checkSetupOrigin();
-      const changed = `${res.uploaded_files.length} sent, ${res.skipped_unchanged ?? 0} unchanged`;
-      if (res.runtime_applied === true) {
-        setToastMsg(`Settings active on keyboard (${changed}).`);
-      } else {
-        setToastMsg(`Settings verified on keyboard; display activation not confirmed (${changed}).`);
-      }
-    } catch (err) {
-      setToastMsg(err instanceof Error ? err.message : String(err));
+      notify(syncNotice(res));
+      if (res.ok && res.persisted_verified) void checkSetupOrigin();
+    } catch {
+      notify({
+        kind: "error",
+        title: "Couldn’t sync to the keyboard.",
+        detail: "Check the connection and sync again.",
+      });
     } finally {
       setSyncing(false);
     }
@@ -468,29 +485,35 @@ export const App: React.FC<AppProps> = ({
     setSyncConflict(null);
     setConfirmCopyFromKeyboard(false);
     setSyncing(true);
-    setToastMsg(choices ? "Applying keyboard settings…" : "Checking which modules this setup needs…");
     try {
       const adopted = await v2Client.adoptFromKeyboard(choices);
       if (!adopted.ok) {
         setModuleReview({ modules: adopted.missing_modules, generation, setupId: adopted.setup_id });
-        setToastMsg(null);
         return;
       }
       setModuleReview(null);
       void checkSetupOrigin();
       await refreshModules();
       await refreshActiveProfile();
-      const media = adopted.downloaded_media.length;
-      const skipped = adopted.skipped_modules ?? [];
-      const warnings = adopted.warnings ?? [];
-      setToastMsg(
-        `Copied keyboard setup onto this computer (${adopted.enabled_modules} active${media ? ` · downloaded ${media} media` : ""}).${
-          skipped.length ? ` Left off: ${skipped.join(", ")}.` : ""
-        }${warnings.length ? ` Not copied: ${warnings.join("; ")}` : ""}`,
-      );
-    } catch (err) {
+      const skipped = adopted.skipped_modules?.length ?? 0;
+      const incomplete = !!adopted.warnings?.length;
+      notify({
+        kind: incomplete ? "warning" : "success",
+        title: "Copied keyboard setup onto this computer",
+        detail: [
+          skipped ? `${skipped} ${skipped === 1 ? "module was" : "modules were"} left off.` : "",
+          incomplete ? "Some media couldn’t be copied. Check your backgrounds and custom key images." : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      });
+    } catch {
       setModuleReview(null);
-      setToastMsg(toDaemonError(err).message);
+      notify({
+        kind: "error",
+        title: "Couldn’t copy the keyboard setup.",
+        detail: "Check the keyboard connection and try again.",
+      });
     } finally {
       setSyncing(false);
     }
@@ -498,7 +521,6 @@ export const App: React.FC<AppProps> = ({
 
   const handleSyncToKeyboard = async () => {
     setSyncing(true);
-    setToastMsg(null);
     try {
       const chk = await v2Client.checkKeyboardSync().catch(() => null);
       if (chk?.conflict && chk.remote) {
@@ -531,7 +553,7 @@ export const App: React.FC<AppProps> = ({
   };
 
   return (
-    <div className="kg-shell">
+    <>
       {/* Ultra-Calm Narrow Thin-Shell Left Sidebar (5a / 5b) */}
       <aside className="kg-sidebar" aria-label="Keyglass Modules">
         <button
@@ -761,12 +783,6 @@ export const App: React.FC<AppProps> = ({
 
       {/* Expansive, Calm Single-Focus Main Canvas */}
       <main className="kg-canvas">
-        {toastMsg && (
-          <div className="kg-toast-banner" role="status">
-            {toastMsg}
-          </div>
-        )}
-
         {setupOrigin && (
           <KeyboardSetupBanner
             origin={setupOrigin}
@@ -944,34 +960,6 @@ export const App: React.FC<AppProps> = ({
         )}
       </main>
 
-      {updates.notice && updates.notice.length > 0 && !viewingUpdates && (
-        <div className="kg-update-notice" role="status" aria-label="Updates available">
-          <div style={{ flex: 1 }}>
-            <div className="kg-row-title">
-              {updates.notice.length === 1
-                ? "An update is available"
-                : `${updates.notice.length} updates are available`}
-            </div>
-            <div className="kg-muted" style={{ marginTop: 3 }}>
-              {updates.notice.map((n) => n.label).join(" · ")}
-            </div>
-          </div>
-          <button
-            type="button"
-            className="kg-btn-primary"
-            onClick={() => {
-              updates.dismissNotice();
-              openSettings("updates");
-            }}
-          >
-            View updates
-          </button>
-          <button type="button" className="kg-btn-ghost" aria-label="Dismiss" onClick={updates.dismissNotice}>
-            ✕
-          </button>
-        </div>
-      )}
-
       {moduleReview && (
         <SetupModulesDialog
           key={moduleReview.generation}
@@ -1082,7 +1070,7 @@ export const App: React.FC<AppProps> = ({
                 style={{ width: "100%", padding: "8px 14px" }}
                 onClick={() => {
                   setSyncConflict(null);
-                  setToastMsg("Sync canceled — keyboard setup untouched.");
+                  notify({ kind: "info", title: "Sync canceled. Nothing changed on the keyboard." });
                 }}
               >
                 Cancel
@@ -1101,7 +1089,7 @@ export const App: React.FC<AppProps> = ({
           style={{ position: "fixed", width: 1, height: 1, opacity: 0.001, pointerEvents: "none", border: "none" }}
         />
       ))}
-    </div>
+    </>
   );
 };
 

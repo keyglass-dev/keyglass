@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BindingLayout, V2ModuleRecord } from "../api/v2Client";
 import { ModuleView } from "../components/ModuleView";
+import { renderWithNotifications as render } from "./renderWithNotifications";
 
 const MODULE: V2ModuleRecord = {
   id: "wow-key-faces",

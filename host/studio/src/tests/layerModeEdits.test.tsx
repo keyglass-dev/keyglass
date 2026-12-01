@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { ActuationPanel } from "../components/ActuationPanel";
@@ -13,6 +13,7 @@ import {
 } from "../components/layerModeEdits";
 import type { KeyglassConfig, KeymapConfig } from "../types/keyglass";
 import { TEST_CONFIG } from "./fixtures";
+import { renderWithNotifications as render } from "./renderWithNotifications";
 
 afterEach(() => {
   cleanup();

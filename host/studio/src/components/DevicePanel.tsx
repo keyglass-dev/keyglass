@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { DaemonClient, SocStatsSample } from "../api/daemonClient";
+import { toDaemonError } from "../api/daemonError";
 import { createUpdatesClient, type Job, type UpdatesClient } from "../api/updates";
 import { type PerfReport, v2Client } from "../api/v2Client";
 import type { DeviceStatus, SettingsConfig } from "../types/keyglass";
+import { useNotify } from "./Notifications";
 import { ParallaxDiagram } from "./ParallaxDiagram";
 import { PressRefinementRow } from "./PressRefinementRow";
 
@@ -49,7 +51,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   onKeyboardSoftwareChanged,
 }) => {
   const followsDisplaySleep = platform === "macos";
-  const [log, setLog] = useState<string | null>(null);
+  const notify = useNotify();
   const [socHistory, setSocHistory] = useState<SocStatsSample[]>([]);
   const [socFreshness, setSocFreshness] = useState<"waiting" | "live" | "stale" | "offline">("waiting");
   const lastSampleKeyRef = React.useRef<string>("");
@@ -88,18 +90,21 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
     );
     if (!ok) return;
     setSwitchingSw(true);
-    setLog("Starting Stock → Keyglass conversion (backing up keyboard & installing signed packages)...");
+    notify({
+      kind: "info",
+      title: "Starting Stock → Keyglass conversion (backing up keyboard & installing signed packages)...",
+    });
     try {
       const started = await updatesClient.startConversion("convert");
       const done = await pollJobUntilDone(started.jobId);
       if (done.state !== "succeeded") {
-        setLog(`Conversion failed: ${done.error?.message ?? done.step?.label ?? done.state}`);
+        notify({ kind: "error", title: `Conversion failed: ${done.error?.message ?? done.step?.label ?? done.state}` });
         return;
       }
-      setLog("Conversion complete! Your keyboard is now running Keyglass.");
+      notify({ kind: "success", title: "Conversion complete! Your keyboard is now running Keyglass." });
       refreshUpdates();
-    } catch (e) {
-      setLog(e instanceof Error ? e.message : String(e));
+    } catch (err) {
+      notify({ kind: "error", title: "Couldn’t finish the keyboard conversion.", detail: toDaemonError(err).message });
     } finally {
       setSwitchingSw(false);
     }
@@ -512,9 +517,9 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
             if (!folder?.trim()) return;
             try {
               const res = await client.backupDevice(folder.trim());
-              setLog(res.message);
-            } catch (e) {
-              setLog(String(e));
+              notify({ kind: "info", title: res.message });
+            } catch (err) {
+              notify({ kind: "error", title: "Couldn’t back up the keyboard.", detail: toDaemonError(err).message });
             }
           }}
         >
@@ -553,9 +558,13 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                   return;
                 try {
                   const res = await client.flashFirmwareUf2(uf2.trim());
-                  setLog(res.message);
-                } catch (e) {
-                  setLog(String(e));
+                  notify({ kind: "info", title: res.message });
+                } catch (err) {
+                  notify({
+                    kind: "error",
+                    title: "Couldn’t install the key scanner software.",
+                    detail: toDaemonError(err).message,
+                  });
                 }
               }}
             >
@@ -591,18 +600,25 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                 );
                 if (!ok) return;
                 setSwitchingSw(true);
-                setLog("Starting Return to Stock (restoring signed factory packages)...");
+                notify({ kind: "info", title: "Starting Return to Stock (restoring signed factory packages)..." });
                 try {
                   const started = await updatesClient.startConversion("restore");
                   const done = await pollJobUntilDone(started.jobId);
                   if (done.state === "succeeded") {
-                    setLog("Keyboard returned to Stock Factory software.");
+                    notify({ kind: "success", title: "Keyboard returned to Stock Factory software." });
                   } else {
-                    setLog(`Return to Stock failed: ${done.error?.message ?? done.step?.label ?? done.state}`);
+                    notify({
+                      kind: "error",
+                      title: `Return to Stock failed: ${done.error?.message ?? done.step?.label ?? done.state}`,
+                    });
                   }
                   refreshUpdates();
-                } catch (e) {
-                  setLog(e instanceof Error ? e.message : String(e));
+                } catch (err) {
+                  notify({
+                    kind: "error",
+                    title: "Couldn’t restore the factory software.",
+                    detail: toDaemonError(err).message,
+                  });
                 } finally {
                   setSwitchingSw(false);
                 }
@@ -620,9 +636,13 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                 if (!window.confirm(`Install the keyboard package ${ipk}?`)) return;
                 try {
                   const res = await client.sideloadIpk(ipk.trim());
-                  setLog(res.message);
-                } catch (e) {
-                  setLog(String(e));
+                  notify({ kind: "info", title: res.message });
+                } catch (err) {
+                  notify({
+                    kind: "error",
+                    title: "Couldn’t install the keyboard package.",
+                    detail: toDaemonError(err).message,
+                  });
                 }
               }}
             >
@@ -630,7 +650,6 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
             </button>
           </div>
         </div>
-        {log && <p className="status-msg">{log}</p>}
       </div>
     </div>
   );

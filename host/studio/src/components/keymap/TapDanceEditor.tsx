@@ -11,6 +11,7 @@ import {
   type TapDanceEntry,
   tapDanceIndex,
 } from "../../api/vialProtocol";
+import { useNotify } from "../Notifications";
 import { ActionPicker } from "./ActionPicker";
 import { DEFAULT_TAPPING_TERM_MS, isEmptyTapDance, tapDanceUses } from "./tapHold";
 import type { TapDancesState } from "./useTapDances";
@@ -61,6 +62,7 @@ export const TapDanceEditor: React.FC<TapDanceEditorProps> = ({
   const [draft, setDraft] = useState<TapDanceEntry | null>(null);
   const [editing, setEditing] = useState<ActionField | null>(null);
   const [busy, setBusy] = useState(false);
+  const notify = useNotify();
   const [note, setNote] = useState<string | null>(null);
 
   useEffect(() => {
@@ -98,13 +100,14 @@ export const TapDanceEditor: React.FC<TapDanceEditorProps> = ({
       setNote("Set a tapping term above 0 ms.");
       return false;
     }
+    setNote(null);
     setBusy(true);
     try {
       await onSave(selected, draft);
-      setNote(`Saved tap dance ${selected}.`);
+      notify({ kind: "success", title: `Saved tap dance ${selected}.` });
       return true;
-    } catch (err) {
-      setNote(err instanceof Error ? err.message : String(err));
+    } catch {
+      notify({ kind: "error", title: "Couldn’t save this tap dance." });
       return false;
     } finally {
       setBusy(false);
@@ -117,7 +120,7 @@ export const TapDanceEditor: React.FC<TapDanceEditorProps> = ({
     setBusy(true);
     try {
       await onAssign(encodeTapDance(selected), `TD(${selected})`);
-      setNote(`${keyName} now uses tap dance ${selected}.`);
+      notify({ kind: "success", title: `${keyName} now uses tap dance ${selected}.` });
     } finally {
       setBusy(false);
     }

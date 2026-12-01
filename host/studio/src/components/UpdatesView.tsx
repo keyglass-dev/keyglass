@@ -10,6 +10,7 @@ import { COMPONENT_LABELS, type ComponentStatus } from "../api/updates";
 import { type InstallPreview, v2Client } from "../api/v2Client";
 import type { UpdateCenter } from "../hooks/useUpdateCenter";
 import { ModuleDisclosureReview } from "./ModuleDisclosureReview";
+import { useNotify } from "./Notifications";
 import { SettingsSectionHeader } from "./SettingsView";
 
 interface Props {
@@ -153,27 +154,9 @@ const StudioCard: React.FC<{ center: UpdateCenter; openUrl: Props["openUrl"] }> 
           <Progress value={progress.value} label="Keyglass update progress" />
         </div>
       )}
-      {flow.phase === "failed" && (
-        <div className="kg-error-banner" role="alert" style={{ marginTop: 10 }}>
-          <strong>
-            {flow.stage === "check"
-              ? "Couldn't check for a Keyglass update."
-              : flow.stage === "download"
-                ? "The update couldn't be downloaded."
-                : flow.stage === "stop"
-                  ? "The background service couldn't be stopped for the update."
-                  : "The update couldn't be installed."}
-          </strong>{" "}
-          {flow.error.message}
-          {flow.error.recovery ? ` ${flow.error.recovery}` : ""}
-          {flow.daemonRestarted === false &&
-            " The background service didn't start again; quit and reopen Keyglass to start it."}
-        </div>
-      )}
-      {flow.phase === "cancelled" && (
-        <p className="kg-muted" role="status" style={{ margin: "8px 0 0" }}>
-          Update cancelled; nothing was installed.
-          {flow.daemonRestarted === false ? " The background service didn't start again; reopen Keyglass." : ""}
+      {flow.phase === "failed" && flow.stage === "check" && (
+        <p className="kg-muted">
+          Couldn’t check for a Keyglass update. {flow.error.message} {flow.error.recovery}
         </p>
       )}
     </section>
@@ -279,22 +262,14 @@ const KeyboardCard: React.FC<{ center: UpdateCenter; onOpenKeyboardSettings: () 
           )}
         </>
       )}
-      {run && (running || run.job) && !run.error && (
+      {run && running && (
         <div style={{ marginTop: 10 }} role="status">
           <div style={{ fontSize: 13 }}>
-            {run.done
-              ? "Keyboard software updated and verified."
-              : run.job?.step
-                ? `${run.job.step.label} (step ${run.job.step.index} of ${run.job.step.count})`
-                : "Starting the keyboard update…"}
+            {run.job?.step
+              ? `${run.job.step.label} (step ${run.job.step.index} of ${run.job.step.count})`
+              : "Starting the keyboard update…"}
           </div>
-          {!run.done && <Progress value={run.job?.progress ?? null} label="Keyboard update progress" />}
-        </div>
-      )}
-      {run?.error && (
-        <div className="kg-error-banner" role="alert" style={{ marginTop: 10 }}>
-          <strong>The keyboard update didn't finish.</strong> {run.error.message}
-          {run.error.recovery ? ` ${run.error.recovery}` : ""}
+          <Progress value={run.job?.progress ?? null} label="Keyboard update progress" />
         </div>
       )}
     </section>
@@ -322,15 +297,21 @@ const ModulesCard: React.FC<{
   const { rows, builtIn } = center.modules;
   const [busy, setBusy] = useState<string | null>(null);
   const [reviews, setReviews] = useState<Review[]>([]);
-  const [results, setResults] = useState<Record<string, string>>({});
+  const notify = useNotify();
+  const waiting = new Set(reviews.map((r) => r.row.id));
   const updatable = rows.filter((r) => r.hasUpdate && !r.movedTo && r.info);
 
-  const note = (id: string, text: string) => setResults((prev) => ({ ...prev, [id]: text }));
+  const failed = (row: ModuleVersionRow, e: unknown) =>
+    notify({
+      kind: "error",
+      title: `Couldn’t update ${row.name}.`,
+      detail: e instanceof Error ? e.message : String(e),
+    });
 
   const install = async (row: ModuleVersionRow, token: string) => {
     const source = row.info?.source as string;
     const res = await v2Client.installModule(source, true, token);
-    note(row.id, `Updated to ${v(res.preview.disclosure.version)}`);
+    notify({ kind: "success", title: `Updated ${row.name} to ${v(res.preview.disclosure.version)}` });
   };
 
   /** Inspects the update; installs it when nothing it may do changes, otherwise queues a review. */
@@ -349,12 +330,9 @@ const ModulesCard: React.FC<{
       setBusy(row.id);
       try {
         const r = await prepare(row);
-        if (r) {
-          queued.push(r);
-          note(row.id, "Waiting for your review");
-        }
+        if (r) queued.push(r);
       } catch (e) {
-        note(row.id, e instanceof Error ? e.message : String(e));
+        failed(row, e);
       }
     }
     setBusy(null);
@@ -370,7 +348,7 @@ const ModulesCard: React.FC<{
     try {
       await install(r.row, r.token);
     } catch (e) {
-      note(r.row.id, e instanceof Error ? e.message : String(e));
+      failed(r.row, e);
     }
     setBusy(null);
     setReviews((prev) => prev.slice(1));
@@ -402,7 +380,7 @@ const ModulesCard: React.FC<{
             busy={busy === review.row.id}
             onApprove={() => void approve()}
             onCancel={() => {
-              note(review.row.id, "Not updated");
+              notify({ kind: "info", title: `Skipped the update for ${review.row.name}.` });
               setReviews((prev) => prev.slice(1));
             }}
           />
@@ -432,9 +410,13 @@ const ModulesCard: React.FC<{
               <tr key={r.id} aria-label={r.name}>
                 <td style={{ padding: "5px 0" }}>
                   {r.name}
-                  {(results[r.id] || r.movedTo || r.info?.list_name) && (
+                  {(waiting.has(r.id) || r.movedTo || r.info?.list_name) && (
                     <div className="kg-muted" style={{ fontSize: 11 }}>
-                      {results[r.id] ?? (r.movedTo ? `Moved to ${r.movedTo}` : `From ${r.info?.list_name}`)}
+                      {waiting.has(r.id)
+                        ? "Waiting for your review"
+                        : r.movedTo
+                          ? `Moved to ${r.movedTo}`
+                          : `From ${r.info?.list_name}`}
                     </div>
                   )}
                 </td>

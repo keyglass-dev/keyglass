@@ -1,6 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { KeycapsTab } from "../components/KeycapsTab";
+import { renderWithNotifications as render } from "./renderWithNotifications";
 
 afterEach(() => {
   cleanup();

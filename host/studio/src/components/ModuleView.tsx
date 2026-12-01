@@ -1,5 +1,6 @@
 import type React from "react";
 import { useEffect, useState } from "react";
+import { toDaemonError } from "../api/daemonError";
 import {
   type ActiveProfileState,
   type MediaLibraryFile,
@@ -9,6 +10,7 @@ import {
 } from "../api/v2Client";
 import { BindingImportPanel } from "./BindingImportPanel";
 import { KeyboardSurface, type SurfaceKeyGeom } from "./KeyboardSurface";
+import { useNotify } from "./Notifications";
 import { ListSettingEditor } from "./settings/ListSettingEditor";
 import { SettingControl } from "./settings/SettingControl";
 
@@ -43,7 +45,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   const [mediaFiles, setMediaFiles] = useState<MediaLibraryFile[]>([]);
   const [boundByActionId, setBoundByActionId] = useState<Record<string, { keyIndex: number; layer: number }>>({});
   const [statusError, setStatusError] = useState<string | null>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const notify = useNotify();
   const [busyOp, setBusyOp] = useState<string | null>(null);
   const [availUpdate, setAvailUpdate] = useState<ModuleUpdateInfo | null>(null);
 
@@ -51,7 +53,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   useEffect(() => {
     setShowPreview(mod.manifest.category === "background" || mod.manifest.category === "effect");
     setShowLogs(false);
-    setStatusMsg(null);
+
     setReadme(null);
     setAvailUpdate(null);
     if (mod.tier === "installed") {
@@ -170,9 +172,13 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
       await v2Client.updateModuleState(mod.id, { config: { [key]: value } });
       await onUpdated();
       setPreviewTick((t) => t + 1);
-      setStatusMsg("Saved");
+      notify({ kind: "success", title: `Saved settings for ${mod.manifest.name}` });
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({
+        kind: "error",
+        title: `Couldn’t save the settings for ${mod.manifest.name}.`,
+        detail: toDaemonError(err).message,
+      });
     }
   };
 
@@ -185,12 +191,12 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
     await v2Client.reloadModule(mod.id);
     await onUpdated();
     setPreviewTick((t) => t + 1);
-    setStatusMsg("Reloaded");
+    notify({ kind: "success", title: `Reloaded ${mod.manifest.name}` });
   };
 
   const handleUpdate = async () => {
     setBusyOp("update");
-    setStatusMsg(null);
+
     try {
       const check = await v2Client.updateModule(mod.id, false);
       if (check.requires_acceptance) {
@@ -205,9 +211,9 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
       }
       await onUpdated();
       setAvailUpdate(null);
-      setStatusMsg(`Updated ${mod.manifest.name}`);
+      notify({ kind: "success", title: `Updated ${mod.manifest.name}` });
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({ kind: "error", title: `Couldn’t update ${mod.manifest.name}.`, detail: toDaemonError(err).message });
     } finally {
       setBusyOp(null);
     }
@@ -228,11 +234,13 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
         name: `${mod.manifest.name} (Local Fork)`,
       });
       await onUpdated();
-      setStatusMsg(
-        `Forked to ~/.local/share/keyglass/v2/modules/local/${newId.trim()} — edit script.lua and click Reload!`,
-      );
+      notify({ kind: "success", title: `Created an editable copy of ${mod.manifest.name}.` });
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({
+        kind: "error",
+        title: `Couldn’t make a local copy of ${mod.manifest.name}.`,
+        detail: toDaemonError(err).message,
+      });
     } finally {
       setBusyOp(null);
     }
@@ -248,7 +256,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
       await onUpdated();
       onUninstalled?.();
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({ kind: "error", title: `Couldn’t remove ${mod.manifest.name}.`, detail: toDaemonError(err).message });
     } finally {
       setBusyOp(null);
     }
@@ -258,9 +266,13 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
     try {
       await v2Client.triggerAction(mod.id, actionId);
       setPreviewTick((t) => t + 1);
-      setStatusMsg(`Triggered ${actionId}`);
+      notify({ kind: "success", title: `Triggered ${actionId}` });
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      notify({
+        kind: "error",
+        title: `Couldn’t run the ${mod.manifest.name} action.`,
+        detail: toDaemonError(err).message,
+      });
     }
   };
 
@@ -284,9 +296,9 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
     ].join("\n");
     try {
       await navigator.clipboard.writeText(report);
-      setStatusMsg("Copied diagnostic bundle to clipboard.");
+      notify({ kind: "success", title: "Copied diagnostic bundle to clipboard." });
     } catch {
-      setStatusMsg("Could not access clipboard.");
+      notify({ kind: "error", title: "Could not access clipboard." });
     }
   };
 
@@ -416,9 +428,13 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
                     const insp = await v2Client.inspectModule(dest);
                     const res = await v2Client.migrateModule(mod.id, dest, true, insp.inspect_token);
                     await onUpdated();
-                    setStatusMsg(`Migrated ${res.old_id} → ${res.new_id}!`);
+                    notify({ kind: "success", title: `Migrated ${res.old_id} → ${res.new_id}!` });
                   } catch (err) {
-                    setStatusMsg(err instanceof Error ? err.message : String(err));
+                    notify({
+                      kind: "error",
+                      title: `Couldn’t replace ${mod.manifest.name}.`,
+                      detail: toDaemonError(err).message,
+                    });
                   } finally {
                     setBusyOp(null);
                   }
@@ -682,7 +698,6 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
         <button type="button" className="kg-btn-ghost" onClick={() => void handleCopyDebugInfo()}>
           Copy Debug Info
         </button>
-        {statusMsg && <span className="kg-muted">{statusMsg}</span>}
       </div>
 
       {showLogs && (

@@ -4,6 +4,7 @@ import type { DaemonClient, PressRefinementState, PressRefinementStatus } from "
 import { toDaemonError } from "../api/daemonError";
 import type { Job } from "../api/updates";
 import { useMountedRef } from "../hooks/useMountedRef";
+import { useNotify } from "./Notifications";
 
 /** What a keyboard without press-refinement data detects, and what the data is. */
 export const PRESS_REFINEMENT_NOT_INSTALLED =
@@ -36,7 +37,7 @@ export const PressRefinementRow: React.FC<{ client: PressRefinementRowClient; fi
   const [status, setStatus] = useState<PressRefinementStatus | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
-  const [result, setResult] = useState<string | null>(null);
+  const notify = useNotify();
 
   const refresh = useCallback(async () => {
     try {
@@ -58,16 +59,19 @@ export const PressRefinementRow: React.FC<{ client: PressRefinementRowClient; fi
 
   const install = async (path?: string) => {
     setInstalling(true);
-    setResult(null);
+
     try {
       const done = await client.installPressRefinement(path);
       if (!mounted.current) return;
       setStatus({ state: done.state, crc32: done.crc32, active: done.active });
       setRefusal(null);
-      setResult(done.alreadyInstalled ? "The keyboard already had this data." : "Installed and verified.");
+      notify({
+        kind: "success",
+        title: done.alreadyInstalled ? "The keyboard already had this data." : "Installed and verified.",
+      });
     } catch (e) {
       if (!mounted.current) return;
-      setResult(`Not installed: ${toDaemonError(e).message}`);
+      notify({ kind: "error", title: `Not installed: ${toDaemonError(e).message}` });
       void refresh();
     } finally {
       if (mounted.current) setInstalling(false);
@@ -123,7 +127,6 @@ export const PressRefinementRow: React.FC<{ client: PressRefinementRowClient; fi
         </div>
       )}
       {installing && <p className="status-msg">Installing…</p>}
-      {result && <p className="status-msg">{result}</p>}
     </section>
   );
 };

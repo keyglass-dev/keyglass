@@ -1,6 +1,7 @@
 import type React from "react";
 import { useEffect, useState } from "react";
 import { v2Client } from "../../api/v2Client";
+import { useNotify } from "../Notifications";
 import { BUILTIN_ICONS } from "./RuleEditor";
 import type { CustomOverride } from "./rules";
 
@@ -46,7 +47,7 @@ export const OverrideEditor: React.FC<OverrideEditorProps> = ({
 }) => {
   const [scope, setScope] = useState<Scope>("key_layer");
   const [draft, setDraft] = useState<CustomOverride>({});
-  const [note, setNote] = useState<string | null>(null);
+  const notify = useNotify();
 
   const stored = (s: Scope): CustomOverride | undefined =>
     s === "action"
@@ -70,7 +71,6 @@ export const OverrideEditor: React.FC<OverrideEditorProps> = ({
               : "key_layer";
     setScope(first);
     setDraft({ ...(stored(first) ?? {}) });
-    setNote(null);
   }, [keyIndex, activeLayer, action?.action_id]);
 
   const pickScope = (s: Scope) => {
@@ -116,9 +116,9 @@ export const OverrideEditor: React.FC<OverrideEditorProps> = ({
     try {
       const res = await v2Client.importMediaFile(local);
       setDraft((p) => ({ ...p, image: res.name, icon: "" }));
-      setNote(`Imported "${res.name}". Apply to show it on the key.`);
-    } catch (err) {
-      setNote(err instanceof Error ? err.message : String(err));
+      notify({ kind: "success", title: `Imported "${res.name}". Apply to show it on the key.` });
+    } catch {
+      notify({ kind: "error", title: "Couldn’t import the key image." });
     }
   };
 
@@ -244,7 +244,6 @@ export const OverrideEditor: React.FC<OverrideEditorProps> = ({
           Remove
         </button>
       </div>
-      {note && <small className="muted">{note}</small>}
     </section>
   );
 };

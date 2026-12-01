@@ -128,7 +128,7 @@ it("shows the sync status in the sidebar and offers Sync, then says this compute
   expect(control.queryByRole("button", { name: "Copy from keyboard" })).toBeNull();
 
   fireEvent.click(control.getByRole("button", { name: "Sync to keyboard" }));
-  await screen.findByText(/Settings active on keyboard/);
+  await screen.findByText("Synced to keyboard");
   expect(v2.syncBodies).toEqual([{ force: false }]);
   await syncControl().findByText("Synced just now");
   expect(syncControl().getByText("From this computer")).toBeTruthy();

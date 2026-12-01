@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { toDaemonError } from "../api/daemonError";
 import { type BindingLayout, type V2ModuleRecord, v2Client } from "../api/v2Client";
 import { formatKeyActionLabel } from "../types/keyglass";
+import { useNotify } from "./Notifications";
 
 const MAX_IMPORT_BYTES = 512 * 1024;
 const MODIFIERS = [
@@ -48,7 +49,7 @@ export function BindingImportPanel({
   const [layout, setLayout] = useState<BindingLayout | null | undefined>();
   const [activity, setActivity] = useState<"loading" | "importing" | null>("loading");
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const notify = useNotify();
 
   useEffect(() => {
     // The Studio shell refreshes module records whenever the shared daemon revision changes.
@@ -81,19 +82,18 @@ export function BindingImportPanel({
   function refresh() {
     setActivity("loading");
     setError(null);
-    setNotice(null);
   }
 
   async function importSelected() {
     if (!file || activity !== null) return;
     setActivity("importing");
     setError(null);
-    setNotice(null);
+
     try {
       const contents = await readExport(file);
       const result = await v2Client.importBindingLayout(moduleId, contents);
       setLayout(result.layout);
-      if (result.layout) setNotice(`Imported ${file.name} on this computer.`);
+      if (result.layout) notify({ kind: "success", title: `Imported ${file.name} on this computer.` });
       setFile(null);
     } catch (error) {
       setError(`Could not import ${file.name}: ${toDaemonError(error).message}`);
@@ -160,7 +160,7 @@ export function BindingImportPanel({
         </button>
       </div>
       <div role="status" className="kg-muted" style={{ overflowWrap: "anywhere" }}>
-        {activity === "loading" ? "Loading imported bindings…" : activity === "importing" ? "Importing…" : notice}
+        {activity === "loading" ? "Loading imported bindings…" : activity === "importing" ? "Importing…" : null}
       </div>
       {error && (
         <div role="alert" className="kg-error-banner" style={{ overflowWrap: "anywhere" }}>

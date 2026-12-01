@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type AttachmentKind, type HardwareAttachmentBay, type V2ModuleRecord, v2Client } from "../api/v2Client";
 import { KeyboardSurface, type SurfaceKeyGeom } from "./KeyboardSurface";
+import { useNotify } from "./Notifications";
+import { syncNotice } from "./syncNotice";
 
 const ATTACHMENT_OPTIONS: Array<{ kind: AttachmentKind; label: string; opaque: boolean }> = [
   { kind: "clear", label: "Clear Window", opaque: false },
@@ -67,7 +69,7 @@ export function TopBarDockTab({
   const [previewSrc, setPreviewSrc] = useState<string>("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const notify = useNotify();
   const syncTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -89,11 +91,9 @@ export function TopBarDockTab({
     setBays(nextBays);
     try {
       await v2Client.putDisplayAttachments(nextBays);
-      setNotice(
-        `Updated Bay ${bayIndex + 1} → ${opt.label}. Published to keyboard/attachments so notifications & widgets adapt automatically.`,
-      );
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      notify({ kind: "success", title: `Set bay ${bayIndex + 1} to ${opt.label}.` });
+    } catch {
+      notify({ kind: "error", title: "Couldn’t save the Top Bar change." });
     }
   };
 
@@ -103,8 +103,8 @@ export function TopBarDockTab({
       setModules(res.modules);
       onModulesChanged?.(res.modules);
       setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      setError("Couldn’t load Top Bar settings.");
     }
   }, [onModulesChanged]);
 
@@ -227,8 +227,8 @@ export function TopBarDockTab({
     try {
       await v2Client.updateModuleState(dock.id, { config: { [key]: value } });
       scheduleSync();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      notify({ kind: "error", title: "Couldn’t save the Top Bar change." });
     }
   };
 
@@ -248,11 +248,11 @@ export function TopBarDockTab({
         slot_span: chosenSpan,
       });
       setSelectedId(mod.id);
-      setNotice(`Placed ${mod.manifest.name} (${fmtSpan(chosenSpan)} slot)`);
+      notify({ kind: "success", title: `Placed ${mod.manifest.name} (${fmtSpan(chosenSpan)} slot)` });
       await refresh();
       scheduleSync();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      notify({ kind: "error", title: "Couldn’t save the Top Bar change." });
     }
   };
 
@@ -260,11 +260,11 @@ export function TopBarDockTab({
     try {
       await v2Client.updateModuleState(mod.id, { slot_pos: null, slot: null });
       if (selectedId === mod.id) setSelectedId(null);
-      setNotice(`Removed ${mod.manifest.name} from Top Bar`);
+      notify({ kind: "success", title: `Removed ${mod.manifest.name} from Top Bar` });
       await refresh();
       scheduleSync();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      notify({ kind: "error", title: "Couldn’t save the Top Bar change." });
     }
   };
 
@@ -276,8 +276,8 @@ export function TopBarDockTab({
       });
       await refresh();
       scheduleSync();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      notify({ kind: "error", title: "Couldn’t save the Top Bar change." });
     }
   };
 
@@ -291,8 +291,8 @@ export function TopBarDockTab({
       });
       await refresh();
       scheduleSync();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      notify({ kind: "error", title: "Couldn’t save the Top Bar change." });
     }
   };
 
@@ -305,8 +305,8 @@ export function TopBarDockTab({
     try {
       await v2Client.updateModuleState(mod.id, { config: { [key]: value } });
       scheduleSync();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      notify({ kind: "error", title: "Couldn’t save the Top Bar change." });
     }
   };
 
@@ -328,8 +328,14 @@ export function TopBarDockTab({
           onClick={() =>
             void v2Client
               .syncToKeyboard()
-              .then((r) => setNotice(`Synced Top Bar to keyboard (${r.uploaded_files.length} files)`))
-              .catch((e: unknown) => setError(String(e)))
+              .then((r) => notify(syncNotice(r)))
+              .catch(() =>
+                notify({
+                  kind: "error",
+                  title: "Couldn’t sync to the keyboard.",
+                  detail: "Check the connection and sync again.",
+                }),
+              )
           }
         >
           Sync to Keyboard
@@ -339,11 +345,6 @@ export function TopBarDockTab({
       {error && (
         <div style={{ padding: 10, borderRadius: 8, background: "rgba(220, 48, 64, 0.2)", color: "#ff9ca6" }}>
           {error}
-        </div>
-      )}
-      {notice && (
-        <div style={{ padding: 10, borderRadius: 8, background: "rgba(48, 200, 140, 0.16)", color: "#8ef5c8" }}>
-          {notice}
         </div>
       )}
 
