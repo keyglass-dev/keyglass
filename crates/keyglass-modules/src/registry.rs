@@ -109,6 +109,33 @@ pub struct ModulesStateFile {
     pub removed_sources: Vec<RemovedModuleRecord>,
 }
 
+/// Where the built-in Keyglass Official catalog lives.
+pub const OFFICIAL_CATALOG_URL: &str =
+    "https://keyglass-dev.github.io/keyglass-registry/catalog.json";
+
+/// Makes the subscription list contain exactly one daemon-managed official catalog with id
+/// `official` pointing at [`OFFICIAL_CATALOG_URL`]. Earlier installs could hold a bundled copy
+/// inside an app bundle that was later renamed or moved, which silently stopped every update
+/// check. Other subscriptions are kept but can never claim to be official. Returns whether
+/// anything changed.
+pub fn ensure_official_catalog(lists: &mut Vec<CuratedListSubscription>) -> bool {
+    let before = lists.clone();
+    lists.retain(|l| l.id != "official");
+    for l in lists.iter_mut() {
+        l.official = false;
+    }
+    lists.insert(
+        0,
+        CuratedListSubscription {
+            id: "official".into(),
+            name: "Keyglass Official Modules".into(),
+            source: OFFICIAL_CATALOG_URL.into(),
+            official: true,
+        },
+    );
+    *lists != before
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CuratedListSubscription {
     pub id: String,
@@ -1308,5 +1335,46 @@ while True:
                 .to_string(),
             )],
         ),
+    }
+}
+
+#[cfg(test)]
+mod official_catalog_tests {
+    use super::{ensure_official_catalog, CuratedListSubscription, OFFICIAL_CATALOG_URL};
+
+    fn sub(id: &str, source: &str, official: bool) -> CuratedListSubscription {
+        CuratedListSubscription {
+            id: id.into(),
+            name: id.into(),
+            source: source.into(),
+            official,
+        }
+    }
+
+    #[test]
+    fn a_stale_bundled_official_list_is_replaced_and_others_lose_official_status() {
+        let mut lists = vec![
+            sub(
+                "official",
+                "/Applications/OpenFlux Studio.app/Contents/Resources/modules/official-list.json",
+                true,
+            ),
+            sub("my-tap", "https://example.org/catalog.json", true),
+        ];
+        assert!(ensure_official_catalog(&mut lists));
+        assert_eq!(lists[0].id, "official");
+        assert_eq!(lists[0].source, OFFICIAL_CATALOG_URL);
+        assert!(lists[0].official);
+        assert_eq!(lists[1].id, "my-tap");
+        assert!(!lists[1].official);
+        assert!(!ensure_official_catalog(&mut lists), "already normalized");
+    }
+
+    #[test]
+    fn an_empty_list_gets_the_official_catalog() {
+        let mut lists = Vec::new();
+        assert!(ensure_official_catalog(&mut lists));
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].source, OFFICIAL_CATALOG_URL);
     }
 }

@@ -534,6 +534,9 @@ impl V2State {
             .with_host_network(true);
         let discovered = registry.discover();
         let mut state_file = registry.load_state();
+        if keyglass_modules::registry::ensure_official_catalog(&mut state_file.curated_lists) {
+            let _ = registry.save_state(&state_file);
+        }
 
         // Seed a clean, ready-to-use Core Built-In stack on first run (brand-new user experience!)
         // copying all 6 lightweight bundled default backgrounds (~1.2 MB total) into `<data_dir>/media/`
@@ -599,14 +602,6 @@ impl V2State {
                         },
                     );
                 }
-            }
-            if state_file.curated_lists.is_empty() {
-                state_file.curated_lists.push(CuratedListSubscription {
-                    id: "official".into(),
-                    name: "Keyglass Official Modules".into(),
-                    source: "https://keyglass-dev.github.io/keyglass-registry/catalog.json".into(),
-                    official: true,
-                });
             }
             let _ = registry.save_state(&state_file);
         }
@@ -3129,6 +3124,9 @@ async fn add_curated_list(
             "\"official\" is reserved for the built-in Keyglass Official catalog",
         );
     }
+    let mut sub = sub;
+    // Only the daemon-managed catalog is official.
+    sub.official = false;
     let mut saved = state.v2.registry.load_state();
     saved.curated_lists.retain(|l| l.id != sub.id);
     saved.curated_lists.push(sub);
