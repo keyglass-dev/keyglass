@@ -207,3 +207,16 @@ it("opens Settings with Cmd+, or Ctrl+,", async () => {
   fireEvent.keyDown(window, { key: ",", ctrlKey: true });
   expect(currentSection()).toBe("About");
 });
+
+it("the keyboard display can sleep only when the computer's display sleeps", async () => {
+  renderApp();
+  fireEvent.click(await sidebar().findByRole("button", { name: "Settings" }));
+  const follow = await screen.findByRole("checkbox", { name: /Sleep when the computer’s display sleeps/ });
+  await waitFor(() => expect((follow as HTMLInputElement).checked).toBe(true));
+
+  const timer = screen.getByRole("combobox", { name: "Also sleep after no typing for" });
+  fireEvent.change(timer, { target: { value: "0" } });
+  await waitFor(() => expect(v2.displayPower).toMatchObject({ timeoutSec: 0, followHostDisplay: true }));
+  expect(within(timer).getByRole("option", { name: "Never (only when the computer’s display sleeps)" })).toBeTruthy();
+  expect(screen.getByText("With no computer connected (on battery), the display stays on.")).toBeTruthy();
+});

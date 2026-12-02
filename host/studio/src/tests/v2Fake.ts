@@ -52,6 +52,9 @@ export class V2Fake {
     return Response.json({ events: [this.setupMessage()], latest_seq: this.setupSeq });
   }
   modules: V2ModuleRecord[] = [];
+  /** The keyboard display's sleep and brightness settings. */
+  displayPower = { brightness: 80, timeoutSec: 300, followHostDisplay: true };
+  powerBodies: unknown[] = [];
   /** Bumped when the installed modules change, as the daemon does. */
   modulesRev = 1;
   moduleUpdates: ModuleUpdateInfo[] = [];
@@ -84,6 +87,14 @@ export class V2Fake {
             return Response.json({ pid: 1, modules_rev: this.modulesRev, usb_protocol: this.usb });
           case "/v2/modules":
             return Response.json({ modules: this.modules, modules_rev: this.modulesRev });
+          case "/v2/display/prefs":
+            return Response.json({ power: this.displayPower });
+          case "/v2/display/parallax":
+            return Response.json({ ok: true });
+          case "/v2/display/power":
+            this.powerBodies.push(body);
+            this.displayPower = { ...this.displayPower, ...body };
+            return Response.json({ ok: true });
           case "/v2/modules/updates":
             return Response.json({ updates: this.moduleUpdates, available_count: 0 });
           case "/v2/keyboard/sync-check":

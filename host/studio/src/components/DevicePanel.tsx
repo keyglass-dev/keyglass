@@ -134,22 +134,30 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
     };
   }, []);
 
+  /** Says so when a display setting didn't reach the daemon, instead of failing silently. */
+  const saved = (write: Promise<unknown>) =>
+    write.catch((err) =>
+      notify({ kind: "error", title: "Couldn’t save the display setting.", detail: toDaemonError(err).message }),
+    );
+
   const patchSettings = (partial: Partial<SettingsConfig>) => {
     if (settings && onChangeSettings) {
       const next = { ...settings, ...partial };
       onChangeSettings(next);
-      void v2Client.putDisplayParallax({
-        parallaxActive: next.parallaxActive,
-        eyeHeight: next.eyeHeight,
-        eyeDistanceFromFront: next.eyeDistanceFromFront,
-        footStandMode: next.footStandMode,
-        displayOffsetX: next.displayOffsetX,
-        displayOffsetY: next.displayOffsetY,
-        showAlignmentGrid: next.showAlignmentGrid,
-      });
+      void saved(
+        v2Client.putDisplayParallax({
+          parallaxActive: next.parallaxActive,
+          eyeHeight: next.eyeHeight,
+          eyeDistanceFromFront: next.eyeDistanceFromFront,
+          footStandMode: next.footStandMode,
+          displayOffsetX: next.displayOffsetX,
+          displayOffsetY: next.displayOffsetY,
+          showAlignmentGrid: next.showAlignmentGrid,
+        }),
+      );
       if (typeof partial.timeout === "number") {
         setV2Timeout(partial.timeout);
-        void v2Client.putDisplayPower({ brightness, timeoutSec: partial.timeout, followHostDisplay });
+        void saved(v2Client.putDisplayPower({ brightness, timeoutSec: partial.timeout, followHostDisplay }));
       }
     }
   };
@@ -395,22 +403,9 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                 onChange={(e) => {
                   const b = Number(e.target.value);
                   setBrightness(b);
-                  void v2Client.putDisplayPower({ brightness: b, timeoutSec: v2Timeout, followHostDisplay });
+                  void saved(v2Client.putDisplayPower({ brightness: b, timeoutSec: v2Timeout, followHostDisplay }));
                 }}
               />
-            </label>
-            <label className="field" style={{ marginTop: 10 }}>
-              <span>Auto-Sleep After Inactivity</span>
-              <select value={v2Timeout} onChange={(e) => patchSettings({ timeout: Number(e.target.value) })}>
-                <option value={0}>Never (timeout off)</option>
-                <option value={60}>1 minute</option>
-                <option value={120}>2 minutes</option>
-                <option value={300}>5 minutes (Default)</option>
-                <option value={600}>10 minutes</option>
-                <option value={900}>15 minutes</option>
-                <option value={1800}>30 minutes</option>
-                <option value={3600}>60 minutes</option>
-              </select>
             </label>
             <label className="checkbox-field" style={{ marginTop: 10 }}>
               <input
@@ -419,18 +414,40 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                 onChange={(e) => {
                   const next = e.target.checked;
                   setFollowHostDisplay(next);
-                  void v2Client.putDisplayPower({
-                    brightness,
-                    timeoutSec: v2Timeout,
-                    followHostDisplay: next,
-                  });
+                  void saved(
+                    v2Client.putDisplayPower({
+                      brightness,
+                      timeoutSec: v2Timeout,
+                      followHostDisplay: next,
+                    }),
+                  );
                 }}
               />
               <span>
-                Match computer display sleep
-                {followsDisplaySleep ? " (follows macOS monitor sleep & wake)" : " (when supported by host)"}
+                Sleep when the computer’s display sleeps, and wake with it
+                {followsDisplaySleep ? "" : " (when this computer reports it)"}
               </span>
             </label>
+            <label className="field" style={{ marginTop: 10 }}>
+              <span>{followHostDisplay ? "Also sleep after no typing for" : "Sleep after no typing for"}</span>
+              <select value={v2Timeout} onChange={(e) => patchSettings({ timeout: Number(e.target.value) })}>
+                <option value={0}>
+                  {followHostDisplay ? "Never (only when the computer’s display sleeps)" : "Never"}
+                </option>
+                <option value={60}>1 minute</option>
+                <option value={120}>2 minutes</option>
+                <option value={300}>5 minutes (default)</option>
+                <option value={600}>10 minutes</option>
+                <option value={900}>15 minutes</option>
+                <option value={1800}>30 minutes</option>
+                <option value={3600}>60 minutes</option>
+              </select>
+            </label>
+            {followHostDisplay && v2Timeout === 0 && (
+              <p className="kg-muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
+                With no computer connected (on battery), the display stays on.
+              </p>
+            )}
 
             <div className="rail-divider" style={{ margin: "14px 0" }} />
             <h3>Parallax &amp; Optical Alignment</h3>
