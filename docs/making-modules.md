@@ -106,7 +106,7 @@ Keyglass runs the **same** Lua 5.4 runtime and hierarchical pub/sub bus in two p
 1. **On the keyboard** (ARM64 RK3566 Linux): runs your `script.lua` and `.glsl` shaders directly at 60 FPS with zero PC needed (`host_requirement = "none"` or `"optional"`).
 2. **On your computer** (macOS / Linux / Windows): runs Studio’s live preview plus any optional `entrypoints.host` companion script (Python, Node, shell, or native binary).
 
-Both brokers mirror subscribed topics automatically over a full-duplex USB link (`OFV2`). When you save edits locally and sync, Keyglass uploads every file in your module folder (including subfolders like `lib/` and `shaders/`) directly to `/home/root/keyglass/v2/modules/<id>/` on the keyboard.
+Both brokers mirror subscribed topics automatically over a full-duplex USB link (`OFV2`). When you save edits locally and sync, Keyglass uploads keyboard assets from your module folder (including subfolders like `lib/` and `shaders/`, but not host scripts under `host/` or host-helper state under `data/`) directly to `/home/root/keyglass/v2/modules/<id>/` on the keyboard.
 
 ### Display Coordinates
 
@@ -437,7 +437,7 @@ Declare `host = "host/worker.py"` in `[entrypoints]`. Keyglass starts your proce
 - `KEYGLASS_BUS_TOKEN` — bearer token for `KEYGLASS_BUS_URL`
 - `KEYGLASS_CONFIG_JSON` — JSON object of the module’s current settings
 - `KEYGLASS_MODULE_ID` / `KEYGLASS_MODULE_DIR`
-- `KEYGLASS_MODULE_DATA_DIR` — `<module dir>/data`, kept across updates: put the module's own user data here
+- `KEYGLASS_MODULE_DATA_DIR` — `<module dir>/data`, kept across updates and not copied to the keyboard: put the host helper’s user data here
 - `KEYGLASS_DATA_DIR` — Keyglass's data folder on this computer (don't hard-code `~/.local/share/keyglass`; it differs per OS)
 - `KEYGLASS_FFMPEG` — the FFmpeg bundled with Keyglass, when present; use it before looking on `PATH`
 - `PATH` — your session's PATH plus the usual package-manager folders (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`), because a daemon started at login otherwise gets a minimal one. Find other tools (`python3`, `node`, `yt-dlp`) through it, and print what to install when one is missing.
@@ -523,6 +523,7 @@ Want to tweak a built-in or installed module?
 - Click **Fork to Local** inside the module’s detail view (or run `fluxctl modules fork <id> <new-id>`).
 - Keyglass copies the module into `~/.local/share/keyglass/v2/modules/local/<new-id>/`.
 - Edit `script.lua` or `module.toml` with any editor; Keyglass hot-reloads on save, and `fluxctl keyboard sync` pushes your changes straight to the keyboard.
+- To follow whether the keyboard has this computer’s current setup, run `fluxctl bus sub host/keyboard/sync`. The daemon retains the latest observation: `connection` (`connected`, `unreadable`, or `disconnected`), `revision` (increasing within one daemon process), and `in_sync` (`true`, `false`, or `null` when unknown). When connected, it includes the same setup/origin fields as `GET /v2/keyboard/sync-check`. A fresh one-off check still uses that endpoint.
 
 ### Profiling Latency & Using the Built-In MCP Server
 

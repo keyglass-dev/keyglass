@@ -34,6 +34,7 @@ import { StreamDeckView } from "./components/StreamDeckView";
 import { syncNotice } from "./components/syncNotice";
 import { TopBarDockTab } from "./components/TopBarDockTab";
 import { UpdatesView } from "./components/UpdatesView";
+import { useKeyboardSetup } from "./hooks/useKeyboardSetup";
 import { type UpdateCenterOptions, useUpdateCenter } from "./hooks/useUpdateCenter";
 import type { AssetCatalog, DeviceStatus, KeyglassConfig, PreviewKeyRect } from "./types/keyglass";
 import { isKeyboardConnected, PLACEHOLDER_CONFIG } from "./types/keyglass";
@@ -391,55 +392,29 @@ const Studio: React.FC<AppProps> = ({
     return () => window.removeEventListener("keydown", onKey);
   }, [openSettings]);
 
-  // When the keyboard connects (or Studio opens with it connected), find out whose setup it holds:
-  // the sidebar's sync status shows it, and the banner offers a setup another computer synced that
-  // this one hasn't caught up with (until "Not now" for that setup).
-  const [syncOrigin, setSyncOrigin] = useState<KeyboardSetupOrigin | null>(null);
+  const setup = useKeyboardSetup();
+  const syncOrigin = setup?.origin ?? null;
+  const setupConnected = setup?.connected ?? keyboardConnected;
   const [dismissedSetup, setDismissedSetup] = useState<string | null>(null);
-  const checkSetupOrigin = useCallback(async (): Promise<boolean> => {
-    try {
-      setSyncOrigin(await v2Client.checkKeyboardSync());
-      return true;
-    } catch {
-      return false;
-    }
-  }, []);
   const setupOrigin =
     syncOrigin &&
+    syncOrigin.in_sync !== true &&
     (syncOrigin.from_other_computer ?? syncOrigin.conflict) &&
     setupSignature(syncOrigin) !== dismissedSetup
       ? syncOrigin
       : null;
 
   useEffect(() => {
-    if (!keyboardConnected) {
-      setSyncOrigin(null);
-      setDismissedSetup(null);
-      return;
-    }
-    void refreshUpdates();
-    let alive = true;
-    let timer: number | undefined;
-    // The keyboard's files may not be readable the moment it appears; try a few times.
-    const attempt = (left: number) => {
-      void checkSetupOrigin().then((ok) => {
-        if (!ok && alive && left > 0) timer = window.setTimeout(() => attempt(left - 1), 4000);
-      });
-    };
-    attempt(3);
-    // Keep the sidebar's "up to date on keyboard / changes not on keyboard" current as settings
-    // change here or another computer syncs.
-    const poll = window.setInterval(() => void checkSetupOrigin(), 15000);
-    return () => {
-      alive = false;
-      window.clearInterval(poll);
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, [keyboardConnected, checkSetupOrigin, refreshUpdates]);
+    if (!setupConnected) setDismissedSetup(null);
+  }, [setupConnected]);
+
+  useEffect(() => {
+    if (keyboardConnected) void refreshUpdates();
+  }, [keyboardConnected, refreshUpdates]);
 
   const handleKeepLocalSetup = async () => {
     try {
-      setSyncOrigin(await v2Client.keepLocalSetup());
+      await v2Client.keepLocalSetup();
       notify({
         kind: "info",
         title: "Keeping this computer's setup",
@@ -468,7 +443,6 @@ const Studio: React.FC<AppProps> = ({
     try {
       const res = await v2Client.syncToKeyboard(force);
       notify(syncNotice(res));
-      if (res.ok && res.persisted_verified) void checkSetupOrigin();
     } catch {
       notify({
         kind: "error",
@@ -492,7 +466,6 @@ const Studio: React.FC<AppProps> = ({
         return;
       }
       setModuleReview(null);
-      void checkSetupOrigin();
       await refreshModules();
       await refreshActiveProfile();
       const skipped = adopted.skipped_modules?.length ?? 0;
@@ -538,7 +511,7 @@ const Studio: React.FC<AppProps> = ({
     await runKeyboardPush(false);
   };
 
-  const syncState = keyboardSyncState(keyboardConnected, syncOrigin);
+  const syncState = keyboardSyncState(setupConnected, syncOrigin, setup?.unreadable);
 
   // The sidebar lists only the modules the person has turned on.
   const navModules = useMemo(() => sidebarModules(modules), [modules]);

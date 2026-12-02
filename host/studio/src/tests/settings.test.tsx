@@ -130,8 +130,8 @@ it("shows the sync status in the sidebar and offers Sync, then says this compute
   fireEvent.click(control.getByRole("button", { name: "Sync to keyboard" }));
   await screen.findByText("Synced to keyboard");
   expect(v2.syncBodies).toEqual([{ force: false }]);
-  await syncControl().findByText("Synced just now");
-  expect(syncControl().getByText("From this computer")).toBeTruthy();
+  await syncControl().findByText("Up to date on keyboard");
+  expect(syncControl().queryByRole("button", { name: "Sync to keyboard" })).toBeNull();
 });
 
 it("offers Copy when the keyboard holds another computer's setup, even after 'Not now', and asks first", async () => {

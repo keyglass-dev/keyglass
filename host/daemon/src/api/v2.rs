@@ -5,6 +5,7 @@
 //! presets, synthetic input simulation, and live GPU compositor previews (`keyglass-compositor`).
 
 mod adopt;
+mod setup_status;
 mod sync_origin;
 
 use crate::api::state::{default_data_dir, ApiState};
@@ -259,6 +260,7 @@ fn match_profile_against_app(
 pub struct V2State {
     /// Authoritative live host bus mirrored cleanly with the keyboard over OFV2.
     pub broker: Broker,
+    pub(super) setup_status: setup_status::SetupStatus,
     /// Isolated preview-only broker for host-side display Lua modules (`runtime`).
     /// Fed strictly one-way (`broker -> preview_broker`) so Studio previews NEVER overwrite
     /// keyboard `keys/providers/*`, blank keycaps on unplug, or double-fire Flux actions!
@@ -344,12 +346,18 @@ fn resolve_bundled_modules_dir() -> PathBuf {
 }
 
 fn resolve_bundled_asset_path(rel_or_abs: &str) -> Option<PathBuf> {
+    bundled_asset_candidates(rel_or_abs)
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+fn bundled_asset_candidates(rel_or_abs: &str) -> Vec<PathBuf> {
     let direct = PathBuf::from(rel_or_abs);
-    if direct.is_file() {
-        return Some(direct);
+    if direct.is_absolute() {
+        return vec![direct];
     }
     let rel = rel_or_abs.trim_start_matches("./");
-    let mut candidates = Vec::new();
+    let mut candidates = vec![direct];
     if let Ok(exe) = std::env::current_exe() {
         if let Some(p) = exe.parent() {
             candidates.push(p.join(rel));
@@ -371,7 +379,7 @@ fn resolve_bundled_asset_path(rel_or_abs: &str) -> Option<PathBuf> {
                 .join(rel),
         );
     }
-    candidates.into_iter().find(|p| p.is_file())
+    candidates
 }
 
 fn load_font_bytes() -> Option<Vec<u8>> {
@@ -644,6 +652,7 @@ impl V2State {
         };
         let state = Arc::new(Self {
             broker,
+            setup_status: setup_status::SetupStatus::default(),
             preview_broker,
             registry,
             runtime: Mutex::new(runtime),
@@ -3544,30 +3553,18 @@ struct KeyboardSyncBody {
     force: bool,
 }
 
+/// Start the single publisher of the observed setup status. HTTP checks, subscriptions, and setup
+/// writes all use the same comparison; no individual editor has to invalidate its own view.
+pub fn start_setup_status(state: &Arc<ApiState>) {
+    setup_status::start(state);
+}
+
 async fn keyboard_sync_check_v2(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
-    let v2 = state.v2.clone();
-    let device = state.device.clone();
-    let res = tokio::task::spawn_blocking(move || {
-        let host = v2.load_host_identity();
-        let marker = sync_origin::reconciled_path(&v2.registry.state_path);
-        let origin = sync_origin::check(&*device, &marker, &host.host_id)?;
-        let local = local_setup_digest(&v2, &host);
-        Ok::<_, String>((origin, local))
-    })
-    .await;
+    let res =
+        tokio::task::spawn_blocking(move || state.v2.setup_status.check(&state.v2, &*state.device))
+            .await;
     match res {
-        Ok(Ok((origin, local))) => {
-            let mut body = origin.to_json();
-            // Whether a sync would change anything: the keyboard already holds exactly this
-            // computer's current setup. Unknown when either digest is missing.
-            let remote = origin.remote.as_ref().and_then(|r| r.setup_sha256.clone());
-            body["local_setup_sha256"] = json!(local);
-            body["in_sync"] = match (remote, &local) {
-                (Some(r), Some(l)) => json!(&r == l),
-                _ => Value::Null,
-            };
-            (StatusCode::OK, Json(body))
-        }
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)),
         Ok(Err(e)) => err_resp(StatusCode::BAD_GATEWAY, e),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -3575,7 +3572,11 @@ async fn keyboard_sync_check_v2(State(state): State<Arc<ApiState>>) -> impl Into
 
 /// The setup digest a sync from this computer would record, computed without touching the
 /// keyboard: every managed file is staged against a device that holds nothing and keeps nothing.
-fn local_setup_digest(v2: &V2State, host: &HostIdentity) -> Option<String> {
+fn local_setup_digest(
+    v2: &V2State,
+    host: &HostIdentity,
+    inputs: &mut setup_status::Inputs,
+) -> Option<String> {
     struct DigestOnly;
     impl crate::api::state::DeviceSink for DigestOnly {
         fn is_connected(&self) -> (bool, bool) {
@@ -3611,7 +3612,7 @@ fn local_setup_digest(v2: &V2State, host: &HostIdentity) -> Option<String> {
     }
     let discovered = v2.registry.discover();
     let mut kb_state = v2.registry.load_state();
-    sync_v2_to_device(
+    sync_with_inputs(
         &DigestOnly,
         &discovered,
         &mut kb_state,
@@ -3620,6 +3621,7 @@ fn local_setup_digest(v2: &V2State, host: &HostIdentity) -> Option<String> {
             id: &host.host_id,
             name: &host.host_name,
         },
+        inputs,
     )
     .ok()
     .and_then(|r| r.meta.setup_sha256)
@@ -3631,9 +3633,11 @@ async fn keyboard_keep_local_v2(State(state): State<Arc<ApiState>>) -> impl Into
     let v2 = state.v2.clone();
     let device = state.device.clone();
     let res = tokio::task::spawn_blocking(move || {
-        let host = v2.load_host_identity();
-        let marker = sync_origin::reconciled_path(&v2.registry.state_path);
-        sync_origin::keep_this_computer(&*device, &marker, &host.host_id)
+        v2.setup_status.write(|| {
+            let host = v2.load_host_identity();
+            let marker = sync_origin::reconciled_path(&v2.registry.state_path);
+            sync_origin::keep_this_computer(&*device, &marker, &host.host_id)
+        })
     })
     .await;
     match res {
@@ -3662,12 +3666,14 @@ async fn keyboard_adopt_v2(
     let v2 = state.v2.clone();
     let options = options.map(|Json(o)| o).unwrap_or_default();
     let res = tokio::task::spawn_blocking(move || {
-        adopt::from_keyboard(
-            &v2,
-            &*device,
-            &options,
-            keyglass_modules::registry::OFFICIAL_CATALOG_URL,
-        )
+        v2.setup_status.write(|| {
+            adopt::from_keyboard(
+                &v2,
+                &*device,
+                &options,
+                keyglass_modules::registry::OFFICIAL_CATALOG_URL,
+            )
+        })
     })
     .await;
 
@@ -3702,6 +3708,7 @@ async fn keyboard_adopt_v2(
                 build_attachments_bus_payload(prefs.get("attachments")),
                 PublishOptions::retained(),
             );
+            state.v2.setup_status.invalidate();
             (StatusCode::OK, Json(summary))
         }
         Ok(Err(e)) => err_resp(StatusCode::BAD_GATEWAY, e),
@@ -3764,7 +3771,10 @@ async fn keyboard_sync_v2(
     let broker = state.v2.broker.clone();
     let v2 = state.v2.clone();
     let local_host_id = v2.load_host_identity().host_id;
-    let res = tokio::task::spawn_blocking(move || push_setup(&v2, &*device, force)).await;
+    let res = tokio::task::spawn_blocking(move || {
+        v2.setup_status.write(|| push_setup(&v2, &*device, force))
+    })
+    .await;
 
     match res {
         Ok(Err(PushRefusal::OtherComputer(remote))) => (
@@ -3860,6 +3870,24 @@ fn sync_v2_to_device(
     kb_state_path: &std::path::Path,
     host: &SyncHost<'_>,
 ) -> Result<KeyboardSyncReport, String> {
+    sync_with_inputs(
+        device,
+        discovered,
+        kb_state,
+        kb_state_path,
+        host,
+        &mut setup_status::Inputs::default(),
+    )
+}
+
+fn sync_with_inputs(
+    device: &dyn crate::api::state::DeviceSink,
+    discovered: &BTreeMap<String, keyglass_modules::DiscoveredModule>,
+    kb_state: &mut keyglass_modules::ModulesStateFile,
+    kb_state_path: &std::path::Path,
+    host: &SyncHost<'_>,
+    inputs: &mut setup_status::Inputs,
+) -> Result<KeyboardSyncReport, String> {
     let host_id_for_sync = host.id;
     let (has_bridge, _) = device.is_connected();
     if !has_bridge {
@@ -3945,8 +3973,8 @@ fn sync_v2_to_device(
     };
 
     // Single Source of Truth: sync ALL enabled modules (bundled, installed, AND local)
-    // to `/home/root/keyglass/v2/modules/<id>/` (skipping host-only `host/` scripts,
-    // `.git`, `.DS_Store`, `__pycache__`), uploading ONLY changed files!
+    // to `/home/root/keyglass/v2/modules/<id>/`, skipping host-only scripts and data,
+    // repo metadata and Studio-only preview assets.
     for (id, dm) in discovered {
         let is_enabled = kb_state.modules.get(id).map(|s| s.enabled).unwrap_or(false);
         if !is_enabled && dm.tier == keyglass_modules::ModuleTier::Bundled {
@@ -3959,14 +3987,9 @@ fn sync_v2_to_device(
             };
             for entry in rd.flatten() {
                 let p = entry.path();
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name == ".git"
-                    || name == ".DS_Store"
-                    || name == "__pycache__"
-                    || name == "host"
-                    || name == "README.md"
-                    || name == "preview.gif"
-                    || name == "preview.png"
+                if !p
+                    .strip_prefix(&dm.path)
+                    .is_ok_and(setup_status::syncs_module_path)
                 {
                     continue;
                 }
@@ -4000,7 +4023,7 @@ fn sync_v2_to_device(
                 .map(|p| p.join("Resources/assets/shortcuts"))
         }),
     ];
-    if let Some(sc_dir) = shortcut_dirs.into_iter().flatten().find(|d| d.is_dir()) {
+    if let Some(sc_dir) = inputs.shortcuts(shortcut_dirs.into_iter().flatten()) {
         if let Ok(rd) = std::fs::read_dir(&sc_dir) {
             for entry in rd.flatten() {
                 let p = entry.path();
@@ -4021,6 +4044,7 @@ fn sync_v2_to_device(
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("display_prefs.json");
+    inputs.file(&prefs_local);
     if let Ok(bytes) = std::fs::read(&prefs_local) {
         acc.put_if_changed("/home/root/keyglass/v2/display_prefs.json", &bytes)?;
     }
@@ -4030,6 +4054,7 @@ fn sync_v2_to_device(
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("profiles.json");
+    inputs.file(&prof_local);
     if let Ok(bytes) = std::fs::read(&prof_local) {
         for remote in [
             "/home/root/keyglass/v2/profiles.json".to_string(),
@@ -4044,6 +4069,7 @@ fn sync_v2_to_device(
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("streamdeck/buttons.json");
+    inputs.file(&sd_btns_path);
     if let Ok(raw) = std::fs::read_to_string(&sd_btns_path) {
         if let Ok(doc) = serde_json::from_str::<StreamDeckButtonsFile>(&raw) {
             let media_dir = default_data_dir().join("media");
@@ -4054,6 +4080,7 @@ fn sync_v2_to_device(
                         .and_then(|n| n.to_str())
                         .unwrap_or(fname);
                     let lp = media_dir.join(clean);
+                    inputs.file(&lp);
                     if lp.is_file() {
                         let remote = format!("/home/root/keyglass/media/{clean}");
                         acc.put_media_if_missing(&remote, &lp)?;
@@ -4068,6 +4095,7 @@ fn sync_v2_to_device(
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("module_actions.json");
+    inputs.file(&actions_local);
     if let Ok(bytes) = std::fs::read(&actions_local) {
         acc.put_if_changed("/home/root/keyglass/v2/module_actions.json", &bytes)?;
     }
@@ -4084,6 +4112,7 @@ fn sync_v2_to_device(
                             .and_then(|n| n.to_str())
                             .unwrap_or(img_name);
                         let lp = media_dir.join(fname);
+                        inputs.file(&lp);
                         if lp.is_file() {
                             let remote = format!("/home/root/keyglass/media/{fname}");
                             acc.put_media_if_missing(&remote, &lp)?;
@@ -4116,7 +4145,7 @@ fn sync_v2_to_device(
             else {
                 continue;
             };
-            let resolved_lp = resolve_bundled_asset_path(&media_str);
+            let resolved_lp = inputs.media(bundled_asset_candidates(&media_str));
             if let Some(lp) = resolved_lp.as_deref() {
                 if let Some(fname) = lp.file_name().and_then(|n| n.to_str()) {
                     let remote_media = format!("/home/root/keyglass/media/{fname}");
@@ -4134,6 +4163,7 @@ fn sync_v2_to_device(
         .map(|data_dir| data_dir.join("config"))
     {
         let cs = cfg_dir.join("custom_shortcuts.json");
+        inputs.file(&cs);
         if cs.is_file() {
             if let Ok(bytes) = std::fs::read(&cs) {
                 acc.put_if_changed("/home/root/keyglass/v2/custom_shortcuts.json", &bytes)?;
@@ -4187,12 +4217,8 @@ fn sync_v2_to_device(
             meta.synced_at_ms = prev.synced_at_ms;
         }
     }
-    if let Ok(meta_bytes) = serde_json::to_vec_pretty(&meta) {
-        let _ = acc.put_if_changed(sync_origin::REMOTE_META, &meta_bytes);
-    }
-
     // Honest device readback check: confirms bytes actually persisted on the keyboard filesystem.
-    let (readback_state_sha256, persisted_verified, persisted_error) =
+    let (readback_state_sha256, mut persisted_verified, mut persisted_error) =
         match device.get_file(remote_state) {
             Ok(rb) => {
                 let rb_sha = sha256_hex_bytes(&rb);
@@ -4217,6 +4243,14 @@ fn sync_v2_to_device(
                 )),
             ),
         };
+
+    if persisted_verified {
+        let bytes = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
+        if let Err(e) = acc.put_if_changed(sync_origin::REMOTE_META, &bytes) {
+            persisted_verified = false;
+            persisted_error = Some(format!("failed to record the keyboard setup: {e}"));
+        }
+    }
 
     Ok(KeyboardSyncReport {
         uploaded_files: acc.uploaded_files,
@@ -6053,7 +6087,7 @@ mod sync_tests {
             .clone()
             .expect("sync records a digest");
         assert_eq!(
-            local_setup_digest(&v2, &host).as_deref(),
+            local_setup_digest(&v2, &host, &mut setup_status::Inputs::default()).as_deref(),
             Some(synced.as_str())
         );
 
@@ -6068,7 +6102,7 @@ mod sync_tests {
         );
         v2.registry.save_state(&state).unwrap();
         assert_ne!(
-            local_setup_digest(&v2, &host).as_deref(),
+            local_setup_digest(&v2, &host, &mut setup_status::Inputs::default()).as_deref(),
             Some(synced.as_str())
         );
         drop(v2);
@@ -6368,6 +6402,7 @@ publishes = []
             sync_v2_to_device(&rb_dev, &discovered, &mut kb_state, &state_path, &HOST_1).unwrap();
         assert!(!r3.persisted_verified);
         assert!(r3.persisted_error.is_some());
+        assert!(sync_origin::read_remote(&rb_dev).unwrap().is_none());
 
         // 5. Genuine USB transport read error (not ENOENT) fails fast instead of blindly writing!
         struct TransportErrDevice;
@@ -6459,6 +6494,112 @@ publishes = []
             let marker = sync_origin::reconciled_path(&self.v2.registry.state_path);
             sync_origin::keep_this_computer(kb, &marker, &host.host_id).unwrap()
         }
+    }
+
+    #[tokio::test]
+    async fn setup_status_is_pushed_after_module_enable_sync_and_an_offline_edit() {
+        use axum::{
+            body::{to_bytes, Body},
+            http::Request,
+        };
+        use std::time::Duration;
+        use tower::ServiceExt;
+
+        async fn call(app: &Router, method: &str, path: &str, body: &str) -> Value {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("authorization", "Bearer test-token")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_owned()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let text = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            assert!(
+                status.is_success(),
+                "{method} {path}: {status} {}",
+                String::from_utf8_lossy(&text)
+            );
+            serde_json::from_slice(&text).unwrap()
+        }
+
+        async fn wait_for_status(app: &Router, seq: &mut u64, expected: bool) {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    let path = format!(
+                        "/v2/bus/events?pattern=host%2Fkeyboard%2Fsync&since_seq={seq}&wait_ms=500"
+                    );
+                    let reply = call(app, "GET", &path, "").await;
+                    let events = reply["events"].as_array().unwrap();
+                    *seq = reply["latest_seq"].as_u64().unwrap();
+                    if let Some(last) = events.last() {
+                        if last["payload"]["in_sync"] == expected {
+                            assert!(last["payload"]["revision"].as_u64().unwrap() > 0);
+                            break;
+                        }
+                    }
+                }
+            })
+            .await
+            .expect(if expected {
+                "missing up-to-date status"
+            } else {
+                "missing changes-not-on-keyboard status"
+            });
+        }
+
+        let computer = Computer::new("test-setup", "Test Setup", "demo-mod");
+        let device = Arc::new(FakeKeyboardDevice::new());
+        let state = ApiState::with_v2(
+            device,
+            Some("test-token".into()),
+            Duration::from_secs(1),
+            computer.dir.join("icons"),
+            computer.v2.clone(),
+        );
+        let app = router(state.clone());
+        let patch = "/v2/modules/demo-mod/state";
+        call(&app, "PUT", patch, r#"{"enabled":false}"#).await;
+        assert_eq!(
+            call(&app, "POST", "/v2/keyboard/sync", "{}").await["persisted_verified"],
+            true
+        );
+        start_setup_status(&state);
+        let mut seq = 0;
+        wait_for_status(&app, &mut seq, true).await;
+
+        call(&app, "PUT", patch, r#"{"enabled":true}"#).await;
+        wait_for_status(&app, &mut seq, false).await;
+        assert_eq!(
+            call(&app, "POST", "/v2/keyboard/sync", "{}").await["persisted_verified"],
+            true
+        );
+        wait_for_status(&app, &mut seq, true).await;
+
+        let module = computer.dir.join("v2/modules/local/demo-mod");
+        std::fs::create_dir(module.join("data")).unwrap();
+        std::fs::write(module.join("data/cache.bin"), b"host-only data").unwrap();
+        let path =
+            format!("/v2/bus/events?pattern=host%2Fkeyboard%2Fsync&since_seq={seq}&wait_ms=350");
+        assert_eq!(call(&app, "GET", &path, "").await["events"], json!([]));
+        std::fs::write(module.join("caption.txt"), b"Keyboard-visible asset").unwrap();
+        wait_for_status(&app, &mut seq, false).await;
+        let sync = call(&app, "POST", "/v2/keyboard/sync", "{}").await;
+        assert_eq!(sync["persisted_verified"], true);
+        let uploaded = sync["uploaded_files"].as_array().unwrap();
+        assert!(uploaded
+            .iter()
+            .any(|path| path.as_str().unwrap().ends_with("caption.txt")));
+        assert!(!uploaded
+            .iter()
+            .any(|path| path.as_str().unwrap().ends_with("cache.bin")));
+        wait_for_status(&app, &mut seq, true).await;
     }
 
     impl Drop for Computer {

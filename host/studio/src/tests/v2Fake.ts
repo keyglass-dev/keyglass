@@ -12,7 +12,45 @@ import { MockDaemon } from "./mockDaemon";
 
 /** The daemon's v2 routes Studio uses here, answered from plain state the test changes. */
 export class V2Fake {
-  usb = "ofv2";
+  private usbProtocol = "ofv2";
+  get usb() {
+    return this.usbProtocol;
+  }
+  set usb(protocol: string) {
+    this.usbProtocol = protocol;
+    this.publishSetup();
+  }
+  setupStreamAvailable = true;
+  private setupSeq = 1;
+  private setupWaiters = new Set<() => void>();
+  syncCheckReads = 0;
+
+  publishSetup() {
+    this.setupSeq++;
+    for (const ready of this.setupWaiters) ready();
+    this.setupWaiters.clear();
+  }
+
+  private setupMessage() {
+    return {
+      topic: "host/keyboard/sync",
+      seq: this.setupSeq,
+      payload: {
+        ...this.origin,
+        connection: this.usb === "ofv2" ? "connected" : "disconnected",
+        revision: this.setupSeq,
+      },
+    };
+  }
+
+  private async setupEvents(url: string) {
+    const since = Number(new URLSearchParams(url.split("?")[1]).get("since_seq"));
+    if (this.setupSeq <= since) {
+      await new Promise<void>((resolve) => this.setupWaiters.add(resolve));
+    }
+    if (!this.setupStreamAvailable) throw new Error("Setup subscription disconnected");
+    return Response.json({ events: [this.setupMessage()], latest_seq: this.setupSeq });
+  }
   modules: V2ModuleRecord[] = [];
   moduleUpdates: ModuleUpdateInfo[] = [];
   origin: KeyboardSetupOrigin = { conflict: false, from_other_computer: false, local_host_id: "windows-pc" };
@@ -32,6 +70,13 @@ export class V2Fake {
         const method = init?.method ?? "GET";
         const body = init?.body ? JSON.parse(String(init.body)) : undefined;
         if (method !== "GET") this.calls.push(`${method} ${url}`);
+        if (url.startsWith("/v2/bus/retained?") && url.includes("host%2Fkeyboard%2Fsync")) {
+          if (!this.setupStreamAvailable) throw new Error("Setup subscription disconnected");
+          return Response.json({ messages: [this.setupMessage()] });
+        }
+        if (url.startsWith("/v2/bus/events?") && url.includes("host%2Fkeyboard%2Fsync")) {
+          return this.setupEvents(url);
+        }
         switch (url) {
           case "/v2/status":
             return Response.json({ pid: 1, modules_rev: 1, usb_protocol: this.usb });
@@ -40,6 +85,7 @@ export class V2Fake {
           case "/v2/modules/updates":
             return Response.json({ updates: this.moduleUpdates, available_count: 0 });
           case "/v2/keyboard/sync-check":
+            this.syncCheckReads++;
             return Response.json(this.origin);
           // Keeping this computer's or copying the keyboard's setup records the keyboard's as reconciled.
           case "/v2/keyboard/keep-local":
@@ -49,6 +95,7 @@ export class V2Fake {
               from_other_computer: false,
               reconciled: this.origin.remote,
             };
+            this.publishSetup();
             return Response.json(this.origin);
           case "/v2/setup/check-modules":
             return Response.json({ missing_modules: this.localNeeds });
@@ -65,6 +112,7 @@ export class V2Fake {
               from_other_computer: false,
               reconciled: this.origin.remote,
             };
+            this.publishSetup();
             return Response.json({ ok: true, enabled_modules: 3, downloaded_media: [], warnings: [] });
           case "/v2/keyboard/sync": {
             this.syncBodies.push(body);
@@ -82,7 +130,9 @@ export class V2Fake {
               from_other_computer: false,
               remote: meta,
               reconciled: meta,
+              in_sync: true,
             };
+            this.publishSetup();
             return Response.json({
               ok: true,
               uploaded_files: ["/home/root/keyglass/v2/modules_state.json"],

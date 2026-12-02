@@ -62,7 +62,7 @@ export const KeyboardSyncControl: React.FC<Props> = ({ state, busy, onSync, onCo
 /** Settings › Keyboard: the same status in full, with both directions always available. */
 export const KeyboardSyncCard: React.FC<Props> = ({ state, busy, onSync, onCopy }) => {
   const { title, detail } = describeKeyboardSync(state);
-  const offline = state.kind === "offline";
+  const unavailable = state.kind === "offline" || state.kind === "unreadable";
   return (
     <section className="kg-calm-card" aria-labelledby="kg-sync-card-title">
       <div className="kg-calm-row" style={{ flexWrap: "wrap" }}>
@@ -75,10 +75,10 @@ export const KeyboardSyncCard: React.FC<Props> = ({ state, busy, onSync, onCopy 
           </div>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="kg-btn-primary" disabled={busy || offline} onClick={onSync}>
+          <button type="button" className="kg-btn-primary" disabled={busy || unavailable} onClick={onSync}>
             Sync to keyboard
           </button>
-          <button type="button" className="kg-btn-ghost" disabled={busy || offline} onClick={onCopy}>
+          <button type="button" className="kg-btn-ghost" disabled={busy || unavailable} onClick={onCopy}>
             Copy from keyboard…
           </button>
         </div>

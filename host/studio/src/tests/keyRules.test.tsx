@@ -127,7 +127,8 @@ function stubDaemon(config: Record<string, unknown>) {
       }
       if (u.pathname === "/v2/bus/events") {
         const since = Number(u.searchParams.get("since_seq"));
-        return Response.json({ events: events.filter((e) => e.seq > since), latest_seq: seq });
+        const pattern = u.searchParams.get("pattern");
+        return Response.json({ events: events.filter((e) => e.seq > since && e.topic === pattern), latest_seq: seq });
       }
       if (u.pathname === "/v2/keyboard/sync") return Response.json({ ok: true, uploaded_files: [], uploaded_bytes: 0 });
       return Response.json({ error: "Not available in this test" }, { status: 404 });
@@ -290,7 +291,9 @@ it("explains the focused key from the renderer's answer, and test-pulses it", as
   const why = await screen.findByRole("region", { name: "Why A looks like this" });
   await within(why).findByText("Your rule 1 “Clean”");
   expect(within(why).getByText(/hides the legend\./)).toBeTruthy();
-  expect(daemon.published.find((p) => p.topic === "keys/inspect/request")?.payload).toMatchObject({
+  expect(
+    daemon.published.find((p) => p.topic === "keys/inspect/request" && p.payload.key === 47)?.payload,
+  ).toMatchObject({
     key: 47,
     request_id: expect.any(String),
   });

@@ -14,6 +14,8 @@ export type KeyboardSyncState =
   | { kind: "offline" }
   /** Connected, but the keyboard's sync record couldn't be read (yet). */
   | { kind: "unknown" }
+  /** The bridge is connected but couldn’t read the keyboard’s setup. */
+  | { kind: "unreadable" }
   /** No computer has synced this keyboard. */
   | { kind: "never" }
   /** This computer synced last. `inSync` false: it has changed since; undefined: not known. */
@@ -26,8 +28,13 @@ export type KeyboardSyncState =
 
 export type KeyboardSyncAction = "sync" | "copy" | null;
 
-export function keyboardSyncState(connected: boolean, origin: KeyboardSetupOrigin | null): KeyboardSyncState {
+export function keyboardSyncState(
+  connected: boolean,
+  origin: KeyboardSetupOrigin | null,
+  unreadable = false,
+): KeyboardSyncState {
   if (!connected) return { kind: "offline" };
+  if (unreadable) return { kind: "unreadable" };
   if (!origin) return { kind: "unknown" };
   const remote = origin.remote;
   if (!remote) return { kind: "never" };
@@ -47,7 +54,7 @@ export function keyboardSyncState(connected: boolean, origin: KeyboardSetupOrigi
  * already holds this computer's setup; otherwise sync.
  */
 export function keyboardSyncAction(s: KeyboardSyncState): KeyboardSyncAction {
-  if (s.kind === "offline") return null;
+  if (s.kind === "offline" || s.kind === "unreadable") return null;
   if (s.kind === "fromOther" && s.pending) return "copy";
   if ((s.kind === "fromHere" || s.kind === "fromOther") && s.inSync === true) return null;
   return "sync";
@@ -70,6 +77,8 @@ export function describeKeyboardSync(s: KeyboardSyncState, now = Date.now()): { 
   switch (s.kind) {
     case "offline":
       return { title: "Keyboard not connected", detail: "Connect it to sync" };
+    case "unreadable":
+      return { title: "Couldn’t read keyboard setup", detail: "Check the keyboard connection" };
     case "unknown":
       return { title: "Keyboard connected", detail: "Last sync not known" };
     case "never":

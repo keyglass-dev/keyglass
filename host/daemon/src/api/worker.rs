@@ -1928,6 +1928,10 @@ pub fn reconcile_tick_with_state(
     }
 
     let (has_bridge, session) = device.attachment();
+    state
+        .v2
+        .setup_status
+        .observe_attachment((has_bridge, session));
     let has_firmware = session.is_some();
     if !has_bridge {
         wstate.last_live_sent = None;

@@ -223,6 +223,52 @@ const macSetup: KeyboardSetupOrigin = {
   },
 };
 
+it("shows the Sync control as soon as the daemon reports changed setup, and hides it after sync", async () => {
+  v2.origin = {
+    ...macSetup,
+    conflict: false,
+    from_other_computer: false,
+    local_host_id: macSetup.remote?.host_id ?? "test-mac",
+    in_sync: true,
+  };
+  renderApp(upToDateKeyboard());
+  const sync = await screen.findByRole("region", { name: "Keyboard sync" });
+  await within(sync).findByText("Up to date on keyboard");
+  expect(within(sync).queryByRole("button", { name: "Sync to keyboard" })).toBeNull();
+
+  act(() => {
+    v2.origin = { ...v2.origin, in_sync: false };
+    v2.publishSetup();
+  });
+  await within(sync).findByText("Changes not on keyboard");
+  expect(v2.syncCheckReads).toBe(0);
+  fireEvent.click(within(sync).getByRole("button", { name: "Sync to keyboard" }));
+  await within(sync).findByText("Up to date on keyboard");
+  expect(within(sync).queryByRole("button", { name: "Sync to keyboard" })).toBeNull();
+});
+
+it("recovers the retained status if the connection dropped while a change was made", async () => {
+  v2.origin = {
+    ...macSetup,
+    conflict: false,
+    from_other_computer: false,
+    local_host_id: macSetup.remote?.host_id ?? "test-mac",
+    in_sync: true,
+  };
+  renderApp(upToDateKeyboard());
+  const sync = await screen.findByRole("region", { name: "Keyboard sync" });
+  await within(sync).findByText("Up to date on keyboard");
+  act(() => {
+    v2.setupStreamAvailable = false;
+    v2.origin = { ...v2.origin, in_sync: false };
+    v2.publishSetup();
+  });
+  await within(sync).findByText("Last sync not known");
+  v2.setupStreamAvailable = true;
+  await within(sync).findByText("Changes not on keyboard");
+  expect(v2.syncCheckReads).toBe(0);
+});
+
 it("offers the keyboard's setup from another computer when the keyboard connects, and copies it in one click", async () => {
   v2.origin = macSetup;
   renderApp(upToDateKeyboard());

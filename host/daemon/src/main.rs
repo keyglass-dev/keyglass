@@ -1192,6 +1192,7 @@ fn run_daemon(args: &[String]) -> i32 {
         );
     }
 
+    keyglassd::api::v2::start_setup_status(&api_state);
     let bridge = create_platform_bridge();
     let worker = UsbWorkerHandle::spawn(
         api_state.clone(),
