@@ -6,6 +6,7 @@
 //! inspects logs, or streams bus events. When offline (or with `--offline`), it works directly
 //! against local files and the headless `wgpu` GPU compositor.
 
+mod key_faces;
 mod keymap;
 
 use base64::Engine;
@@ -136,8 +137,9 @@ enum Commands {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)] // clap parses this once per run; boxing adds noise for no gain
 enum KeysCmd {
-    /// Explain a key's face step by step: every rule that applies, in precedence order, and why
-    /// skipped rules didn't match. KEY is a key index or name (e.g. 3, F2, KC_A, ESC).
+    /// Explain a key's face: its base, then every rule that applies in the order it applies (by
+    /// order setting, then specificity, then yours over modules', then priority), and why skipped
+    /// rules didn't match. KEY is a key index or name (e.g. 3, F2, KC_A, ESC).
     Explain { key: String },
     /// Flash keys with a momentary glow or outline (published on `keys/signal`).
     Signal {
@@ -158,7 +160,9 @@ enum KeysCmd {
         #[arg(long)]
         clear: bool,
     },
-    /// Your Custom Legends rules (the `keys-custom` module's `rules` list). Later rules win.
+    /// Your Custom Legends rules (the `keys-custom` module's `rules` list). A rule with more
+    /// situational conditions (held modifiers or keys, app, Caps Lock, time, idle, bus values)
+    /// applies over a broader one; otherwise later rules win. `order` changes that per rule.
     Rules {
         #[command(subcommand)]
         cmd: KeyRulesCmd,
@@ -186,6 +190,9 @@ enum KeyRulesCmd {
         /// held | not_held
         #[arg(long)]
         held: Option<String>,
+        /// Only while exactly these modifiers are held: cmd, ctrl+shift, ... or none.
+        #[arg(long)]
+        mods: Option<String>,
         /// on | off
         #[arg(long)]
         caps: Option<String>,
@@ -231,9 +238,20 @@ enum KeyRulesCmd {
         /// Corner content as SLOT=VALUE (tl/tr/bl/br; text, dot, icon:<name>, none); repeatable.
         #[arg(long = "corner")]
         corners: Vec<String>,
+        /// Order: auto (more specific wins; the default), top (always on top), bottom (always
+        /// underneath other rules).
+        #[arg(long, value_enum, default_value_t = RuleOrder::Auto)]
+        order: RuleOrder,
         /// Insert at this position (1-based) instead of appending.
         #[arg(long)]
         at: Option<usize>,
+    },
+    /// Set a rule's order (by position or name): auto (more specific wins), top (always on top)
+    /// or bottom (always underneath other rules).
+    Order {
+        rule: String,
+        #[arg(value_enum)]
+        order: RuleOrder,
     },
     /// Remove a rule by position (1-based) or name.
     Remove { rule: String },
@@ -243,6 +261,27 @@ enum KeyRulesCmd {
     Disable { rule: String },
     /// Move a rule to a new position (1-based); later positions win.
     Move { rule: String, to: usize },
+}
+
+/// Where a Custom Legends rule sits among the rules that apply to a key.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum RuleOrder {
+    /// More specific wins (the default).
+    Auto,
+    /// Always on top of other rules.
+    Top,
+    /// Always underneath other rules (still above the keymap's legend).
+    Bottom,
+}
+
+impl RuleOrder {
+    fn as_str(self) -> &'static str {
+        match self {
+            RuleOrder::Auto => "auto",
+            RuleOrder::Top => "top",
+            RuleOrder::Bottom => "bottom",
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -2375,6 +2414,39 @@ fn find_rule(rules: &[Value], which: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("no rule named {which:?}"))
 }
 
+/// A rule row's `mods` ("cmd", "ctrl+shift", "none", or a mask) as the renderer's modifier mask,
+/// the way `keys-custom` reads it.
+fn parse_mods_spec(spec: &str) -> Result<i64, String> {
+    let s = spec.trim().to_ascii_lowercase();
+    if s == "none" {
+        return Ok(0);
+    }
+    if let Ok(n) = s.parse::<i64>() {
+        return Ok(n);
+    }
+    let mut mask = 0;
+    for tok in s.split(|c: char| c == '+' || c == ',' || c.is_whitespace()) {
+        if tok.is_empty() {
+            continue;
+        }
+        mask |= match tok {
+            "ctrl" | "control" => 1,
+            "shift" => 2,
+            "alt" | "opt" | "option" => 4,
+            "cmd" | "command" | "gui" | "win" | "super" | "meta" => 8,
+            other => {
+                return Err(format!(
+                    "unknown modifier {other:?}: use ctrl, shift, alt or cmd (e.g. ctrl+shift), or none"
+                ))
+            }
+        };
+    }
+    if mask == 0 {
+        return Err("name at least one modifier (e.g. cmd), or none".into());
+    }
+    Ok(mask)
+}
+
 fn describe_rule(i: usize, r: &Value) -> String {
     let mut look = Vec::new();
     for (k, word) in [
@@ -2396,6 +2468,13 @@ fn describe_rule(i: usize, r: &Value) -> String {
     if let Some(l) = r["layer"].as_str().filter(|l| *l != "any" && !l.is_empty()) {
         when.push(format!("layer {l}"));
     }
+    if let Some(m) = r["mods"].as_str().filter(|m| !m.is_empty() && *m != "any") {
+        when.push(match parse_mods_spec(m) {
+            Ok(0) => "no modifier held".to_string(),
+            Ok(mask) => format!("{} held", key_faces::mod_names(mask)),
+            Err(_) => format!("modifiers {m:?} (not understood; never applies)"),
+        });
+    }
     if let Some(a) = r["app"].as_str().filter(|a| !a.is_empty()) {
         when.push(format!("in {a}"));
     }
@@ -2412,8 +2491,11 @@ fn describe_rule(i: usize, r: &Value) -> String {
             r["condition_value"].as_str().unwrap_or("")
         ));
     }
+    let order = key_faces::order_words(r["order"].as_str().unwrap_or(""))
+        .map(|w| format!(" ({w})"))
+        .unwrap_or_default();
     format!(
-        "{:>2}. {}{} on {}{}: {}",
+        "{:>2}. {}{} on {}{}: {}{order}",
         i + 1,
         if r["enabled"] == Value::Bool(false) {
             "(off) "
@@ -2482,38 +2564,7 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
                     if p["request_id"].as_str() != Some(request_id.as_str()) {
                         continue;
                     }
-                    let mut lines = vec![format!(
-                        "Key {} (layer {}, mods {}): rules from lowest to highest precedence",
-                        p["key"], p["layer"], p["mods"]
-                    )];
-                    for st in p["steps"].as_array().cloned().unwrap_or_default() {
-                        lines.push(format!(
-                            "  {} {} #{} prio {} {}{}{}",
-                            if st["matched"] == Value::Bool(true) {
-                                "✓"
-                            } else {
-                                "·"
-                            },
-                            st["provider"].as_str().unwrap_or("?"),
-                            st["rule"],
-                            st["priority"],
-                            st["mode"].as_str().unwrap_or(""),
-                            st["skipped"]
-                                .as_str()
-                                .map(|w| format!("  (skipped: {w})"))
-                                .unwrap_or_default(),
-                            if st["kept_hint"] == Value::Bool(true) {
-                                "  (kept the hint for the held modifiers)"
-                            } else {
-                                ""
-                            }
-                        ));
-                    }
-                    lines.push(format!("  face: {}", p["face"]));
-                    if !p["signal"].is_null() {
-                        lines.push(format!("  signal active: {}", p["signal"]));
-                    }
-                    print_out(cli.json, p, &lines.join("\n"));
+                    print_out(cli.json, p, &key_faces::explain_text(p));
                     return Ok(());
                 }
             }
@@ -2560,6 +2611,7 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
                     layer,
                     app,
                     held,
+                    mods,
                     caps,
                     time,
                     idle_s,
@@ -2577,6 +2629,7 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
                     outline_color,
                     backdrop,
                     corners,
+                    order,
                     at,
                 } => {
                     let mut row = serde_json::Map::new();
@@ -2590,6 +2643,10 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
                     put("name", name);
                     put("app", app);
                     put("held", held);
+                    if let Some(m) = mods {
+                        parse_mods_spec(m)?;
+                    }
+                    put("mods", mods);
                     put("caps", caps);
                     put("time", time);
                     put("condition_topic", when_topic);
@@ -2624,10 +2681,17 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
                         }
                         row.insert(format!("corner_{slot}"), Value::from(v));
                     }
+                    if *order != RuleOrder::Auto {
+                        row.insert("order".into(), Value::from(order.as_str()));
+                    }
                     let pos = at
                         .map(|a| a.saturating_sub(1).min(rules.len()))
                         .unwrap_or(rules.len());
                     rules.insert(pos, Value::Object(row));
+                }
+                KeyRulesCmd::Order { rule, order } => {
+                    let i = find_rule(&rules, rule)?;
+                    rules[i]["order"] = Value::from(order.as_str());
                 }
                 KeyRulesCmd::Remove { rule } => {
                     let i = find_rule(&rules, rule)?;

@@ -1,7 +1,7 @@
 import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ExplainContext, ExplainedStep, InspectResult } from "./inspect";
-import { describeFace, explainSteps, inspectKey, testPulse } from "./inspect";
+import { describeFace, describeFold, explainSteps, inspectKey, testPulse } from "./inspect";
 
 export interface WhyPanelProps {
   keyIndex: number;
@@ -77,6 +77,7 @@ export const WhyPanel: React.FC<WhyPanelProps> = ({
   }, [ask, refreshToken]);
 
   const steps = result ? explainSteps(result, context) : [];
+  const fold = result ? describeFold(result, context) : undefined;
   const applied = steps.filter((s) => s.matched);
   const skipped = foldSkipped(steps.filter((s) => !s.matched));
 
@@ -115,9 +116,13 @@ export const WhyPanel: React.FC<WhyPanelProps> = ({
               <> A signal is lighting it for {(result.signal.until_ms / 1000).toFixed(1)} s more.</>
             )}
           </p>
+          {fold && <p className="kr-why-fold">{fold}.</p>}
           <small className="muted">
             On layer {result.layer ?? context.activeLayer}
-            {result.mods ? " with modifiers held" : ""}. Read top to bottom: the first line has the last word.
+            {result.mods ? " with modifiers held" : ""}. The key starts from its base, then every rule that applies
+            right now goes on top; a more specific rule (one that waits for held keys, an app, Caps Lock, a time or a
+            value) goes over a broader one, and yours go over a module's. Read top to bottom: the first line has the
+            last word.
           </small>
           {applied.length === 0 ? (
             <p className="muted">No rule targets this key right now.</p>
@@ -136,6 +141,7 @@ export const WhyPanel: React.FC<WhyPanelProps> = ({
                   </span>
                   <span className="kr-step-what"> {s.what}.</span>
                   <span className="kr-step-meta">
+                    {s.place ? `${s.place} · ` : ""}
                     {s.mode ?? "replace"} · priority {s.priority ?? "?"}
                   </span>
                 </li>

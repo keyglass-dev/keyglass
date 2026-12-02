@@ -1,5 +1,7 @@
 -- A shortcut is a hint about the focused application, never an action. The host already
 -- resolves Studio's packs, custom entries, hidden rows and single-stroke platform bindings.
+-- Each hint has `mods`, so it applies only while those modifiers are held, and on top of any
+-- broader rule such as a person's "hide letters on layer 0" (docs/design/key-faces.md).
 local active_pack, platform
 local connected = false
 local function icon_for(label, hint)
@@ -25,6 +27,19 @@ local function common_shortcuts(os)
   return out
 end
 
+-- Whether a pack's hints are about the app in front ("app") or are the platform's generic
+-- shortcuts, true in every app ("os"). Hosts say so in `scope`; older hosts didn't, and their
+-- generic fallback packs are the platform packs.
+local OS_PACKS = { ["macos.json"] = true, ["windows.json"] = true }
+local function pack_is_app_specific(pack)
+  if pack.scope == "os" then return false end
+  if pack.scope == "app" then return true end
+  return not OS_PACKS[tostring(pack.pack or "")]
+end
+
+-- A hint is a patch on the key: it shows what the key does while the modifiers are held (its
+-- label and icon, in the accent color) and keeps everything else, such as a layer-tap marker or
+-- the person's own glow. It clears the shifted symbol and image so they can't mix with the hint.
 local function publish()
   local accent = module.config().accent
   local rules = {}
@@ -37,12 +52,16 @@ local function publish()
       local usage = tonumber(row.usage) or (letter and (4 + letter:byte() - string.byte("A")))
       if usage then
         table.insert(rules, { binding = usage, key = row.keyCode, mods = row.mods,
-          label = row.label, icon = icon_for(row.label, row.icon), color = accent })
+          label = row.label, icon = icon_for(row.label, row.icon) or false, color = accent,
+          shifted = false, shift_case = false, image = false })
       end
     end
   end
-  local when = pack and type(pack.app) == "string" and #pack.app > 0 and { app = pack.app } or nil
-  bus.publish("keys/providers/shortcuts", { priority = 30, mode = "replace", rules = rules, when = when }, true)
+  -- An app's own pack applies only while that app is in front, which also makes its hints more
+  -- specific than a rule that only waits for the modifiers. Generic OS hints have no app.
+  local when = pack and pack_is_app_specific(pack) and type(pack.app) == "string" and #pack.app > 0
+    and { app = pack.app } or nil
+  bus.publish("keys/providers/shortcuts", { priority = 30, mode = "patch", rules = rules, when = when }, true)
 end
 
 local function read_platform(p)

@@ -1,6 +1,6 @@
 # Base Keymap Legends
 
-`v2.2.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.3.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![Base Keymap Legends preview](preview.png)
 

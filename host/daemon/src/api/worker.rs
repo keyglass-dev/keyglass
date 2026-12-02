@@ -2501,29 +2501,36 @@ pub fn reconcile_tick_with_state(
             }
         }
         if wstate.shortcut_context.as_ref() != Some(&ctx) {
-            let pack = if ctx.profile_pack.is_empty() {
-                crate::api::shortcuts::match_pack_for_app(
+            // `scope` says what the hints are about: "app" for a pack chosen for this app (or by
+            // the active profile), "os" for the platform's generic shortcuts, which are true in
+            // every app. Key faces treat only app-specific hints as more specific than a
+            // person's own "while Cmd is held" rule (docs/design/key-faces.md).
+            let (pack, scope) = if ctx.profile_pack.is_empty() {
+                match crate::api::shortcuts::match_pack_for_app(
                     state,
                     &ctx.app_id,
                     &ctx.process_name,
                     platform_code,
-                )
-                .unwrap_or_else(|| {
-                    match platform_code {
-                        PLATFORM_MACOS => "macos.json",
-                        1 => "windows.json",
-                        _ => "",
-                    }
-                    .to_owned()
-                })
+                ) {
+                    Some(pack) => (pack, "app"),
+                    None => (
+                        match platform_code {
+                            PLATFORM_MACOS => "macos.json",
+                            1 => "windows.json",
+                            _ => "",
+                        }
+                        .to_owned(),
+                        "os",
+                    ),
+                }
             } else {
-                ctx.profile_pack.clone()
+                (ctx.profile_pack.clone(), "app")
             };
             let rows = crate::api::shortcuts::overlay_rows(state, &pack);
             wstate.cached_pack_overlays = shortcut_overlays(platform_code, &rows);
             let _ = state.v2.broker.publish(
                 keyglass_bus::topics::HOST_APP_SHORTCUTS,
-                serde_json::json!({ "pack": pack, "platform_code": platform_code, "app": if ctx.app_id.is_empty() { &ctx.process_name } else { &ctx.app_id }, "overlays": wstate.cached_pack_overlays }),
+                serde_json::json!({ "pack": pack, "scope": scope, "platform_code": platform_code, "app": if ctx.app_id.is_empty() { &ctx.process_name } else { &ctx.app_id }, "overlays": wstate.cached_pack_overlays }),
                 keyglass_bus::PublishOptions::retained(),
             );
             wstate.shortcut_context = Some(ctx);
@@ -2941,6 +2948,10 @@ mod tests {
                 .unwrap()
                 .payload;
             assert_eq!(pack["pack"], "macos.json");
+            assert_eq!(
+                pack["scope"], "os",
+                "the generic platform pack is true in every app"
+            );
             let visible = pack["overlays"]
                 .as_array()
                 .unwrap()

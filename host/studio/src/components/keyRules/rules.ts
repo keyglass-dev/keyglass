@@ -121,6 +121,86 @@ export function legendMode(row: RuleRow): LegendMode {
   return h === "legend" || h === "all" ? h : "keep";
 }
 
+/** Modifier bits, as the renderer's `mods` mask: Ctrl 1, Shift 2, Alt 4, Cmd 8. */
+export const MODIFIERS = [
+  { bit: 1, name: "ctrl", label: "Ctrl" },
+  { bit: 2, name: "shift", label: "Shift" },
+  { bit: 4, name: "alt", label: "Alt" },
+  { bit: 8, name: "cmd", label: "Cmd" },
+] as const;
+
+const MOD_ALIASES: Record<string, number> = {
+  ctrl: 1,
+  control: 1,
+  shift: 2,
+  alt: 4,
+  opt: 4,
+  option: 4,
+  cmd: 8,
+  command: 8,
+  gui: 8,
+  win: 8,
+  super: 8,
+  meta: 8,
+};
+
+/**
+ * A row's `mods` ("cmd", "ctrl+shift", "none") as the renderer's exact mask, the way keys-custom
+ * reads it: `undefined` for no condition, 0 for "no modifier held", -1 for a name it doesn't
+ * know (such a rule never applies).
+ */
+export function parseMods(v: unknown): number | undefined {
+  const s = str(v).toLowerCase();
+  if (s === "" || s === "any") return undefined;
+  if (s === "none") return 0;
+  if (/^\d+$/.test(s)) return Number(s);
+  let mask = 0;
+  for (const tok of s.split(/[+,\s]+/).filter(Boolean)) {
+    const bit = MOD_ALIASES[tok];
+    if (bit === undefined) return -1;
+    mask |= bit;
+  }
+  return mask > 0 ? mask : undefined;
+}
+
+/** A mask as a row's `mods` value ("ctrl+cmd", or "none" for 0). */
+export function formatMods(mask: number): string {
+  if (mask === 0) return "none";
+  return MODIFIERS.filter((m) => mask & m.bit)
+    .map((m) => m.name)
+    .join("+");
+}
+
+/** "Cmd", "Ctrl+Shift", "no modifier". */
+export function modWords(mask: number): string {
+  if (mask === 0) return "no modifier";
+  return (
+    MODIFIERS.filter((m) => mask & m.bit)
+      .map((m) => m.label)
+      .join("+") || "no modifier"
+  );
+}
+
+/** Where a rule sits among the rules that apply: automatic (more specific wins), or pinned. */
+export type RuleOrder = "auto" | "top" | "bottom";
+export function ruleOrder(row: RuleRow): RuleOrder {
+  const o = str(row.order);
+  return o === "top" || o === "bottom" ? o : "auto";
+}
+export const ORDER_CHOICES: Array<{ id: RuleOrder; label: string; hint: string }> = [
+  {
+    id: "auto",
+    label: "Automatic (more specific wins)",
+    hint: "A rule that waits for more of the moment (held modifiers or keys, an app, Caps Lock, time, idle, a bus value) applies over a broader one. The layer doesn't count.",
+  },
+  { id: "top", label: "Always on top", hint: "Applies over every other rule, however specific." },
+  {
+    id: "bottom",
+    label: "Always underneath",
+    hint: "Other rules apply over it, however broad. It still applies over the keymap's legend.",
+  },
+];
+
 /** A new rule for these keys. */
 export function newRule(keys: string, look: RuleRow = {}): RuleRow {
   return {
@@ -208,6 +288,10 @@ export function describeConditions(row: RuleRow): string[] {
           .filter(Boolean),
       )}`,
     );
+  const mods = parseMods(row.mods);
+  if (mods === 0) out.push("while no modifier is held");
+  else if (mods === -1) out.push(`while "${str(row.mods)}" is held (not a modifier it knows, so never)`);
+  else if (mods !== undefined) out.push(`while ${modWords(mods)} is held`);
   if (str(row.held) === "held") out.push("while the key is held");
   if (str(row.held) === "not_held") out.push("while the key isn't held");
   if (str(row.caps) === "on") out.push("while Caps Lock is on");
@@ -280,7 +364,9 @@ export function describeLook(row: RuleRow): string[] {
 export function describeRule(row: RuleRow, ctx: DescribeContext): string {
   const where = [`On ${describeKeys(row.keys, ctx)}`, ...describeConditions(row)].join(", ");
   const look = describeLook(row);
-  return `${where}: ${look.length > 0 ? joinAnd(look) : "nothing yet (pick a look)"}.`;
+  const order = ruleOrder(row);
+  const pinned = order === "top" ? " (always on top)" : order === "bottom" ? " (always underneath)" : "";
+  return `${where}: ${look.length > 0 ? joinAnd(look) : "nothing yet (pick a look)"}${pinned}.`;
 }
 
 export function joinAnd(items: string[]): string {
@@ -337,6 +423,11 @@ export function rowToParts(row: RuleRow): { set: RendererRule; when?: RendererRu
   }
   if (Object.keys(corners).length > 0) set.corners = corners;
   for (const part of clearList(row)) if (CLEARABLE.has(part)) set[part] = false;
+  // Held modifiers go on the rule itself, as for modules' shortcut hints; `order` too.
+  const mods = parseMods(row.mods);
+  if (mods !== undefined) set.mods = mods;
+  const order = ruleOrder(row);
+  if (order !== "auto") set.order = order;
 
   const layer = str(row.layer);
   if (layer && layer !== "any" && Number.isFinite(Number(layer))) when.layer = Number(layer);
@@ -545,7 +636,8 @@ export function customProviderRules(
   rows.forEach((row, i) => {
     if (!row || typeof row !== "object" || (row as RuleRow).enabled === false) return;
     const { set, when } = rowToParts(row as RuleRow);
-    if (Object.keys(set).length === 0) return;
+    // `mods` and `order` say when and where, not what the key shows.
+    if (Object.keys(set).filter((k) => k !== "mods" && k !== "order").length === 0) return;
     for (const sel of rowSelectors((row as RuleRow).keys, r)) {
       out.push({ priority: 110 + i + 1, when, source: `rules:${i + 1}`, ...sel, ...set });
     }

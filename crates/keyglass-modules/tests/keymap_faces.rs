@@ -544,84 +544,275 @@ const KEY_C: u16 = 63;
 const KEY_V: u16 = 64;
 const KEY_B: u16 = 65;
 
-#[test]
-fn hiding_the_letters_still_shows_what_cmd_does_while_it_is_held() {
-    let bus = Broker::new("fixture");
+const LT2_F: u16 = 0x4209;
+const KEY_F: u16 = 50;
+
+/// Scott's keyboard: letters on layer 0, F is LT(2, F), and C+V are a combo (a corner marker).
+fn scotts_keyboard(bus: &Broker) {
     retained(
-        &bus,
+        bus,
         "host/connection",
         json!({"connected":true,"host_platform":"macos"}),
     );
-    retained(&bus, "keyboard/resolved_keys", ansi_letters());
-    retained(&bus, "keyboard/state", holding(0));
-    // Scott's rule: "don't print the letters" on the base layer.
-    let rules = json!([{"keys":"letters","hide":"legend","layer":"0"}]);
-    let mut display = Display::start_with_custom_legends(bus.clone(), Some(rules));
-    assert!(display.face(KEY_C)["label"].is_null(), "letters are hidden");
+    let mut keys = ansi_letters();
+    keys["keys"][KEY_F as usize] = json!({"keycode": LT2_F, "source_layer": 0});
+    retained(bus, "keyboard/resolved_keys", keys);
+    retained(
+        bus,
+        "keyboard/combos",
+        json!({"count":1,"entries":[{"index":0,"keys":[6,0x19,0,0],"output":41}]}),
+    );
+    retained(bus, "keyboard/state", holding(0));
+}
 
-    retained(&bus, "keyboard/state", holding(8)); // Cmd
+/// The host's pack for the app in front. `scope` is "os" for the platform's generic shortcuts.
+fn shortcut_pack(bus: &Broker, pack: &str, scope: Option<&str>, app: &str) {
+    retained(bus, "host/app/active", json!({"app_id": app}));
+    let mut payload = json!({"pack": pack, "app": app, "platform_code": 2, "overlays": [
+        {"keyCode":"KC_C","usage":6,"mods":8,"label":"Copy"},
+        {"keyCode":"KC_V","usage":0x19,"mods":8,"label":"Paste"},
+    ]});
+    if let Some(scope) = scope {
+        payload["scope"] = json!(scope);
+    }
+    retained(bus, "host/app/shortcuts", payload);
+}
+
+/// Scott's own rule: "don't print the letters" on the base layer.
+fn hide_letters_on_layer_0() -> Value {
+    json!({"keys":"letters","hide":"legend","layer":"0","name":"hide letters on layer 0"})
+}
+
+fn matched_steps(why: &Value) -> Vec<Value> {
+    why["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|step| step["matched"] == true)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn hidden_letters_show_what_cmd_does_only_while_cmd_is_held() {
+    let bus = Broker::new("fixture");
+    scotts_keyboard(&bus);
+    shortcut_pack(&bus, "macos.json", Some("os"), "com.apple.Safari");
+    let mut display =
+        Display::start_with_custom_legends(bus.clone(), Some(json!([hide_letters_on_layer_0()])));
+
+    // At rest: the letter is hidden, its markers stay.
+    let c = display.face(KEY_C);
+    assert!(
+        c["label"].is_null() && c["icon"].is_null(),
+        "C is blank: {c}"
+    );
+    assert_eq!(
+        c["corners"]["br"]["text"], "Combo",
+        "the combo marker stays"
+    );
+    let f = display.face(KEY_F);
+    assert!(f["label"].is_null(), "F is hidden: {f}");
+    assert_eq!(
+        f["corners"]["tr"]["text"], "L2",
+        "the layer-tap marker stays"
+    );
+
+    // Holding Cmd: the hint is more specific than the hide, so it shows, still with the marker.
+    retained(&bus, "keyboard/state", holding(8));
     let copy = display.face(KEY_C);
     assert_eq!(copy["label"], "Copy");
     assert_eq!(copy["icon"], "copy");
+    assert_eq!(copy["corners"]["br"]["text"], "Combo");
     assert_eq!(display.face(KEY_V)["label"], "Paste");
     assert!(
         display.face(KEY_B)["label"].is_null(),
         "a letter without a Cmd shortcut stays hidden"
     );
-    let why = display.explain(KEY_C);
-    let hide_step = why["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|step| step["provider"] == "keys/providers/custom")
-        .expect("the user's rule still applies");
-    assert_eq!(hide_step["matched"], true);
-    assert_eq!(
-        hide_step["kept_hint"], true,
-        "explain says why Copy still shows"
-    );
 
-    retained(&bus, "keyboard/state", holding(0));
-    assert!(
-        display.face(KEY_C)["label"].is_null(),
-        "releasing Cmd hides it again"
+    // Explain tells the fold in order: base, your broad rule, then the more specific hint.
+    let why = display.explain(KEY_C);
+    let steps = matched_steps(&why);
+    let providers: Vec<_> = steps.iter().map(|s| s["provider"].clone()).collect();
+    assert_eq!(
+        providers,
+        [
+            "keys/providers/keymap",
+            "keys/providers/keymap-bindings",
+            "keys/providers/custom",
+            "keys/providers/shortcuts"
+        ]
     );
-    assert!(display.face(KEY_C)["icon"].is_null());
+    assert_eq!(steps[0]["base"], true);
+    assert_eq!(steps[0]["sets"], json!(["label", "shift_case"]));
+    assert_eq!(steps[2]["by_user"], true);
+    assert_eq!(steps[2]["specificity"], 0, "the layer is the rule's scope");
+    assert_eq!(steps[2]["name"], "hide letters on layer 0");
+    assert_eq!(steps[2]["removes"], json!(["label", "shift_case"]));
+    assert_eq!(steps[3]["specificity"], 1);
+    assert_eq!(steps[3]["conditions"], json!(["mods"]));
+    assert_eq!(steps[3]["label"], "Copy");
+    assert_eq!(steps[3]["sets"], json!(["color", "icon", "label"]));
+
+    // Releasing Cmd hides it again.
+    retained(&bus, "keyboard/state", holding(0));
+    let c = display.face(KEY_C);
+    assert!(c["label"].is_null() && c["icon"].is_null(), "{c}");
+    assert_eq!(c["corners"]["br"]["text"], "Combo");
 }
 
 #[test]
-fn a_hint_is_still_overridden_by_anything_more_than_hiding_the_legend() {
+fn your_own_cmd_rule_beats_the_generic_shortcut_hint() {
+    // Same specificity (both wait for Cmd); the person's rule wins. Also with an older host that
+    // doesn't say the pack's scope: its generic packs are the platform packs.
+    for scope in [Some("os"), None] {
+        let bus = Broker::new("fixture");
+        scotts_keyboard(&bus);
+        shortcut_pack(&bus, "macos.json", scope, "com.apple.Safari");
+        let rules = json!([
+            hide_letters_on_layer_0(),
+            {"keys":"c","mods":"cmd","label":"X"},
+        ]);
+        let mut display = Display::start_with_custom_legends(bus.clone(), Some(rules));
+        assert!(display.face(KEY_C)["label"].is_null());
+        retained(&bus, "keyboard/state", holding(8));
+        assert_eq!(display.face(KEY_C)["label"], "X", "scope {scope:?}");
+        assert_eq!(display.face(KEY_V)["label"], "Paste");
+    }
+}
+
+#[test]
+fn an_app_specific_hint_beats_a_rule_that_only_waits_for_cmd() {
     let bus = Broker::new("fixture");
-    retained(
-        &bus,
-        "host/connection",
-        json!({"connected":true,"host_platform":"macos"}),
-    );
-    retained(&bus, "keyboard/resolved_keys", ansi_letters());
-    retained(&bus, "keyboard/state", holding(8));
+    scotts_keyboard(&bus);
+    shortcut_pack(&bus, "figma.json", Some("app"), "com.figma.Desktop");
     let rules = json!([
-        {"keys":"c","label":"Mine"},
-        {"keys":"v","hide":"all"},
+        {"keys":"c","mods":"cmd","label":"X"},
+        {"keys":"v","mods":"cmd","app":"figma","label":"Mine in Figma"},
     ]);
+    let mut display = Display::start_with_custom_legends(bus.clone(), Some(rules));
+    retained(&bus, "keyboard/state", holding(8));
+    assert_eq!(
+        display.face(KEY_C)["label"],
+        "Copy",
+        "Figma's own hint is more specific than a rule for every app"
+    );
+    let why = display.explain(KEY_C);
+    let hint = matched_steps(&why).pop().unwrap();
+    assert_eq!(hint["conditions"], json!(["mods", "app"]));
+    assert_eq!(
+        display.face(KEY_V)["label"],
+        "Mine in Figma",
+        "as specific as the hint, and yours"
+    );
+}
+
+#[test]
+fn a_rules_order_setting_puts_it_on_top_or_underneath() {
+    let bus = Broker::new("fixture");
+    scotts_keyboard(&bus);
+    shortcut_pack(&bus, "macos.json", Some("os"), "com.apple.Safari");
+    let rules = json!([
+        // B has no shortcut. A Cmd rule set to "Always underneath" loses to a broader rule...
+        {"keys":"b","mods":"cmd","label":"Underneath","order":"bottom"},
+        {"keys":"b","label":"Broad"},
+        // ...and a broad rule set to "Always on top" beats the more specific Cmd hint.
+        {"keys":"c","label":"Pinned","order":"top"},
+        // Without a setting, the more specific rule wins.
+        {"keys":"n","mods":"cmd","label":"Specific"},
+        {"keys":"n","label":"Broad"},
+    ]);
+    let mut display = Display::start_with_custom_legends(bus.clone(), Some(rules));
+    assert_eq!(display.face(KEY_B)["label"], "Broad");
+    assert_eq!(display.face(KEY_C)["label"], "Pinned");
+    assert_eq!(display.face(66)["label"], "Broad");
+    retained(&bus, "keyboard/state", holding(8));
+    assert_eq!(display.face(KEY_B)["label"], "Broad", "underneath");
+    assert_eq!(display.face(KEY_C)["label"], "Pinned", "on top");
+    assert_eq!(display.face(66)["label"], "Specific", "automatic");
+    let why = display.explain(KEY_C);
+    let top = matched_steps(&why).pop().unwrap();
+    assert_eq!(top["order"], "top");
+    assert_eq!(top["by_user"], true);
+
+    // "Always underneath" is under other rules, not under the keymap's legend.
+    let bus = Broker::new("fixture");
+    scotts_keyboard(&bus);
+    let rules = json!([{"keys":"b","label":"Mine","order":"bottom"}]);
+    let mut display = Display::start_with_custom_legends(bus.clone(), Some(rules));
+    assert_eq!(display.face(KEY_B)["label"], "Mine");
+}
+
+#[test]
+fn module_priority_still_orders_rules_of_the_same_specificity() {
+    let bus = Broker::new("fixture");
+    scotts_keyboard(&bus);
+    retained(&bus, "keyboard/state", holding(8));
+    let rules = json!([{"keys":"c","label":"Mine"}, {"keys":"v","hide":"all"}]);
+    // A module's own Cmd rule above the shortcut hints' priority hides the Cut hint.
     retained(
         &bus,
         "keys/providers/quiet-cmd",
         json!({"priority":120,"mode":"patch","rules":[{"key":"KC_X","mods":8,"hide":"legend"}]}),
     );
+    // A module's broad face with a very high priority is still under a more specific hint.
+    retained(
+        &bus,
+        "keys/providers/loud",
+        json!({"priority":500,"mode":"patch","rules":[{"key":"KC_Z","label":"Loud"}]}),
+    );
     let mut display = Display::start_with_custom_legends(bus.clone(), Some(rules));
-    assert_eq!(
-        display.face(KEY_C)["label"],
-        "Mine",
-        "a later label wins as usual"
-    );
-    assert_eq!(
-        display.face(KEY_V)["blank"],
-        true,
-        "hide all blanks the key"
-    );
     let cut = display.face(62);
     assert!(
         cut["label"].is_null() && cut["icon"].is_null(),
-        "a rule for the held modifiers can hide its hint: {cut}"
+        "a higher-priority rule for the same modifiers hides the hint: {cut}"
     );
+    assert_eq!(display.face(61)["label"], "Undo");
+    assert_eq!(
+        display.face(KEY_C)["label"],
+        "Copy",
+        "while Cmd is held, the hint is more specific than your rule for every moment"
+    );
+    assert_eq!(
+        display.face(KEY_V)["label"],
+        "Paste",
+        "a hint shows even on a key you blanked"
+    );
+    retained(&bus, "keyboard/state", holding(0));
+    assert_eq!(display.face(KEY_C)["label"], "Mine");
+    assert_eq!(display.face(KEY_V)["blank"], true);
+    assert_eq!(display.face(61)["label"], "Loud");
+}
+
+#[test]
+fn home_row_mod_and_layer_taps_show_the_hint_for_the_letter_they_type() {
+    let bus = Broker::new("fixture");
+    scotts_keyboard(&bus);
+    // W is MT(Ctrl, W) and F is LT(2, F) on Scott's macOS layer; both type their letter on tap.
+    const MT_CTRL_W: u16 = 0x211A;
+    const KEY_W: u16 = 34;
+    let mut keys = ansi_letters();
+    keys["keys"][KEY_F as usize] = json!({"keycode": LT2_F, "source_layer": 0});
+    keys["keys"][KEY_W as usize] = json!({"keycode": MT_CTRL_W, "source_layer": 0});
+    retained(&bus, "keyboard/resolved_keys", keys);
+    retained(&bus, "host/app/active", json!({"app_id": "com.apple.Safari"}));
+    retained(
+        &bus,
+        "host/app/shortcuts",
+        json!({"pack": "macos.json", "scope": "os", "app": "com.apple.Safari", "platform_code": 2, "overlays": [
+            {"keyCode":"KC_F","usage":0x09,"mods":8,"label":"Find"},
+            {"keyCode":"KC_W","usage":0x1A,"mods":8,"label":"Close"},
+        ]}),
+    );
+    let mut display =
+        Display::start_with_custom_legends(bus.clone(), Some(json!([hide_letters_on_layer_0()])));
+
+    retained(&bus, "keyboard/state", holding(8));
+    let f = display.face(KEY_F);
+    assert_eq!(f["label"], "Find", "{f}");
+    assert_eq!(f["corners"]["tr"]["text"], "L2", "the layer marker stays");
+    assert_eq!(display.face(KEY_W)["label"], "Close");
+
+    retained(&bus, "keyboard/state", holding(0));
+    assert!(display.face(KEY_F)["label"].is_null());
 }

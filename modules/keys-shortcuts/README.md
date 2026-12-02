@@ -1,10 +1,12 @@
 # App & OS Shortcuts
 
-`v2.1.2` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.2.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![App & OS Shortcuts preview](preview.png)
 
 When you hold the modifiers of a single-stroke shortcut, its label appears on the keys that type it on the current layer. These are hints, not extra key bindings. Studio edits, active profiles, and app matching are resolved once by keyglassd and delivered over `host/app/shortcuts`; no pack directories or helper programs are needed. If Keyglass disconnects, app-specific hints are cleared. Without an active pack the module can show common shortcuts for the last known OS. Without OS information it does not guess.
+
+A hint applies over broader rules, such as your own "hide letters on layer 0", and keeps the key's layer-tap or combo marker. Hints from an app's own pack also count the app, so they apply over a rule of yours that only waits for Cmd; the platform's generic shortcuts (the host's `scope = "os"` packs) don't, so your own Cmd rule wins over them. See [How a face is decided](../../docs/design/key-faces.md#how-a-face-is-decided).
 
 ## Settings
 

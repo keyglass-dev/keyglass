@@ -234,6 +234,35 @@ local function matches_csv(haystack, csv)
   return false
 end
 
+-- What a key types when tapped: a mod-tap or layer-tap types its tap keycode, and a tap dance
+-- its on_tap. A rule that follows a keycode (`binding`, e.g. a Cmd+C shortcut hint) applies to
+-- every key that types it, so a home-row LT(2, F) shows the Cmd+F hint like a plain F would.
+local function tap_keycode(code)
+  if code >= 0x2000 and code <= 0x4FFF then return code % 0x100 end -- QK_MOD_TAP, QK_LAYER_TAP
+  if code >= 0x5700 and code <= 0x57FF then
+    local dance = tap_dances[code - 0x5700]
+    local tap = dance and tonumber(dance.on_tap)
+    if tap and tap > 1 and tap < 0x100 then return tap end
+  end
+  return nil
+end
+
+local function index_bindings()
+  keys_by_binding = {}
+  local function add(code, ki)
+    keys_by_binding[code] = keys_by_binding[code] or {}
+    table.insert(keys_by_binding[code], ki)
+  end
+  for idx, entry in ipairs(resolved and resolved.keys or {}) do
+    local code = type(entry) == "table" and tonumber(entry.keycode)
+    if code then
+      add(code, idx - 1)
+      local tap = tap_keycode(code)
+      if tap and tap ~= code then add(tap, idx - 1) end
+    end
+  end
+end
+
 local function resolve_key_idx(k)
   if type(k) == "number" then return math.floor(k) end
   if type(k) == "string" then
@@ -457,14 +486,7 @@ function on_event(topic, payload)
     return
   elseif topic == "keyboard/resolved_keys" then
     resolved = type(payload) == "table" and type(payload.keys) == "table" and #payload.keys > 0 and payload or nil
-    keys_by_binding = {}
-    for idx, entry in ipairs(resolved and resolved.keys or {}) do
-      local code = type(entry) == "table" and tonumber(entry.keycode)
-      if code then
-        keys_by_binding[code] = keys_by_binding[code] or {}
-        table.insert(keys_by_binding[code], idx - 1)
-      end
-    end
+    index_bindings()
     needs_redraw = true
     return
   elseif topic == "system/actions" then
@@ -492,6 +514,7 @@ function on_event(topic, payload)
         tap_dances[entry.index] = entry
       end
     end
+    index_bindings()
     needs_redraw = true
     return
   elseif topic == "host/connection" then
@@ -1076,23 +1099,54 @@ local function draw_corner(ctx, corner, item, rx, ry, r, col, alpha)
 end
 
 -- ===== Face resolution =====
--- Every rule that matches a key is folded from low to high precedence (priority, then provider
--- topic, then position): `replace` resets the face, `patch` edits named parts, `hide` blanks the
--- key, `badge` sets a dot in one corner slot. Omitted fields inherit, `false` clears.
+-- A face is a function of one moment: start from the key's base information, then apply every
+-- rule whose conditions hold right now, in this order (later wins):
 --
--- Hints: a rule with `mods` describes what the key does while those modifiers are held (Copy on
--- C while Cmd is held). The legend parts it sets are recorded in `face.hint_parts`. A
--- `hide = "legend"` without `mods` hides the key's resting legend, not that hint; anything else
--- (a later label, `false`, `hide = "all"`, a `mods` rule's own `hide`) overrides a hint as usual.
+--   1. Base: rules from providers marked `base = true` (the keymap's legend), by priority.
+--   2. Every other rule, sorted by
+--      a. its order setting: "bottom" (always underneath), automatic, "top" (always on top);
+--      b. specificity: how many situational conditions it has (see `situational`);
+--      c. whose it is: modules' rules, then the person's own (keys/providers/custom);
+--      d. priority (the provider's, or the rule's own), then provider topic, then position.
+--
+-- `replace` resets the face, `patch` edits named parts, `hide` blanks the key, `badge` sets a dot
+-- in one corner slot. Omitted fields inherit, `false` clears. docs/design/key-faces.md has the
+-- model in words.
 local META = { key = true, keys = true, group = true, action = true, mode = true, priority = true,
   when = true, mods = true, corner = true, hide = true, sub = true, toggled = true, source = true, name = true,
-  hint_parts = true }
+  order = true, binding = true }
 local LEGEND_PARTS = { "label", "shifted", "icon", "image", "shift_case" }
-local IS_LEGEND_PART = { label = true, shifted = true, icon = true, image = true, shift_case = true }
 
-local function is_hint(rule)
-  local m = tonumber(rule.mods)
-  return m ~= nil and m ~= 0
+-- The person's own rules (Custom Legends). At equal specificity they apply after modules' rules.
+local USER_TOPIC = "keys/providers/custom"
+local ORDER_BUCKET = { bottom = 0, auto = 1, top = 2 }
+
+-- Situational conditions describe the moment: what is held, which app is in front, Caps Lock,
+-- the clock, idle time and live bus values. Layer, profile and whether a computer is connected
+-- are a rule's scope, not situational, so "hide letters on layer 0" is unconditional on layer 0.
+-- Appends one name per condition to `out` (each bus condition counts once).
+local function situational(when, out)
+  if type(when) ~= "table" then return end
+  if when.held ~= nil then out[#out + 1] = "held" end
+  if when.fn ~= nil then out[#out + 1] = "fn" end
+  if when.app ~= nil and #tostring(when.app) > 0 then out[#out + 1] = "app" end
+  if when.caps ~= nil then out[#out + 1] = "caps" end
+  if when.time ~= nil then out[#out + 1] = "time" end
+  if when.idle_ms ~= nil then out[#out + 1] = "idle" end
+  if when.bus ~= nil then
+    local list = (type(when.bus) == "table" and when.bus.topic == nil) and when.bus or { when.bus }
+    for _ = 1, #list do out[#out + 1] = "bus" end
+  end
+end
+
+-- The situational conditions of a rule and its provider: `mods` (held modifiers, including
+-- `mods = 0`, "nothing held"), then the provider's `when`, then the rule's.
+local function rule_conditions(prov, rule)
+  local out = {}
+  if rule.mods ~= nil then out[1] = "mods" end
+  situational(prov.when, out)
+  situational(rule.when, out)
+  return out
 end
 
 local function normalized_corners(rule)
@@ -1119,7 +1173,6 @@ local function normalized_corners(rule)
   return c
 end
 
--- Returns the face, and whether a `hide = "legend"` left a held-modifier hint in place.
 local function apply_rule(face, rule, mode)
   if mode == "hide" or rule.hide == "all" then
     return { blank = true }
@@ -1134,34 +1187,20 @@ local function apply_rule(face, rule, mode)
     return face
   end
   if mode == "replace" or face == nil or face.blank then face = {} end
-  local hint = is_hint(rule)
-  local hints = face.hint_parts or {}
-  local kept_hint = false
   if rule.hide == "legend" or rule.hide == true then
-    for _, f in ipairs(LEGEND_PARTS) do
-      if hints[f] and not hint then
-        kept_hint = kept_hint or face[f] ~= nil
-      else
-        face[f] = nil
-        hints[f] = nil
-      end
-    end
+    for _, f in ipairs(LEGEND_PARTS) do face[f] = nil end
   end
   for k2, v2 in pairs(rule) do
     if not META[k2] and k2 ~= "corners" then
       if v2 == false then
         face[k2] = nil
-        hints[k2] = nil
       else
         face[k2] = v2
-        if IS_LEGEND_PART[k2] then hints[k2] = hint or nil end
         -- One symbol at a time: setting an icon clears an inherited image, and vice versa.
-        if k2 == "icon" then face.image = nil; hints.image = nil
-        elseif k2 == "image" then face.icon = nil; hints.icon = nil end
+        if k2 == "icon" then face.image = nil elseif k2 == "image" then face.icon = nil end
       end
     end
   end
-  face.hint_parts = next(hints) and hints or nil
   local c = normalized_corners(rule)
   if c == false then
     face.corners = nil
@@ -1175,10 +1214,11 @@ local function apply_rule(face, rule, mode)
     end
     face.corners = merged
   end
-  return face, kept_hint
+  return face
 end
 
--- Collect matching rules per key: key_index -> list of { prio, ord, mode, rule, topic }.
+-- Collect matching rules per key: key_index -> list of
+-- { base, bucket, spec, user, prio, ord, mode, rule, topic, conds, ... } (see `sort_matches`).
 local function collect_matches(mod_mask, only_key, explain)
   local per_key = {}
   local wanted = {}
@@ -1193,6 +1233,8 @@ local function collect_matches(mod_mask, only_key, explain)
       local prov_ok = when_matches(prov.when)
       local base_prio = tonumber(prov.priority) or 10
       local base_mode = tostring(prov.mode or "replace")
+      local is_base = prov.base == true
+      local is_user = ptopic == USER_TOPIC
       for ri, rule in ipairs(prov.rules) do
         if type(rule) == "table" then
           ord = ord + 1
@@ -1200,6 +1242,7 @@ local function collect_matches(mod_mask, only_key, explain)
           local r_mods = rule.mods
           local mods_ok = (r_mods == nil or r_mods == mod_mask)
           if (mods_ok and prov_ok) or explain then
+            local conds, order = nil, nil
             for _, ki in ipairs(rule_targets(rule)) do
               if only_key == nil or only_key == ki then
                 local wm, wwhy = true, nil
@@ -1208,9 +1251,16 @@ local function collect_matches(mod_mask, only_key, explain)
                 if ok or explain then
                   local lst = per_key[ki]
                   if not lst then lst = {}; per_key[ki] = lst end
+                  if not conds then
+                    conds = rule_conditions(prov, rule)
+                    order = tostring(rule.order or prov.order or "auto")
+                    if not ORDER_BUCKET[order] then order = "auto" end
+                  end
                   table.insert(lst, {
+                    base = is_base, user = is_user, bucket = ORDER_BUCKET[order], order = order,
+                    spec = #conds, conds = conds,
                     prio = tonumber(rule.priority) or base_prio, ord = ord, mode = tostring(rule.mode or base_mode),
-                    rule = rule, topic = ptopic, index = ri, matched = ok,
+                    rule = rule, topic = ptopic, index = ri, matched = ok, prov = prov,
                     why = (not ok) and ((not prov_ok and "provider condition") or (not mods_ok and "modifiers") or wwhy or "condition") or nil,
                   })
                 end
@@ -1225,8 +1275,16 @@ local function collect_matches(mod_mask, only_key, explain)
   return per_key, wanted
 end
 
+-- The fold order (earlier applies first, later wins): base rules by priority; then the rest by
+-- order setting, specificity, modules before the person's own rules, priority, topic, position.
 local function sort_matches(lst)
   table.sort(lst, function(a, b)
+    if a.base ~= b.base then return a.base end
+    if not a.base then
+      if a.bucket ~= b.bucket then return a.bucket < b.bucket end
+      if a.spec ~= b.spec then return a.spec < b.spec end
+      if a.user ~= b.user then return b.user end
+    end
     if a.prio ~= b.prio then return a.prio < b.prio end
     return a.ord < b.ord
   end)
@@ -1350,6 +1408,38 @@ handle_signal = function(p)
   signals[id] = { keyset = keyset, fx = fx, until_t = anim_t + dur / 1000.0, seq = signal_seq }
 end
 
+-- What one applied step did to the face: the parts it showed or changed (`sets`), the parts it
+-- took away (`removes`, corners as corner_tl..corner_br), and whether it blanked the key or
+-- started the face over (`replace`).
+local function record_change(step, before, after, mode)
+  if after and after.blank then
+    if not (before and before.blank) then step.blanked = true end
+    return
+  end
+  if mode == "replace" and before ~= nil then step.started_over = true end
+  local b = (before and not before.blank) and before or {}
+  local a = after or {}
+  local names = {}
+  for k in pairs(b) do if k ~= "corners" and a[k] == nil then names[#names + 1] = k end end
+  for k in pairs(a) do if k ~= "corners" and k ~= "blank" then names[#names + 1] = k end end
+  table.sort(names)
+  local sets, removes = {}, {}
+  for _, k in ipairs(names) do
+    if a[k] ~= b[k] then
+      if a[k] == nil then removes[#removes + 1] = k else sets[#sets + 1] = k end
+    end
+  end
+  local bc = type(b.corners) == "table" and b.corners or {}
+  local ac = type(a.corners) == "table" and a.corners or {}
+  for _, slot in ipairs({ "tl", "tr", "bl", "br" }) do
+    if ac[slot] ~= bc[slot] then
+      if ac[slot] == nil then removes[#removes + 1] = "corner_" .. slot else sets[#sets + 1] = "corner_" .. slot end
+    end
+  end
+  if #sets > 0 then step.sets = sets end
+  if #removes > 0 then step.removes = removes end
+end
+
 handle_inspect = function(p)
   local ki = resolve_key_idx(p.key)
   if ki == nil then return end
@@ -1358,13 +1448,25 @@ handle_inspect = function(p)
   sort_matches(lst)
   local steps, face = {}, nil
   for _, m in ipairs(lst) do
+    local rule = m.rule
     local step = { provider = m.topic, rule = m.index, priority = m.prio, mode = m.mode, matched = m.matched,
-      source = m.rule.source, name = m.rule.name }
+      source = rule.source, name = rule.name,
+      -- Where it sits in the fold, and why there.
+      base = m.base or nil, by_user = m.user or nil, order = m.order, specificity = m.spec,
+      conditions = (#m.conds > 0) and m.conds or nil,
+      -- Enough of the rule to name it ("Shortcut hint “Copy”, while Cmd is held").
+      mods = rule.mods, when = rule.when, provider_when = m.prov.when,
+      label = type(rule.label) == "string" and rule.label or nil,
+      icon = type(rule.icon) == "string" and rule.icon or nil,
+      hide = rule.hide }
     if m.matched then
-      local kept_hint
-      face, kept_hint = apply_rule(face, m.rule, m.mode)
-      -- A `hide = "legend"` that left the held-modifier hint showing says so.
-      if kept_hint then step.kept_hint = true end
+      local before = nil
+      if face then
+        before = {}
+        for k2, v2 in pairs(face) do before[k2] = v2 end
+      end
+      face = apply_rule(face, rule, m.mode)
+      record_change(step, before, face, m.mode)
     else
       step.skipped = m.why
     end
@@ -1380,7 +1482,10 @@ handle_inspect = function(p)
     request_id = p.request_id,
     layer = active_layer,
     mods = current_mod_mask(),
-    steps = steps, -- low to high precedence; later matched steps override earlier ones
+    -- In fold order: base first, then by order setting, specificity, modules before yours,
+    -- priority. Later matched steps apply on top of earlier ones.
+    fold = "specificity",
+    steps = steps,
     face = out_face,
     signal = sg and { until_ms = math.floor((sg.until_t - anim_t) * 1000) } or nil,
   }, false)

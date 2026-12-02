@@ -1,6 +1,6 @@
 id = "keys-custom"
 name = "Custom Legends"
-version = "3.0.1"
+version = "3.1.0"
 description = "Your own rules for what keys show: hide legends (keeping layer and modifier markers), relabel, recolor, add glows, outlines, backdrops and corner text, on chosen keys, layers, apps, held keys or live bus values"
 author = "Keyglass"
 category = "effect"
@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/keys-custom"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "v3.0.1: Keep media references portable, limit F-key ranges and refresh the rule list when the active profile changes."
+changelog = "v3.1.0: Rules can wait for held modifiers (mods: cmd, ctrl+shift, none) and set their Order: automatic (more specific wins), always on top or always underneath. Existing rules stay automatic. v3.0.1: Keep media references portable, limit F-key ranges and refresh the rule list when the active profile changes."
 
 maturity = "stable"
 
@@ -31,7 +31,7 @@ key = "rules"
 label = "Rules"
 kind = "list"
 default = []
-description = "Later rules win over earlier ones. Keys: F1-F4, Esc, a, home_row, fkeys, numbers, letters, mods, arrows, nav, all, row:N, or action:<action id>."
+description = "A rule that waits for more of the moment (held modifiers or keys, app, Caps Lock, time, idle, bus values; the layer doesn't count) applies over a broader one. Otherwise your rules apply over modules' faces, and later rules win. Keys: F1-F4, Esc, a, home_row, fkeys, numbers, letters, mods, arrows, nav, all, row:N, or action:<action id>."
 
   [[settings.fields]]
   key = "name"
@@ -72,6 +72,13 @@ description = "Later rules win over earlier ones. Keys: F1-F4, Esc, a, home_row,
   kind = "select"
   options = ["any", "held", "not_held"]
   default = "any"
+
+  [[settings.fields]]
+  key = "mods"
+  label = "While Modifiers Held"
+  kind = "string"
+  default = ""
+  description = "Exactly these modifiers held, e.g. cmd, ctrl+shift, or none for no modifier. Empty = any."
 
   [[settings.fields]]
   key = "caps"
@@ -122,6 +129,14 @@ description = "Later rules win over earlier ones. Keys: F1-F4, Esc, a, home_row,
   label = "Value"
   kind = "string"
   default = ""
+
+  [[settings.fields]]
+  key = "order"
+  label = "Order"
+  kind = "select"
+  options = ["auto", "top", "bottom"]
+  default = "auto"
+  description = "auto: more specific wins (a rule with more conditions on held modifiers or keys, app, Caps Lock, time, idle or bus values applies over a broader one). top: always on top of other rules. bottom: always underneath other rules (still above the keymap's legend)."
 
   [[settings.fields]]
   key = "hide"

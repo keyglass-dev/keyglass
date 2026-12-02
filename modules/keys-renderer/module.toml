@@ -1,6 +1,6 @@
 id = "keys-renderer"
 name = "Key Legends & Icons Renderer"
-version = "2.4.0"
+version = "3.0.0"
 description = "Draws key faces from keys/providers/# rules at each key’s parallax-corrected position; responds to modifier, layer, app and bus conditions"
 author = "Keyglass"
 category = "effect"
@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/keys-renderer"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "v2.4.0: A rule with `mods` is a hint for what the key does while those modifiers are held; hide = \"legend\" without `mods` hides the resting legend but keeps the hint, so hidden letters still show Copy on C while Cmd is held. Explain marks such a step kept_hint and lists the face's hint_parts."
+changelog = "v3.0.0: A face is the key's base (the keymap legend) with every rule that holds right now applied on top: a rule with more situational conditions (held modifiers or keys, app, Caps Lock, time, idle, bus values; not layer, profile or host) applies over a broader one, the person's own rules over modules' at equal specificity, then priority, topic and position. Rules can say order = \"top\" or \"bottom\". Replaces the v2.4.0 hint special case (kept_hint, hint_parts). Explain answers in fold order with base, by_user, order, specificity, conditions and what each step set or removed. Shortcut hints also reach mod-tap, layer-tap and tap-dance keys for the letter they type. v2.4.0: A rule with `mods` is a hint for what the key does while those modifiers are held; hide = \"legend\" without `mods` hides the resting legend but keeps the hint, so hidden letters still show Copy on C while Cmd is held. Explain marks such a step kept_hint and lists the face's hint_parts."
 
 maturity = "stable"
 

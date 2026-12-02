@@ -1,11 +1,13 @@
 /**
  * A rough, Studio-side version of `keys-renderer`'s face resolution, for the Keycaps map.
  *
- * It folds every provider's rules per key the way the renderer does (priority, then provider
- * topic, then position; replace / patch / badge / hide; `false` clears). Conditions Studio can
- * see (layer, modifiers) are evaluated; the ones it can't (app, held keys, bus values, time,
- * idle) count as not holding, unless the rule is the one being previewed. For the exact answer
- * on one key, ask the renderer (`keys/inspect/request`).
+ * It folds every provider's rules per key the way the renderer does: base providers first (the
+ * keymap legend), then every other rule by order setting (underneath, automatic, on top),
+ * specificity, modules before the person's own rules, priority, provider topic and position
+ * (replace / patch / badge / hide; `false` clears). Conditions Studio can see (layer, nothing
+ * held) are evaluated; the ones it can't (held modifiers or keys, app, bus values, time, idle)
+ * count as not holding, unless the rule is the one being previewed. For the exact answer on one
+ * key, ask the renderer (`keys/inspect/request`). docs/design/key-faces.md describes the model.
  */
 
 import type { KeyResolver } from "./keyNames";
@@ -68,7 +70,31 @@ const META = new Set([
   "source",
   "name",
   "corners",
+  "order",
+  "binding",
 ]);
+
+/** The person's own rules: at equal specificity they apply after modules' rules. */
+export const USER_TOPIC = "keys/providers/custom";
+const ORDER_BUCKET: Record<string, number> = { bottom: 0, auto: 1, top: 2 };
+
+/**
+ * Specificity: how many situational conditions a rule (and its provider) waits for. `mods`
+ * (including 0, "nothing held"), held, fn, app, caps, time, idle_ms, and each bus condition
+ * count one. Layer, profile and host are scope, not situational.
+ */
+export function specificity(rule: RendererRule, providerWhen?: unknown): number {
+  const count = (when: unknown): number => {
+    if (!when || typeof when !== "object") return 0;
+    const w = when as Record<string, unknown>;
+    let n = 0;
+    for (const k of ["held", "fn", "caps", "time", "idle_ms"]) if (w[k] !== undefined) n++;
+    if (w.app !== undefined && String(w.app) !== "") n++;
+    if (w.bus !== undefined) n += Array.isArray(w.bus) ? w.bus.length : 1;
+    return n;
+  };
+  return (rule.mods !== undefined && rule.mods !== null ? 1 : 0) + count(providerWhen) + count(rule.when);
+}
 const LEGEND = ["label", "shifted", "icon", "image", "shift_case"];
 
 function targets(rule: RendererRule, r: KeyResolver): number[] {
@@ -181,10 +207,25 @@ export function applyRule(face: Face | null, rule: RendererRule, mode: string): 
 }
 
 interface Match {
+  base: boolean;
+  bucket: number;
+  spec: number;
+  user: boolean;
   prio: number;
   ord: number;
   mode: string;
   rule: RendererRule;
+}
+
+/** The renderer's fold order: earlier applies first, later wins. */
+function compareMatches(a: Match, b: Match): number {
+  if (a.base !== b.base) return a.base ? -1 : 1;
+  if (!a.base) {
+    if (a.bucket !== b.bucket) return a.bucket - b.bucket;
+    if (a.spec !== b.spec) return a.spec - b.spec;
+    if (a.user !== b.user) return a.user ? 1 : -1;
+  }
+  return a.prio - b.prio || a.ord - b.ord;
 }
 
 /** Faces for every key that some rule targets. */
@@ -199,8 +240,15 @@ export function resolveFaces(providers: ProviderPayload[], ctx: ResolveContext):
   list.sort((a, b) => (a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0));
   const perKey = new Map<number, Match[]>();
   let ord = 0;
-  for (const { payload } of list) {
-    const p = payload as { priority?: number; mode?: string; when?: unknown; rules?: unknown } | null;
+  for (const { topic, payload } of list) {
+    const p = payload as {
+      priority?: number;
+      mode?: string;
+      when?: unknown;
+      rules?: unknown;
+      base?: boolean;
+      order?: string;
+    } | null;
     if (!p || !Array.isArray(p.rules)) continue;
     const provOk = whenHolds(p.when, ctx);
     const basePrio = typeof p.priority === "number" ? p.priority : 10;
@@ -209,10 +257,16 @@ export function resolveFaces(providers: ProviderPayload[], ctx: ResolveContext):
       if (!raw || typeof raw !== "object") continue;
       ord++;
       const rule = raw as RendererRule;
-      if (rule.mods !== undefined && rule.mods !== null && Number(rule.mods) !== 0) continue;
       const previewing = ctx.previewSource != null && rule.source === ctx.previewSource;
-      if (!previewing && (!provOk || !whenHolds(rule.when, ctx))) continue;
+      // Nothing is held in Studio: a rule for held modifiers shows only while it's previewed.
+      const modsHold = rule.mods === undefined || rule.mods === null || Number(rule.mods) === 0;
+      if (!previewing && (!modsHold || !provOk || !whenHolds(rule.when, ctx))) continue;
+      const order = typeof rule.order === "string" ? rule.order : (p.order ?? "auto");
       const m: Match = {
+        base: p.base === true,
+        bucket: ORDER_BUCKET[order] ?? 1,
+        spec: specificity(rule, p.when),
+        user: topic === USER_TOPIC,
         prio: typeof rule.priority === "number" ? rule.priority : basePrio,
         ord,
         mode: typeof rule.mode === "string" ? rule.mode : baseMode,
@@ -227,7 +281,7 @@ export function resolveFaces(providers: ProviderPayload[], ctx: ResolveContext):
   }
   const faces = new Map<number, Face>();
   for (const [ki, ms] of perKey) {
-    ms.sort((a, b) => a.prio - b.prio || a.ord - b.ord);
+    ms.sort(compareMatches);
     let face: Face | null = null;
     for (const m of ms) face = applyRule(face, m.rule, m.mode);
     if (face) faces.set(ki, face);

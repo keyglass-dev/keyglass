@@ -1,6 +1,6 @@
 id = "keys-keymap"
 name = "Base Keymap Legends"
-version = "2.2.0"
+version = "2.3.0"
 description = "Publishes base keycap legends with dynamic Shift case (a/A), shifted symbols (1/!), Caps Lock badge, and Fn layer media keys onto `keys/providers/keymap`"
 author = "Keyglass"
 category = "effect"
@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/keys-keymap"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "Show firmware-owned tap-dance faces and combo hints on battery. Use the firmware’s saved platform for offline modifier legends."
+changelog = "v2.3.0: The legend provider says base = true, so the renderer folds it first and rules set to \"always underneath\" still apply over it. Show firmware-owned tap-dance faces and combo hints on battery. Use the firmware’s saved platform for offline modifier legends."
 
 maturity = "stable"
 

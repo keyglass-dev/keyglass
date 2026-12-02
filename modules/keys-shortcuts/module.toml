@@ -1,6 +1,6 @@
 id = "keys-shortcuts"
 name = "App & OS Shortcuts"
-version = "2.1.2"
+version = "2.2.0"
 description = "Shows shortcut hints for the active host pack while the matching modifiers are held; never binds or invokes shortcuts"
 author = "Keyglass"
 category = "effect"
@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/keys-shortcuts"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "Use the shared host connection API to switch between active app hints and offline OS shortcuts."
+changelog = "v2.2.0: Hints are patches that keep the key's markers and your glows. Only an app's own pack counts the app; the platform's generic shortcuts (host scope \"os\") are as specific as your own Cmd rule, so yours wins over them. Use the shared host connection API to switch between active app hints and offline OS shortcuts."
 
 maturity = "stable"
 

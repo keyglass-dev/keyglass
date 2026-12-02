@@ -351,12 +351,12 @@ end
 
 ### Recipe B — Custom Keycap Faces / Macro Layer (Declarative Provider)
 
-Instead of drawing directly over keys, publish rules to `keys/providers/<your-id>`. The active `keys_renderer` composites all providers atomically by priority with zero flicker and automatic parallax:
+Instead of drawing directly over keys, publish rules to `keys/providers/<your-id>`. The active `keys_renderer` composites all providers atomically (base first, then more specific rules over broader ones, then priority) with zero flicker and automatic parallax:
 
 ```lua
 function on_init()
   bus.publish("keys/providers/my-macros", {
-    priority = 45,       -- keymap = 10, shortcuts = 30, ability-deck = 50
+    priority = 45,       -- among rules as specific as yours: shortcuts = 30, ability-deck = 50
     mode = "replace",    -- "replace" | "badge" | "hide"
     rules = {
       {
@@ -380,7 +380,9 @@ end
 
 When your module is disabled or crashes, Keyglass’s Last-Will cleanup (`purge_origin`) removes `keys/providers/my-macros` automatically so keys revert cleanly.
 
-A rule with `mods` is a **hint** for what the key does while those modifiers are held. It folds at its own priority like any rule, with one difference: a user's (or another module's) `hide = "legend"` without `mods` hides the key's resting legend, not your hint. Someone who hides the printed letters still sees Copy on C while Cmd is held. A later label, `hide = "all"`, or a `mods` rule hiding the legend still overrides it. See [Key Faces](design/key-faces.md#hints-what-a-key-does-while-a-modifier-is-held).
+**What wins.** A key starts from its base (the keymap legend), then every rule that holds right now applies on top. A rule with more *situational* conditions (`mods`, held keys, `fn`, `app`, `caps`, `time`, `idle_ms`, `bus`; counting your provider's `when`) applies after a broader one. At equal specificity, the person's own rules apply after yours, and your `priority` orders you among other modules. `layer`, `profile` and `host` are scope and don't count. So the Copy hint above (`mods = 8`) shows over a person's "hide letters on layer 0", and your broad F1 face at priority 45 sits under any module's narrower F1 rule. A rule (or provider) can say `order = "top"` or `"bottom"` to step out of that. See [How a face is decided](design/key-faces.md#how-a-face-is-decided).
+
+A rule with `mods` is a **hint** for what the key does while those modifiers are held. Prefer `mode = "patch"` for hints (set `label`/`icon`, and `shifted = false`, `image = false`), so they keep the key's layer-tap marker and the person's glows; a `replace` starts the face over while it holds.
 
 To follow the **binding** instead of decorating a fixed position, use `{ binding = 0x06, key = "KC_C", mods = 1, label = "Copy" }`. `binding` is a numeric resolved QMK keycode; all positions currently sending it match, even on a remapped or transparent layer. `key` supplies a name for legacy maps or an offline preview.
 
@@ -456,13 +458,13 @@ Your script can publish to the bus (`POST /v2/bus/pub`), subscribe to bus events
 | `input/keys/analog` | No | `{ timestamp_ms, samples: [{ key_index, depth_um, velocity_um_s, depth_norm, velocity_norm, x_px, y_px }] }` — `depth_norm` is 0..1 of full travel, `velocity_norm` is -1..1 (positive pressing) |
 | `keyboard/state` | Yes | `{ caps_lock, num_lock, scroll_lock, active_layer_bitfield, idle_ms }` |
 | `keyboard/keymap` | Yes | Active hardware keymap layers & `keyActions` |
-| `host/app/shortcuts` | Yes | Active host pack with `overlays: [{ keyCode, usage, mods, label, icon }]`. `usage` is the USB keyboard usage; older hosts may send just `keyCode`. |
+| `host/app/shortcuts` | Yes | Active host pack `{ pack, scope, app, platform_code, overlays: [{ keyCode, usage, mods, label, icon }] }`. `scope` is `"app"` for a pack chosen for the app in front (or by the profile) and `"os"` for the platform's generic shortcuts; older hosts don't send it. `usage` is the USB keyboard usage; older hosts may send just `keyCode`. |
 | `host/app/active` | Yes | `{ app_id, process_name, window_title, profile_index, profile_id, profile_name }` |
 | `host/system/metrics` | Yes | `{ cpu_percent, gpu_percent, memory_used_gb, memory_total_gb, vram_used_gb, net_up, net_down }` |
 | `host/weather/current` | Yes | `{ city, temp, high, low, condition, is_day, aqi, sunrise, sunset, hourly: [...] }` |
 | `host/media/now_playing` | Yes | `{ title, artist, album, playing, position_sec, length_sec }` |
 | `fx/surface/impulse` | No | `{ x, y, radius, force, kind, source }` (shared by ripples, pets, timers) |
-| `keys/providers/<id>` | Yes | `{ priority, mode, when?, rules: [...] }` |
+| `keys/providers/<id>` | Yes | `{ priority, mode, when?, order?, base?, rules: [...] }` (`base = true` only for the key's own legend, e.g. keys-keymap) |
 | `modules/streams/<name>` | Yes | `{ active: true\|false, codec, name }` |
 | `ui/toast` | No | `{ id, icon?, title, message?, level?, value_text?, color?, duration_ms? }` (renders via `ui-osd-toast`) |
 | `modules/<name>/status` | Yes | Your module's own status (declare it in `channels.publishes`). Shape is yours; Keyglass reads `connected`, `last_error` and `needs_permission` (below). |

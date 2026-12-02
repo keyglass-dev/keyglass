@@ -512,6 +512,7 @@ local function publish_keymap()
 
   if vis == "hidden" then
     bus.publish("keys/providers/keymap", {
+      base = true,
       priority = 10,
       mode = "replace",
       rules = {},
@@ -631,7 +632,10 @@ local function publish_keymap()
     end
   end
 
+  -- The legend is the key's base information: the renderer folds it first, before every other
+  -- rule, whatever their order (docs/design/key-faces.md).
   bus.publish("keys/providers/keymap", {
+    base = true,
     priority = 10,
     mode = "replace",
     rules = rules,

@@ -1,8 +1,15 @@
 import { expect, it } from "vitest";
 import { applyRule, resolveFaces } from "../components/keyRules/faces";
-import { explainSteps } from "../components/keyRules/inspect";
+import { describeFold, explainSteps } from "../components/keyRules/inspect";
 import { buildKeyResolver, formatKeySpec, parseKeySpec } from "../components/keyRules/keyNames";
-import { customProviderRules, describeRule, partState, setPartState } from "../components/keyRules/rules";
+import {
+  customProviderRules,
+  describeRule,
+  parseMods,
+  partState,
+  rowToParts,
+  setPartState,
+} from "../components/keyRules/rules";
 
 // The physical ANSI layout (85 keys), as layer 0 of `keyboard/keymap`.
 const ANSI = [
@@ -194,39 +201,187 @@ it("explains renderer steps in words, newest word first", () => {
   expect(steps.map((s) => [s.who, s.what, s.skipped])).toEqual([
     ["Your rule 2", "glows", "it's for layer 1, and layer 0 is active"],
     ["Your rule 1 “Clean”", "hides the legend", undefined],
-    ["Shortcut legends", "sets the face: shows “All”", "it only applies while Cmd is held"],
+    ["Shortcut hint", "sets the face: shows “All”", "it only applies while Cmd is held"],
     ["Keymap legends", "sets the face: shows “a”", undefined],
   ]);
   expect(steps[0].rowIndex).toBe(1);
 });
 
-it("says when hiding the legend leaves the held modifier's hint showing", () => {
-  const steps = explainSteps(
+// The renderer's answer for C on Scott's keyboard while Cmd is held (keys-renderer 3.0).
+const scottsC = {
+  key: 63,
+  layer: 0,
+  mods: 8,
+  fold: "specificity",
+  face: { label: "Copy", icon: "copy", corners: { br: { text: "Combo" } } },
+  steps: [
     {
-      key: 63,
+      provider: "keys/providers/keymap",
+      rule: 22,
+      priority: 10,
+      mode: "replace",
+      matched: true,
+      base: true,
+      specificity: 0,
+      label: "c",
+      sets: ["label", "shift_case"],
+    },
+    {
+      provider: "keys/providers/keymap-bindings",
+      rule: 2,
+      priority: 90,
+      mode: "patch",
+      matched: true,
+      order: "auto" as const,
+      specificity: 0,
+      sets: ["corner_br"],
+    },
+    {
+      provider: "keys/providers/custom",
+      rule: 1,
+      priority: 111,
+      mode: "patch",
+      matched: true,
+      by_user: true,
+      order: "auto" as const,
+      specificity: 0,
+      source: "rules:1",
+      name: "hide letters on layer 0",
+      when: { layer: 0 },
+      removes: ["label", "shift_case"],
+    },
+    {
+      provider: "keys/providers/shortcuts",
+      rule: 1,
+      priority: 30,
+      mode: "patch",
+      matched: true,
+      order: "auto" as const,
+      specificity: 1,
+      conditions: ["mods"],
+      mods: 8,
+      label: "Copy",
+      icon: "copy",
+      sets: ["color", "icon", "label"],
+    },
+  ],
+};
+
+it("tells the fold in the order it applies: base, your broad rule, then the more specific hint", () => {
+  const ctx = {
+    providers: {},
+    rows: [{ name: "hide letters on layer 0", keys: "letters", hide: "legend", layer: "0" }],
+    activeLayer: 0,
+  };
+  expect(describeFold(scottsC, ctx)).toBe(
+    "Base: “c” · Binding markers (layer-tap, mod-tap) add the bottom-right corner · Your rule 1 “hide letters on layer 0” hid the label · Shortcut hint “Copy” (while Cmd is held, more specific) shows on top",
+  );
+  const steps = explainSteps(scottsC, ctx);
+  expect(steps.map((s) => s.place)).toEqual([
+    "while Cmd is held",
+    "yours, for every moment",
+    "for every moment",
+    "base",
+  ]);
+  // An older renderer (priority order) gets no fold sentence.
+  expect(describeFold({ ...scottsC, fold: undefined }, ctx)).toBeUndefined();
+});
+
+it("says when an order setting put a rule on top", () => {
+  const fold = describeFold(
+    {
+      key: 65,
       layer: 0,
       mods: 8,
+      fold: "specificity",
       steps: [
-        { provider: "keys/providers/shortcuts", rule: 1, priority: 30, mode: "replace", matched: true },
+        { provider: "keys/providers/keymap", rule: 1, matched: true, base: true, label: "b", sets: ["label"] },
+        {
+          provider: "keys/providers/custom",
+          rule: 2,
+          matched: true,
+          by_user: true,
+          specificity: 1,
+          conditions: ["mods"],
+          mods: 8,
+          source: "rules:2",
+          label: "X",
+          sets: ["label"],
+        },
         {
           provider: "keys/providers/custom",
           rule: 1,
-          priority: 111,
-          mode: "patch",
           matched: true,
+          by_user: true,
+          order: "top",
+          specificity: 0,
           source: "rules:1",
-          kept_hint: true,
+          label: "Pinned",
+          sets: ["label"],
         },
       ],
     },
-    {
-      providers: {
-        "keys/providers/shortcuts": { rules: [{ key: 63, label: "Copy", mods: 8 }] },
-        "keys/providers/custom": { rules: [{ group: "letters", hide: "legend", when: { layer: 0 } }] },
-      },
-      rows: [{}],
-      activeLayer: 0,
-    },
+    { providers: {}, rows: [{}, {}], activeLayer: 0 },
   );
-  expect(steps[0].what).toBe("hides the legend, but not the hint for the modifiers you're holding");
+  expect(fold).toBe(
+    "Base: “b” · Your rule 2 (while Cmd is held) shows “X” · Your rule 1 (always on top) shows “Pinned” on top",
+  );
+});
+
+it("turns a row's modifiers and order into the rule keys-custom publishes", () => {
+  expect(parseMods("cmd")).toBe(8);
+  expect(parseMods("Ctrl+Shift")).toBe(3);
+  expect(parseMods("none")).toBe(0);
+  expect(parseMods("")).toBeUndefined();
+  expect(parseMods("hyper")).toBe(-1);
+  expect(rowToParts({ keys: "c", mods: "cmd", label: "X", order: "top" }).set).toEqual({
+    label: "X",
+    mods: 8,
+    order: "top",
+  });
+  expect(rowToParts({ keys: "c", label: "X", order: "auto" }).set).toEqual({ label: "X" });
+  // A row that only says when and where, but not what to show, publishes nothing.
+  expect(customProviderRules({ rules: [{ keys: "c", mods: "cmd", order: "top" }] }, noKeymap)).toEqual([]);
+  const ctx = { resolver: live, keyName: (i: number) => (i === 63 ? "C" : `#${i}`) };
+  expect(describeRule({ keys: "c", mods: "cmd", label: "X", order: "bottom" }, ctx)).toBe(
+    'On C, while Cmd is held: show "X" (always underneath).',
+  );
+});
+
+it("previews the fold the way the renderer orders it", () => {
+  const providers = [
+    {
+      topic: "keys/providers/keymap",
+      payload: { base: true, priority: 10, mode: "replace", rules: [{ key: 65, label: "b" }] },
+    },
+    // A module's broad face with a very high priority.
+    { topic: "keys/providers/loud", payload: { priority: 500, mode: "patch", rules: [{ key: 65, glow: "#ff0000" }] } },
+  ];
+  const face = (rows: unknown[]) =>
+    resolveFaces(providers, {
+      resolver: noKeymap,
+      activeLayer: 0,
+      overrideTopic: {
+        topic: "keys/providers/custom",
+        priority: 100,
+        mode: "patch",
+        rules: customProviderRules({ rules: rows }, noKeymap),
+      },
+    }).get(65);
+  // Yours apply over a module's of the same specificity, whatever its priority.
+  expect(face([{ keys: "b", glow: "soft", glow_color: "#00ff00" }])?.glow?.color).toBe("#00ff00");
+  // "Always underneath" is under other rules but over the keymap's legend.
+  expect(face([{ keys: "b", label: "Mine", order: "bottom" }])?.label).toBe("Mine");
+  expect(
+    face([
+      { keys: "b", label: "Under", order: "bottom" },
+      { keys: "b", label: "Broad" },
+    ])?.label,
+  ).toBe("Broad");
+  expect(
+    face([
+      { keys: "b", label: "Pinned", order: "top" },
+      { keys: "b", label: "Later" },
+    ])?.label,
+  ).toBe("Pinned");
 });

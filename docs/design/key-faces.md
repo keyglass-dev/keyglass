@@ -20,8 +20,9 @@ Every key has a small screen under it. `keys-renderer` decides what each screen 
   action = "mqtt-bridge.scene_on",    -- wherever that action is bound on the active layer
 
   mode = "replace" | "patch" | "badge" | "hide",   -- default from the provider
-  priority = 80,                      -- default from the provider
-  mods = 8,                           -- only while exactly these modifiers are held (a hint, see below)
+  priority = 80,                      -- default from the provider; orders rules of equal specificity
+  order = "top" | "bottom",           -- default from the provider; absent = automatic (see below)
+  mods = 8,                           -- only while exactly these modifiers are held (1 Ctrl, 2 Shift, 4 Alt, 8 Cmd; 0 = none)
   when = { ... },                     -- conditions (see below)
 
   -- Parts (all optional):
@@ -39,28 +40,73 @@ Every key has a small screen under it. `keys-renderer` decides what each screen 
 }
 ```
 
-### Precedence: one fold
+### How a face is decided
 
-For each key, every matching rule is applied from lowest to highest precedence. Precedence is priority, then provider topic, then position in the provider.
+A face is a function of one moment. For each key, the renderer starts from the key's **base**
+information and then applies, one after another, every rule whose conditions hold right now.
+Each rule edits the face so far, so a later rule wins where two touch the same part:
 
-- `replace` resets the face to exactly what it says.
-- `patch` edits the face so far. Omitted fields inherit, `false` clears one, and a supplied field replaces that field. `corners` merge slot by slot. Setting `icon` clears an inherited `image` and vice versa. `hide = "legend"` drops label, shifted symbol, icon and image, and keeps corners, effects and cooldowns (and a hint for held modifiers, see [Hints](#hints-what-a-key-does-while-a-modifier-is-held)). `hide = "all"` blanks the key.
+- `replace` starts the face over with exactly what it says.
+- `patch` edits the face so far. Omitted fields inherit, `false` clears one, and a supplied field replaces that field. `corners` merge slot by slot. Setting `icon` clears an inherited `image` and vice versa. `hide = "legend"` drops label, shifted symbol, icon and image, and keeps corners, effects and cooldowns. `hide = "all"` blanks the key.
 - `badge` puts a dot in one corner slot (`corner = "tl" | "tr" | "bl" | "br"`, default `tr`).
 - `hide` blanks the key. A blank key also suppresses signals while it wins.
 
-So a lower-priority patch never changes a higher-priority replacement, and a higher-priority patch always does.
+The order the rules apply in is:
+
+1. **Base.** Rules from a provider that says `base = true` come first, by priority. That's the keymap's legend (`keys-keymap`): what the key does on the current layer.
+2. **Every other rule**, sorted by, in turn:
+   1. **Its order setting.** `order = "bottom"` ("Always underneath") rules go first, then automatic ones, then `order = "top"` ("Always on top"). It's per rule, or per provider. Underneath is still above the base.
+   2. **Specificity**: how many *situational* conditions the rule waits for. A rule that waits for more of the moment applies after, so it wins over a broader one.
+   3. **Whose it is.** At equal specificity, the person's own rules (`keys/providers/custom`, Custom Legends) apply after modules' rules.
+   4. **Priority**, then provider topic, then the rule's position. Among the person's rules that's their order in the list: later rows win.
+
+**Specificity** counts one for each of these on the rule *and* on its provider's `when`:
+`mods` (any value, including `0` = "nothing held"), `held`, `fn`, `app` (when not empty), `caps`,
+`time`, `idle_ms`, and each `bus` condition. `layer`, `profile` and `host` don't count: they are
+the rule's scope, not the moment. So "hide letters on layer 0" is as broad as a rule can be on
+layer 0, and "while Cmd is held, show Copy on C" (specificity 1) applies over it. A Figma pack's
+hint (`mods` plus the provider's `app`, specificity 2) applies over a person's rule that only waits
+for Cmd (1), and a person's rule for Figma while Cmd is held (2) applies over the Figma hint.
+
+**Priority still works within a tier.** Third-party modules that publish `priority` keep the
+relative order they had among rules of the same specificity, so a game deck at 50 still sits over
+a module face at 40, and a module's Cmd rule at 120 still sits over the shortcut hints (30). What
+changed in keys-renderer 3.0 is that priority no longer crosses specificity: a broad face at 500
+is under a narrower hint at 30, and the person's own rules are above every module's rules of the
+same specificity whatever their priority. We chose this over keeping priority first because
+priority numbers can't express "narrower beats broader" without everyone agreeing on bands, and the
+person's broad rules (the old user band, 100+) would then hide every hint.
+
+Predicting a key, then, takes three questions: what's the base, which rules hold right now, and
+for each pair that touch the same part, which is pinned, which is more specific, and whose is it.
+For example, Scott hides letters on layer 0 and has macOS shortcut hints. At rest, C shows its
+binding's markers and no letter: base "c", the binding marker adds its corner, his rule hides the
+label. While Cmd is held, the hint (specificity 1) applies after his rule (0): "Copy" shows on top,
+corner and all. Releasing Cmd, the hint no longer holds, and C is blank again.
 
 ### Hints: what a key does while a modifier is held
 
-A rule with `mods` is a **hint**: it says what the key does while exactly those modifiers are held (Copy on C while Cmd is held). It's folded like any other rule, at its own priority, and it matches only while its modifiers are actually held. One thing treats it specially:
+A rule with `mods` is a hint: it says what the key does while exactly those modifiers are held. Its
+`mods` condition makes it more specific than any rule that doesn't wait for modifiers, so it
+applies over them, including a person's `hide = "legend"` or `hide = "all"`. Nothing treats hints
+specially. To keep a hint off a key, use a rule that's at least as specific (a person's own rule
+with the same `mods` wins ties), or set `order = "top"`.
 
-- `hide = "legend"` in a rule **without** `mods` hides the key's resting legend, not a hint. While Cmd is held, the label, icon and image a matching `mods` rule put on the key stay. Everything else that rule says still applies.
+Publish hints as `patch` rules that set `label`/`icon` and clear what mustn't mix with them
+(`shifted = false`, `image = false`, `shift_case = false`), as `keys-shortcuts` does. Then they keep
+the key's binding markers and the person's glows and backdrops. A `replace` starts the face over,
+markers included, while its conditions hold.
 
-Everything else overrides a hint as usual: a later `label`/`icon`, clearing a part with `false`, `hide = "all"`, or `hide = "legend"` in a rule that has `mods` itself ("don't show Cmd hints here").
+The shortcut hints come from the host's pack for the app in front (`host/app/shortcuts`). The pack
+says its `scope`: `"app"` for a pack chosen for the app (or by the active profile), `"os"` for the
+platform's generic shortcuts. `keys-shortcuts` adds the app condition only to app packs: generic
+OS hints are true in every app, so they're as specific as a person's "while Cmd is held" rule, and
+the person's rule wins. Older hosts don't send `scope`; their generic packs are `macos.json` and
+`windows.json`.
 
-So a person who hides the letters on the base layer (`{ group = "letters", hide = "legend", when = { layer = 0 } }`) still sees Copy on C while holding Cmd, and the letter faces go blank again when Cmd is released. Module makers don't need to do anything for this: publish hints with `mods`, and they show through a user's hidden legends. Explain marks a `hide = "legend"` step that left a hint showing with `kept_hint = true`, and the resolved face lists the parts that are a hint in `hint_parts`.
-
-Priority bands: keymap legends 10, shortcuts 30, module faces around 40–80, **binding markers 90** (layer-tap `L2`, mod-tap modifier icons, published by `keys-keymap` as their own patch), and **Custom Legends 100+** (the user's rules always win; later rows win ties).
+Bands in use: keymap legends 10 (base), shortcuts 30, module faces around 40–80, **binding
+markers 90** (layer-tap `L2`, mod-tap modifier icons, combo markers, published by `keys-keymap` as
+their own patch so module faces of the same specificity don't hide them), and Custom Legends 100+.
 
 ### Groups
 
@@ -100,7 +146,9 @@ Signals are effects only: `glow` and `outline`. The legend never changes, so the
 
 ## Explain
 
-Publish `keys/inspect/request` `{ "key": "F2", "request_id": "x" }`. The renderer answers on `keys/inspect/result` with every rule that targets the key, in precedence order. Each step names the provider, rule, priority and mode, whether it matched, and why not if it didn't. The answer also includes the resolved face and any active signal. `fluxctl keys explain F2` prints it. Studio's Keycaps tab shows it in words.
+Publish `keys/inspect/request` `{ "key": "F2", "request_id": "x" }`. The renderer answers on `keys/inspect/result` with `fold = "specificity"` and every rule that targets the key, in the order they apply. Each step names the provider, rule, priority and mode, whether it matched, and why not if it didn't. It also says where it sits: `base`, `by_user`, `order`, `specificity` and the situational `conditions` it counted (`mods`, `held`, `fn`, `app`, `caps`, `time`, `idle`, `bus`), with the rule's `mods`, `when`, `provider_when`, `label` and `icon` to name it. An applied step says what it did to the face so far: `sets` (parts it showed or changed), `removes` (parts it took away; corners as `corner_tl`…`corner_br`), `blanked`, and `started_over` for a `replace`. The answer also includes the resolved face and any active signal.
+
+`fluxctl keys explain C` and Studio's "Why does C look like this?" say it in these terms, for example: *Base: “c” · Binding markers add the bottom-right corner · Your rule “hide letters on layer 0” hid the label · Shortcut hint “Copy” (while Cmd is held, more specific) shows on top.*
 
 ## Custom Legends (the user's rules)
 
@@ -110,6 +158,8 @@ The `keys-custom` module is now **Custom Legends**. Its `rules` list holds the u
 |---|---|
 | `keys` | `F1-F4`, `Esc, a, 1, comma`, a group name, `row:N`, `#N` (physical index), or `action:<id>`; comma-separated |
 | `layer` / `app` / `held` / `caps` / `time` / `idle_seconds` | conditions |
+| `mods` | only while exactly these modifiers are held: `cmd`, `ctrl+shift`, … or `none`. An unknown name never matches. |
+| `order` | `auto` (default: more specific wins), `top` (always on top) or `bottom` (always underneath) |
 | `condition_topic`, `condition_path`, `condition_op`, `condition_value` | a `bus` condition |
 | `hide` | `legend` or `all` |
 | `label`, `icon`, `color` | the legend |
@@ -120,10 +170,10 @@ The `keys-custom` module is now **Custom Legends**. Its `rules` list holds the u
 
 You can edit them three ways, all on the same data:
 - **Studio:** the Keycaps tab.
-- **CLI:** `fluxctl keys rules list|add|remove|enable|disable|move`.
+- **CLI:** `fluxctl keys rules list|add|remove|enable|disable|move|order` (`add --mods cmd --order top`, `order 3 bottom`).
 - **Raw config:** `fluxctl modules config keys-custom --set rules='[...]'`.
 
-Per-key and per-action overrides from the Keycaps tab keep working, as patches at the bottom of the user band. That's a behavior change from replacing the face: binding markers now stay, and `bg`/`border` now draw as an inset backdrop and outline.
+Per-key and per-action overrides from the Keycaps tab keep working, as patches at the bottom of the user band (unconditional, automatic order). That's a behavior change from replacing the face: binding markers now stay, and `bg`/`border` now draw as an inset backdrop and outline.
 
 ## Performance
 

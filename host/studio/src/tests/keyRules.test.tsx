@@ -379,3 +379,90 @@ it("keeps a rule added while a refresh was already on its way", async () => {
     vi.useRealTimers();
   }
 });
+
+it("waits for held modifiers and pins a rule on top, in plain words", async () => {
+  const daemon = stubDaemon({ rules: [{ keys: "c", label: "X", hide: "nothing" }] });
+  await openTab();
+  fireEvent.click(await screen.findByRole("button", { name: /^Rule 1: On C: show "X"\./ }));
+
+  // New rules are automatic: more specific wins.
+  const order = screen.getByRole("group", { name: "Order" });
+  expect(
+    within(order).getByRole("button", { name: "Automatic (more specific wins)" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+
+  fireEvent.click(screen.getByRole("button", { name: "+ Modifiers held" }));
+  await waitFor(() => expect(daemon.rules()[0].mods).toBe("cmd"));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Shift" }));
+  await waitFor(() => expect(daemon.rules()[0].mods).toBe("shift+cmd"));
+
+  fireEvent.click(within(order).getByRole("button", { name: "Always on top" }));
+  await waitFor(() => expect(daemon.rules()[0].order).toBe("top"));
+  expect(screen.getAllByText('On C, while Shift+Cmd is held: show "X" (always on top).').length).toBeGreaterThan(0);
+
+  fireEvent.click(screen.getByRole("button", { name: "Remove modifiers condition" }));
+  await waitFor(() => expect(daemon.rules()[0].mods).toBe(""));
+});
+
+it("says the fold in the renderer's own order", async () => {
+  const daemon = stubDaemon({
+    rules: [{ name: "hide letters on layer 0", keys: "letters", hide: "legend", layer: "0" }],
+  });
+  daemon.answerInspect((req) => ({
+    key: req.key,
+    layer: 0,
+    mods: 8,
+    fold: "specificity",
+    face: { label: "Copy", icon: "copy" },
+    steps: [
+      {
+        provider: "keys/providers/keymap",
+        rule: 64,
+        priority: 10,
+        mode: "replace",
+        matched: true,
+        base: true,
+        specificity: 0,
+        label: "c",
+        sets: ["label"],
+      },
+      {
+        provider: "keys/providers/custom",
+        rule: 1,
+        priority: 111,
+        mode: "patch",
+        matched: true,
+        by_user: true,
+        order: "auto",
+        specificity: 0,
+        source: "rules:1",
+        name: "hide letters on layer 0",
+        removes: ["label"],
+      },
+      {
+        provider: "keys/providers/shortcuts",
+        rule: 1,
+        priority: 30,
+        mode: "patch",
+        matched: true,
+        order: "auto",
+        specificity: 1,
+        conditions: ["mods"],
+        mods: 8,
+        label: "Copy",
+        icon: "copy",
+        sets: ["color", "icon", "label"],
+      },
+    ],
+  }));
+  const board = await openTab();
+  await waitFor(() => expect(keyButton(board, "C")).toBeTruthy());
+  fireEvent.click(keyButton(board, "C"));
+  const why = await screen.findByRole("region", { name: "Why C looks like this" });
+  expect(
+    await within(why).findByText(
+      "Base: “c” · Your rule 1 “hide letters on layer 0” hid the label · Shortcut hint “Copy” (while Cmd is held, more specific) shows on top.",
+    ),
+  ).toBeTruthy();
+  expect(within(why).getByText(/^while Cmd is held · patch · priority 30$/)).toBeTruthy();
+});

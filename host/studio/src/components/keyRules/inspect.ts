@@ -3,13 +3,14 @@
  * into words.
  *
  * Request: `keys/inspect/request` `{ key, request_id }`. Answer: `keys/inspect/result` with
- * every rule that targets the key in precedence order (low to high), whether each matched, and
- * why not; plus the resolved face and any active signal.
+ * every rule that targets the key in the order they apply (base first, then by order setting,
+ * specificity, modules before yours, priority), whether each matched and why not, what each
+ * applied step changed; plus the resolved face and any active signal.
  */
 
 import { v2Client } from "../../api/v2Client";
 import type { RuleRow } from "./rules";
-import { CORNER_NAMES, describeConditions, joinAnd, rowToParts, str } from "./rules";
+import { CORNER_NAMES, describeConditions, joinAnd, modWords, rowToParts, str } from "./rules";
 
 export interface InspectStep {
   provider: string;
@@ -20,8 +21,25 @@ export interface InspectStep {
   skipped?: string;
   source?: string;
   name?: string;
-  /** A `hide: "legend"` that left a hint for the held modifiers showing (Copy while Cmd is held). */
-  kept_hint?: boolean;
+  /** The key's base information (the keymap legend), folded before every other rule. */
+  base?: boolean;
+  /** One of the person's own rules (Custom Legends). */
+  by_user?: boolean;
+  order?: "auto" | "top" | "bottom";
+  /** How many situational conditions it waits for (held modifiers or keys, app, …). */
+  specificity?: number;
+  /** Those conditions: "mods", "held", "fn", "app", "caps", "time", "idle", "bus". */
+  conditions?: string[];
+  mods?: number;
+  when?: Record<string, unknown>;
+  provider_when?: Record<string, unknown>;
+  label?: string;
+  icon?: string;
+  /** Applied steps: parts it showed or changed, parts it took away (`corner_tr`…). */
+  sets?: string[];
+  removes?: string[];
+  blanked?: boolean;
+  started_over?: boolean;
 }
 
 export interface InspectResult {
@@ -29,6 +47,8 @@ export interface InspectResult {
   request_id?: string;
   layer?: number;
   mods?: number;
+  /** "specificity" from renderers that fold by specificity (keys-renderer 3.0+). */
+  fold?: string;
   steps: InspectStep[];
   face?: Record<string, unknown>;
   signal?: { until_ms?: number } | null;
@@ -78,12 +98,15 @@ export interface ExplainedStep {
   source?: string;
   /** 0-based row index when the step is one of the user's rows. */
   rowIndex?: number;
+  /** Where it sits in the fold, in words: "base", "while Cmd is held, more specific", "always on top". */
+  place?: string;
 }
 
 const MODULE_NAMES: Record<string, string> = {
   keymap: "Keymap legends",
   "keymap-bindings": "Binding markers (layer-tap, mod-tap)",
-  shortcuts: "Shortcut legends",
+  shortcuts: "Shortcut hint",
+  "keymap-caps": "Caps Lock badge",
   custom: "Custom Legends",
 };
 
@@ -226,8 +249,7 @@ export function explainSteps(result: InspectResult, ctx: ExplainContext): Explai
     const matched = step.matched !== false && !step.skipped;
     // A user row says the same thing as the rule it became (if the provider isn't retained yet).
     const row = rowIndex !== undefined ? ctx.rows[rowIndex] : undefined;
-    let what = describeRendererRule(rule ?? (row ? rowToParts(row).set : undefined), step.mode);
-    if (step.kept_hint) what += ", but not the hint for the modifiers you're holding";
+    const what = describeRendererRule(rule ?? (row ? rowToParts(row).set : undefined), step.mode);
     let skipped: string | undefined;
     if (!matched) {
       skipped = skipWords(step.skipped ?? "condition", rule, ctx);
@@ -246,9 +268,148 @@ export function explainSteps(result: InspectResult, ctx: ExplainContext): Explai
       matched,
       source,
       rowIndex,
+      place: placeWords(step),
     });
   }
   return out.reverse();
+}
+
+/** The situational conditions a step waits for, in words ("while Cmd is held", "in figma"). */
+export function conditionWords(step: InspectStep): string[] {
+  const when = (k: string) => step.when?.[k] ?? step.provider_when?.[k];
+  const out: string[] = [];
+  for (const c of step.conditions ?? []) {
+    let w: string;
+    switch (c) {
+      case "mods":
+        w =
+          typeof step.mods === "number"
+            ? step.mods === 0
+              ? "while no modifier is held"
+              : `while ${modWords(step.mods)} is held`
+            : "while certain modifiers are held";
+        break;
+      case "app":
+        w = when("app") ? `in ${String(when("app"))}` : "in certain apps";
+        break;
+      case "held":
+        w =
+          when("held") === true
+            ? "while the key is held"
+            : when("held") === false
+              ? "while the key isn't held"
+              : `while ${String(when("held"))} is held`;
+        break;
+      case "fn":
+        w = "while Fn is held";
+        break;
+      case "caps":
+        w = when("caps") === true ? "while Caps Lock is on" : "while Caps Lock is off";
+        break;
+      case "time":
+        w = when("time") ? `between ${String(when("time")).replace("-", " and ")}` : "at certain times";
+        break;
+      case "idle":
+        w = "after the keyboard is idle";
+        break;
+      case "bus":
+        w = "while a bus value matches";
+        break;
+      default:
+        w = `while ${c}`;
+    }
+    if (!out.includes(w)) out.push(w);
+  }
+  return out;
+}
+
+/** Where a step sits in the fold: "base", "always on top", or its conditions. */
+function placeWords(step: InspectStep): string | undefined {
+  if (step.specificity === undefined && !step.base) return undefined; // an older renderer
+  if (step.base) return "base";
+  const bits = conditionWords(step);
+  if (step.order === "top") bits.push("always on top");
+  else if (step.order === "bottom") bits.push("always underneath");
+  if (bits.length === 0) return step.by_user ? "yours, for every moment" : "for every moment";
+  return bits.join(", ");
+}
+
+const PART_WORDS: Record<string, string> = { shifted: "shifted symbol", color: "legend color" };
+function partWords(p: string): string {
+  if (p.startsWith("corner_")) return `${CORNER_NAMES[p.slice(7) as keyof typeof CORNER_NAMES] ?? p} corner`;
+  return PART_WORDS[p] ?? p.replace(/_/g, " ");
+}
+
+/** Who a step is, in the fold sentence ("Your rule 1 “Clean”", "Shortcut hint “Copy”"). */
+function foldWho(step: InspectStep, explained: ExplainedStep): string {
+  if (step.provider === "keys/providers/custom") return explained.who;
+  const label = step.label ? ` ${quote(step.label)}` : "";
+  const id = step.provider.replace(/^keys\/providers\//, "");
+  if (id === "keymap-bindings" || id === "keymap-caps") return explained.who;
+  return `${explained.who}${label}`;
+}
+
+/** What an applied step did ("hid the label", "shows “Copy”"), from the renderer's own diff. */
+function foldWhat(step: InspectStep, named: boolean, onTop: boolean, plural: boolean): string {
+  if (step.blanked) return "blanked the key";
+  const shows = plural ? "show" : "shows";
+  const adds = plural ? "add" : "adds";
+  const sets = (step.sets ?? []).filter((p) => p !== "shift_case");
+  const removes = (step.removes ?? []).filter((p) => p !== "shift_case");
+  const bits: string[] = [];
+  if (step.started_over) bits.push("replaced the face");
+  const showsLegend = sets.includes("label") || sets.includes("icon");
+  if (sets.includes("label") && step.label) bits.unshift(named ? shows : `${shows} ${quote(step.label)}`);
+  else if (sets.includes("icon") && step.icon) bits.unshift(`${shows} the ${step.icon} icon`);
+  if (onTop && bits[0]?.startsWith(shows)) bits[0] += " on top";
+  const rest = sets.filter(
+    (p) => !(p === "label" && step.label) && !(p === "icon" && showsLegend) && !(p === "color" && showsLegend),
+  );
+  if (rest.length > 0) bits.push(`${adds} the ${joinAnd(rest.map(partWords))}`);
+  const legend = ["label", "icon", "image", "shifted"];
+  const hidden = removes.filter((p) => legend.includes(p));
+  const removed = removes.filter((p) => !legend.includes(p));
+  if (hidden.length > 0) bits.push(`hid the ${joinAnd(hidden.map(partWords))}`);
+  if (removed.length > 0) bits.push(`removed the ${joinAnd(removed.map(partWords))}`);
+  return bits.length > 0 ? joinAnd(bits) : "changed nothing you can see";
+}
+
+/**
+ * The fold in one sentence, in the order it applies: "Base: “c” · Your rule 1 “hide letters on
+ * layer 0” hid the label · Shortcut hint “Copy” (while Cmd is held, more specific) shows on top".
+ * `undefined` for renderers from before the specificity model.
+ */
+export function describeFold(result: InspectResult, ctx: ExplainContext): string | undefined {
+  if (result.fold !== "specificity") return undefined;
+  const explained = explainSteps(result, ctx).reverse();
+  const applied = result.steps
+    .map((step, i) => ({ step, ex: explained[i] }))
+    .filter(({ step }) => step.matched !== false && !step.skipped);
+  if (applied.length === 0) return undefined;
+  let lastVisible = -1;
+  applied.forEach(({ step }, i) => {
+    if (step.sets || step.blanked) lastVisible = i;
+  });
+  let below = -1;
+  return applied
+    .map(({ step, ex }, i) => {
+      if (step.base) {
+        const shows = step.label ? quote(step.label) : step.icon ? `the ${step.icon} icon` : "nothing";
+        return `Base: ${shows}`;
+      }
+      const spec = step.specificity ?? 0;
+      const more = below >= 0 && spec > below;
+      below = Math.max(below, spec);
+      const who = foldWho(step, ex);
+      const why = conditionWords(step);
+      if (step.order === "top") why.push("always on top");
+      else if (step.order === "bottom") why.push("always underneath");
+      else if (more) why.push("more specific");
+      const named = !!step.label && who.includes(quote(step.label));
+      const what = foldWhat(step, named, i === lastVisible, who.startsWith("Binding markers"));
+      return why.length > 0 ? `${who} (${why.join(", ")}) ${what}` : `${who} ${what}`;
+    })
+    .join(" · ");
 }
 
 /** The resolved face in one sentence ("Shows “A”, with “L2” top-right and a glow."). */

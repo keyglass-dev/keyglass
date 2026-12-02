@@ -2,8 +2,10 @@
 --
 -- Turns the `rules` list setting (plus the older per-key / per-action overrides that Studio's
 -- Keycaps tab writes) into `patch` rules for `keys-renderer` on `keys/providers/custom`.
--- Rules sit in the user band (priority 100+), above every module's faces; later rows win ties.
--- What a rule can do is documented in docs/design/key-faces.md.
+-- The renderer applies a more specific rule after a broader one, and the person's own rules
+-- after modules' rules of the same specificity. Among the person's rules, later rows win ties
+-- (the user band, priority 100+, keeps that order). A row's `order` can put it always on top or
+-- always underneath. What a rule can do is documented in docs/design/key-faces.md.
 
 local USER_BAND = 100
 
@@ -46,6 +48,26 @@ local function parse_keys(spec)
   return sels
 end
 
+-- "cmd", "ctrl+shift", "none" -> the renderer's exact modifier mask (Ctrl 1, Shift 2, Alt 4,
+-- Cmd/GUI 8). "none" means "while no modifier is held". Empty or "any" -> nil (no condition).
+-- A name it doesn't know gives -1, which never matches: the rule waits for modifiers that can't
+-- be held rather than applying all the time.
+local MOD_BITS = { ctrl = 1, control = 1, shift = 2, alt = 4, opt = 4, option = 4,
+  cmd = 8, command = 8, gui = 8, win = 8, super = 8, meta = 8 }
+local function parse_mods(v)
+  local s = string.lower(trim(v))
+  if s == "" or s == "any" then return nil end
+  if s == "none" then return 0 end
+  if tonumber(s) then return math.floor(tonumber(s)) end -- a mask, as the renderer takes it
+  local mask, seen = 0, {}
+  for tok in string.gmatch(s, "[^%+%s,]+") do
+    local bit = MOD_BITS[tok]
+    if not bit then return -1 end
+    if not seen[bit] then mask = mask + bit; seen[bit] = true end
+  end
+  return mask > 0 and mask or nil
+end
+
 local function corner_item(v)
   local s = str(v)
   if not s then return nil end
@@ -86,6 +108,12 @@ local function row_to_parts(row)
     if CLEARABLE[part] then set[part] = false end
   end
 
+  -- Held modifiers go on the rule itself (`mods`), as for modules' shortcut hints.
+  set.mods = parse_mods(row.mods)
+  -- "top" (always on top) or "bottom" (always underneath); anything else is automatic.
+  local order = str(row.order)
+  if order == "top" or order == "bottom" then set.order = order end
+
   local layer = str(row.layer)
   if layer and layer ~= "any" and tonumber(layer) then when.layer = tonumber(layer) end
   if str(row.app) then when.app = row.app end
@@ -110,6 +138,14 @@ local function row_to_parts(row)
     when.bus = c
   end
   return set, next(when) and when or nil
+end
+
+-- Whether a row changes how the key looks (`mods` and `order` only say when and where).
+local function has_look(set)
+  for k in pairs(set) do
+    if k ~= "mods" and k ~= "order" then return true end
+  end
+  return false
 end
 
 local function emit(rules, sels, set, when, prio, source, name)
@@ -166,7 +202,7 @@ local function publish_rules()
       if type(row) == "table" and row.enabled ~= false then
         local sels = parse_keys(row.keys)
         local set, when = row_to_parts(row)
-        if #sels > 0 and next(set) then emit(rules, sels, set, when, USER_BAND + 10 + i, "rules:" .. i, str(row.name)) end
+        if #sels > 0 and has_look(set) then emit(rules, sels, set, when, USER_BAND + 10 + i, "rules:" .. i, str(row.name)) end
       end
     end
   end

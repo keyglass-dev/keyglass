@@ -7,10 +7,15 @@ import {
   CORNER_NAMES,
   CORNERS,
   describeKeys,
+  formatMods,
   legendMode,
+  MODIFIERS,
+  ORDER_CHOICES,
   opWords,
   PARTS,
+  parseMods,
   partState,
+  ruleOrder,
   setPartState,
   str,
 } from "./rules";
@@ -51,11 +56,12 @@ export interface RuleEditorProps {
 
 const LAYERS = Array.from({ length: 16 }, (_, i) => String(i));
 
-type CondId = "layer" | "app" | "held" | "caps" | "time" | "idle" | "bus";
+type CondId = "layer" | "app" | "mods" | "held" | "caps" | "time" | "idle" | "bus";
 
 const CONDS: Array<{ id: CondId; label: string }> = [
   { id: "layer", label: "Layer" },
   { id: "app", label: "App" },
+  { id: "mods", label: "Modifiers held" },
   { id: "held", label: "Key held" },
   { id: "caps", label: "Caps Lock" },
   { id: "time", label: "Time of day" },
@@ -70,6 +76,8 @@ function condInRow(row: RuleRow, id: CondId): boolean {
       return str(row.layer) !== "" && str(row.layer) !== "any";
     case "app":
       return str(row.app) !== "";
+    case "mods":
+      return parseMods(row.mods) !== undefined;
     case "held":
       return str(row.held) === "held" || str(row.held) === "not_held";
     case "caps":
@@ -87,6 +95,7 @@ function condInRow(row: RuleRow, id: CondId): boolean {
 const COND_RESET: Record<CondId, RuleRow> = {
   layer: { layer: "any" },
   app: { app: "" },
+  mods: { mods: "" },
   held: { held: "any" },
   caps: { caps: "any" },
   time: { time: "" },
@@ -185,6 +194,8 @@ export const RuleEditor: React.FC<RuleEditorProps> = ({
         return set({ layer: String(activeLayer) });
       case "app":
         return;
+      case "mods":
+        return set({ mods: "cmd" });
       case "held":
         return set({ held: "held" });
       case "caps":
@@ -383,6 +394,42 @@ export const RuleEditor: React.FC<RuleEditorProps> = ({
             </button>
           </div>
         )}
+        {hasCond(row, "mods") && (
+          <div className="kr-cond">
+            <span>While holding exactly</span>
+            {(() => {
+              const mask = parseMods(row.mods);
+              const bits = mask !== undefined && mask > 0 ? mask : 0;
+              return (
+                <>
+                  {MODIFIERS.map((m) => (
+                    <label key={m.name} className="checkbox-inline">
+                      <input
+                        type="checkbox"
+                        checked={(bits & m.bit) !== 0}
+                        onChange={(e) => {
+                          const next = e.target.checked ? bits | m.bit : bits & ~m.bit;
+                          set({ mods: formatMods(next) });
+                        }}
+                      />
+                      {m.label}
+                    </label>
+                  ))}
+                  {mask === 0 && <span className="muted">(no modifier)</span>}
+                  {mask === -1 && <span className="error-text">“{str(row.mods)}” isn't a modifier; never applies</span>}
+                </>
+              );
+            })()}
+            <button
+              type="button"
+              className="kr-x"
+              aria-label="Remove modifiers condition"
+              onClick={() => removeCond("mods")}
+            >
+              ✕
+            </button>
+          </div>
+        )}
         {hasCond(row, "held") && (
           <div className="kr-cond">
             <span>While the key is</span>
@@ -512,6 +559,25 @@ export const RuleEditor: React.FC<RuleEditorProps> = ({
             ))}
           </div>
         )}
+      </div>
+
+      <div className="kr-section">
+        <div className="kr-section-title">Order</div>
+        <fieldset className="kg-segmented" aria-label="Order">
+          {ORDER_CHOICES.map((o) => (
+            <button
+              key={o.id}
+              type="button"
+              aria-pressed={ruleOrder(row) === o.id}
+              className={`kg-seg-btn${ruleOrder(row) === o.id ? " is-active" : ""}`}
+              title={o.hint}
+              onClick={() => set({ order: o.id })}
+            >
+              {o.label}
+            </button>
+          ))}
+        </fieldset>
+        <small className="muted kr-part-hint">{ORDER_CHOICES.find((o) => o.id === ruleOrder(row))?.hint}</small>
       </div>
 
       <div className="kr-section">
