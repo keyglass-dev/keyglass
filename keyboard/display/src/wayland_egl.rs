@@ -2315,8 +2315,16 @@ impl WaylandGpuPresenter {
                             let mut t: u32 = 0;
                             (self.gl.gl_gen_textures)(1, &mut t);
                             (self.gl.gl_bind_texture)(GL_TEXTURE_2D, t);
-                            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                            (self.gl.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                            (self.gl.gl_tex_parameteri)(
+                                GL_TEXTURE_2D,
+                                GL_TEXTURE_WRAP_S,
+                                GL_CLAMP_TO_EDGE,
+                            );
+                            (self.gl.gl_tex_parameteri)(
+                                GL_TEXTURE_2D,
+                                GL_TEXTURE_WRAP_T,
+                                GL_CLAMP_TO_EDGE,
+                            );
                             self.tex_kb_app = t;
                         }
                         (self.gl.gl_active_texture)(GL_TEXTURE0);
@@ -2381,7 +2389,10 @@ impl WaylandGpuPresenter {
                             (self.gl.gl_viewport)(dx, gl_y, dw as i32, dh as i32);
                             (self.gl.gl_use_program)(self.prog_v2_overlay);
                             (self.gl.gl_uniform1i)(
-                                (self.gl.gl_get_uniform_location)(self.prog_v2_overlay, c"u_tex".as_ptr()),
+                                (self.gl.gl_get_uniform_location)(
+                                    self.prog_v2_overlay,
+                                    c"u_tex".as_ptr(),
+                                ),
                                 0,
                             );
                             self.draw_fullscreen_quad(self.prog_v2_overlay);
