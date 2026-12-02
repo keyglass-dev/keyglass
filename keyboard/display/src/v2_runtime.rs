@@ -358,6 +358,8 @@ pub struct KeyboardV2Display {
     /// Debounced resolved-keys cache payload written off-thread after 2.5s of stability
     /// (never stalls the display render thread with synchronous eMMC writes on Fn/layer taps!).
     pending_resolved_cache: Option<(std::time::Instant, String)>,
+    /// Publishes a layer change together with the resolved keys for that layer.
+    layer_moment: crate::layer_moment::LayerMoment,
     pub dt_sec: f32,
     pub background_shaders: Vec<keyglass_modules::ShaderPassCmd>,
     pub distortion_shaders: Vec<keyglass_modules::ShaderPassCmd>,
@@ -681,6 +683,7 @@ impl KeyboardV2Display {
             firmware_has_binding_tables: None,
             replay_legacy_tap_dances: false,
             pending_resolved_cache: None,
+            layer_moment: Default::default(),
             dt_sec: 0.016,
             background_shaders: Vec::new(),
             distortion_shaders: Vec::new(),
@@ -1188,9 +1191,23 @@ impl KeyboardV2Display {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as u32,
         };
+        if let Some(ks) = self.layer_moment.on_state(ks, Instant::now()) {
+            self.publish_keyboard_state(&ks);
+        }
+    }
+
+    fn publish_keyboard_state(&self, ks: &KeyboardState) {
         let _ = self
             .broker
-            .publish_typed(topics::KEYBOARD_STATE, &ks, PublishOptions::retained());
+            .publish_typed(topics::KEYBOARD_STATE, ks, PublishOptions::retained());
+    }
+
+    /// Publishes a layer change whose resolved keys didn't follow in time (a lost UART frame).
+    /// Called every frame; also callable directly with a later `now`.
+    pub fn release_overdue_layer_state(&mut self, now: Instant) {
+        if let Some(ks) = self.layer_moment.overdue(now) {
+            self.publish_keyboard_state(&ks);
+        }
     }
 
     fn builtin_action_id(slot: u16) -> Option<String> {
@@ -1324,6 +1341,10 @@ impl KeyboardV2Display {
             &state,
             PublishOptions::retained(),
         );
+        // The layer change these keys were resolved for, published in the same moment.
+        if let Some(ks) = self.layer_moment.on_resolved_keys() {
+            self.publish_keyboard_state(&ks);
+        }
         // Never synchronously write eMMC flash on every momentary Fn press/release!
         // Stage for debounced background persistence after 2.5s of layer stability.
         if let Ok(txt) = serde_json::to_string(&state) {
@@ -1603,6 +1624,7 @@ impl KeyboardV2Display {
             }
         }
         self.poll_power_and_host_state();
+        self.release_overdue_layer_state(Instant::now());
         if let Some((at, _)) = &self.pending_resolved_cache {
             if at.elapsed() >= std::time::Duration::from_millis(2500) {
                 if let Some((_, txt)) = self.pending_resolved_cache.take() {

@@ -21,7 +21,7 @@ Every key has a small screen under it. `keys-renderer` decides what each screen 
 
   mode = "replace" | "patch" | "badge" | "hide",   -- default from the provider
   priority = 80,                      -- default from the provider
-  mods = 8,                           -- only while exactly these modifiers are held
+  mods = 8,                           -- only while exactly these modifiers are held (a hint, see below)
   when = { ... },                     -- conditions (see below)
 
   -- Parts (all optional):
@@ -44,11 +44,21 @@ Every key has a small screen under it. `keys-renderer` decides what each screen 
 For each key, every matching rule is applied from lowest to highest precedence. Precedence is priority, then provider topic, then position in the provider.
 
 - `replace` resets the face to exactly what it says.
-- `patch` edits the face so far. Omitted fields inherit, `false` clears one, and a supplied field replaces that field. `corners` merge slot by slot. Setting `icon` clears an inherited `image` and vice versa. `hide = "legend"` drops label, shifted symbol, icon and image, and keeps corners, effects and cooldowns. `hide = "all"` blanks the key.
+- `patch` edits the face so far. Omitted fields inherit, `false` clears one, and a supplied field replaces that field. `corners` merge slot by slot. Setting `icon` clears an inherited `image` and vice versa. `hide = "legend"` drops label, shifted symbol, icon and image, and keeps corners, effects and cooldowns (and a hint for held modifiers, see [Hints](#hints-what-a-key-does-while-a-modifier-is-held)). `hide = "all"` blanks the key.
 - `badge` puts a dot in one corner slot (`corner = "tl" | "tr" | "bl" | "br"`, default `tr`).
 - `hide` blanks the key. A blank key also suppresses signals while it wins.
 
 So a lower-priority patch never changes a higher-priority replacement, and a higher-priority patch always does.
+
+### Hints: what a key does while a modifier is held
+
+A rule with `mods` is a **hint**: it says what the key does while exactly those modifiers are held (Copy on C while Cmd is held). It's folded like any other rule, at its own priority, and it matches only while its modifiers are actually held. One thing treats it specially:
+
+- `hide = "legend"` in a rule **without** `mods` hides the key's resting legend, not a hint. While Cmd is held, the label, icon and image a matching `mods` rule put on the key stay. Everything else that rule says still applies.
+
+Everything else overrides a hint as usual: a later `label`/`icon`, clearing a part with `false`, `hide = "all"`, or `hide = "legend"` in a rule that has `mods` itself ("don't show Cmd hints here").
+
+So a person who hides the letters on the base layer (`{ group = "letters", hide = "legend", when = { layer = 0 } }`) still sees Copy on C while holding Cmd, and the letter faces go blank again when Cmd is released. Module makers don't need to do anything for this: publish hints with `mods`, and they show through a user's hidden legends. Explain marks a `hide = "legend"` step that left a hint showing with `kept_hint = true`, and the resolved face lists the parts that are a hint in `hint_parts`.
 
 Priority bands: keymap legends 10, shortcuts 30, module faces around 40–80, **binding markers 90** (layer-tap `L2`, mod-tap modifier icons, published by `keys-keymap` as their own patch), and **Custom Legends 100+** (the user's rules always win; later rows win ties).
 
@@ -64,7 +74,7 @@ All listed conditions must hold.
 |---|---|
 | `app = "obs,zoom"` | foreground app matches any of these |
 | `profile = "Gaming"` | active profile matches |
-| `layer = 0` | top active layer |
+| `layer = 0` | top active layer (it changes together with the keys resolved for that layer, never a frame before them) |
 | `fn = true` | Fn held |
 | `held = true` | this key is held down |
 | `held = "KC_LSFT"` | that key is held |

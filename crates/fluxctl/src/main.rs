@@ -2488,7 +2488,7 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
                     )];
                     for st in p["steps"].as_array().cloned().unwrap_or_default() {
                         lines.push(format!(
-                            "  {} {} #{} prio {} {}{}",
+                            "  {} {} #{} prio {} {}{}{}",
                             if st["matched"] == Value::Bool(true) {
                                 "✓"
                             } else {
@@ -2501,7 +2501,12 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
                             st["skipped"]
                                 .as_str()
                                 .map(|w| format!("  (skipped: {w})"))
-                                .unwrap_or_default()
+                                .unwrap_or_default(),
+                            if st["kept_hint"] == Value::Bool(true) {
+                                "  (kept the hint for the held modifiers)"
+                            } else {
+                                ""
+                            }
                         ));
                     }
                     lines.push(format!("  face: {}", p["face"]));

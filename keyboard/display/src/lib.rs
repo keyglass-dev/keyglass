@@ -6,6 +6,7 @@ pub mod device_paths;
 mod dl;
 pub mod ipc;
 pub mod keyboard_app;
+mod layer_moment;
 pub mod layout;
 #[cfg(target_os = "linux")]
 pub mod rkmpp;

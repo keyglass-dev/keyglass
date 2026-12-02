@@ -199,3 +199,34 @@ it("explains renderer steps in words, newest word first", () => {
   ]);
   expect(steps[0].rowIndex).toBe(1);
 });
+
+it("says when hiding the legend leaves the held modifier's hint showing", () => {
+  const steps = explainSteps(
+    {
+      key: 63,
+      layer: 0,
+      mods: 8,
+      steps: [
+        { provider: "keys/providers/shortcuts", rule: 1, priority: 30, mode: "replace", matched: true },
+        {
+          provider: "keys/providers/custom",
+          rule: 1,
+          priority: 111,
+          mode: "patch",
+          matched: true,
+          source: "rules:1",
+          kept_hint: true,
+        },
+      ],
+    },
+    {
+      providers: {
+        "keys/providers/shortcuts": { rules: [{ key: 63, label: "Copy", mods: 8 }] },
+        "keys/providers/custom": { rules: [{ group: "letters", hide: "legend", when: { layer: 0 } }] },
+      },
+      rows: [{}],
+      activeLayer: 0,
+    },
+  );
+  expect(steps[0].what).toBe("hides the legend, but not the hint for the modifiers you're holding");
+});

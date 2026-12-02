@@ -20,20 +20,38 @@ struct Display {
 
 impl Display {
     fn start(bus: Broker) -> Self {
+        Self::start_with_custom_legends(bus, None)
+    }
+
+    /// Also runs Custom Legends with these `rules` rows (as Studio or `fluxctl keys rules` save them).
+    fn start_with_custom_legends(bus: Broker, rules: Option<Value>) -> Self {
         let modules = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules");
         let registry = ModuleRegistry::new(modules, PathBuf::new(), PathBuf::new(), PathBuf::new());
         let mut runtime =
             ModuleRuntime::new(bus.clone(), KeyboardGeometry::build(FrameLayout::Ansi));
-        let states = ["keys-keymap", "keys-renderer", "keys-shortcuts"].map(|id| {
-            (
-                id.to_owned(),
+        let mut states: std::collections::BTreeMap<_, _> =
+            ["keys-keymap", "keys-renderer", "keys-shortcuts"]
+                .map(|id| {
+                    (
+                        id.to_owned(),
+                        ModuleInstanceState {
+                            enabled: true,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .into();
+        if let Some(rules) = rules {
+            states.insert(
+                "keys-custom".to_owned(),
                 ModuleInstanceState {
                     enabled: true,
+                    config: [("rules".to_owned(), rules)].into(),
                     ..Default::default()
                 },
-            )
-        });
-        runtime.sync_modules(&registry.discover(), &states.into());
+            );
+        }
+        runtime.sync_modules(&registry.discover(), &states.into_iter().collect());
         Self {
             bus,
             runtime,
@@ -63,6 +81,11 @@ impl Display {
     }
 
     fn face(&mut self, key: u16) -> Value {
+        self.explain(key)["face"].clone()
+    }
+
+    /// The renderer's whole answer for one key, as `fluxctl keys explain` prints it.
+    fn explain(&mut self, key: u16) -> Value {
         // Allow updates from other modules to reach the renderer, then ask for the winning face.
         self.frame();
         self.frame();
@@ -78,7 +101,7 @@ impl Display {
             )
             .unwrap();
         self.frame();
-        replies.try_recv().expect("renderer should answer").payload["face"].clone()
+        replies.try_recv().expect("renderer should answer").payload
     }
 }
 
@@ -498,4 +521,107 @@ fn battery_powered_faces_show_the_firmware_dance_and_combo_without_host_topics()
     retained(&bus, "keyboard/combos", json!({"count":0,"entries":[]}));
     assert!(display.face(1)["corners"]["br"].is_null());
     assert_eq!(display.face(0)["corners"]["tr"]["text"], "DOOM");
+}
+
+/// Letters on their ANSI positions, as the firmware resolves them on the base layer.
+fn ansi_letters() -> Value {
+    let positions = [
+        47, 65, 63, 49, 34, 50, 51, 52, 39, 53, 54, 55, 67, 66, 40, 41, 32, 35, 48, 36, 38, 64, 33,
+        62, 37, 61,
+    ];
+    let mut keys = vec![json!({"keycode":0,"source_layer":0}); 85];
+    for (letter, ki) in positions.into_iter().enumerate() {
+        keys[ki] = json!({"keycode": 4 + letter, "source_layer": 0});
+    }
+    json!({"keys": keys})
+}
+
+fn holding(mods: u8) -> Value {
+    json!({"qmk_state_valid":true,"effective_mods":mods,"active_layer_bitfield":1,"default_layer_bitfield":1})
+}
+
+const KEY_C: u16 = 63;
+const KEY_V: u16 = 64;
+const KEY_B: u16 = 65;
+
+#[test]
+fn hiding_the_letters_still_shows_what_cmd_does_while_it_is_held() {
+    let bus = Broker::new("fixture");
+    retained(
+        &bus,
+        "host/connection",
+        json!({"connected":true,"host_platform":"macos"}),
+    );
+    retained(&bus, "keyboard/resolved_keys", ansi_letters());
+    retained(&bus, "keyboard/state", holding(0));
+    // Scott's rule: "don't print the letters" on the base layer.
+    let rules = json!([{"keys":"letters","hide":"legend","layer":"0"}]);
+    let mut display = Display::start_with_custom_legends(bus.clone(), Some(rules));
+    assert!(display.face(KEY_C)["label"].is_null(), "letters are hidden");
+
+    retained(&bus, "keyboard/state", holding(8)); // Cmd
+    let copy = display.face(KEY_C);
+    assert_eq!(copy["label"], "Copy");
+    assert_eq!(copy["icon"], "copy");
+    assert_eq!(display.face(KEY_V)["label"], "Paste");
+    assert!(
+        display.face(KEY_B)["label"].is_null(),
+        "a letter without a Cmd shortcut stays hidden"
+    );
+    let why = display.explain(KEY_C);
+    let hide_step = why["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["provider"] == "keys/providers/custom")
+        .expect("the user's rule still applies");
+    assert_eq!(hide_step["matched"], true);
+    assert_eq!(
+        hide_step["kept_hint"], true,
+        "explain says why Copy still shows"
+    );
+
+    retained(&bus, "keyboard/state", holding(0));
+    assert!(
+        display.face(KEY_C)["label"].is_null(),
+        "releasing Cmd hides it again"
+    );
+    assert!(display.face(KEY_C)["icon"].is_null());
+}
+
+#[test]
+fn a_hint_is_still_overridden_by_anything_more_than_hiding_the_legend() {
+    let bus = Broker::new("fixture");
+    retained(
+        &bus,
+        "host/connection",
+        json!({"connected":true,"host_platform":"macos"}),
+    );
+    retained(&bus, "keyboard/resolved_keys", ansi_letters());
+    retained(&bus, "keyboard/state", holding(8));
+    let rules = json!([
+        {"keys":"c","label":"Mine"},
+        {"keys":"v","hide":"all"},
+    ]);
+    retained(
+        &bus,
+        "keys/providers/quiet-cmd",
+        json!({"priority":120,"mode":"patch","rules":[{"key":"KC_X","mods":8,"hide":"legend"}]}),
+    );
+    let mut display = Display::start_with_custom_legends(bus.clone(), Some(rules));
+    assert_eq!(
+        display.face(KEY_C)["label"],
+        "Mine",
+        "a later label wins as usual"
+    );
+    assert_eq!(
+        display.face(KEY_V)["blank"],
+        true,
+        "hide all blanks the key"
+    );
+    let cut = display.face(62);
+    assert!(
+        cut["label"].is_null() && cut["icon"].is_null(),
+        "a rule for the held modifiers can hide its hint: {cut}"
+    );
 }

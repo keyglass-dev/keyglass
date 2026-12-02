@@ -23,6 +23,20 @@ the firmware's own keys. The firmware's active/default layer state remains
 the source for selecting which base binding to draw even when host app
 linking changed that layer.
 
+## A layer change is one moment
+
+The firmware reports a layer change in its key state and sends the keys
+resolved for the new layer right after it, in a separate `resolved_keys`
+message. The display publishes them together: a `keyboard/state` whose
+active or default layers changed waits for the next resolved keys, which
+the firmware always builds after that state. Modules then see the new
+layer's faces and conditions (such as `when.layer`) in the same frame,
+never the new layer's conditions over the old layer's faces. If the
+resolved keys don't arrive within 40 ms (a lost frame), the state is
+published anyway. Firmware without QMK state, or that hasn't sent resolved
+keys since the display started, isn't waited for. This needs only the
+display; the firmware, bridge and protocol are unchanged.
+
 ## Mixed versions
 
 UART and display IPC are now 2.1; firmware USB and Vial are unchanged. An

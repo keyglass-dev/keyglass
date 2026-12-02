@@ -380,6 +380,8 @@ end
 
 When your module is disabled or crashes, Keyglass’s Last-Will cleanup (`purge_origin`) removes `keys/providers/my-macros` automatically so keys revert cleanly.
 
+A rule with `mods` is a **hint** for what the key does while those modifiers are held. It folds at its own priority like any rule, with one difference: a user's (or another module's) `hide = "legend"` without `mods` hides the key's resting legend, not your hint. Someone who hides the printed letters still sees Copy on C while Cmd is held. A later label, `hide = "all"`, or a `mods` rule hiding the legend still overrides it. See [Key Faces](design/key-faces.md#hints-what-a-key-does-while-a-modifier-is-held).
+
 To follow the **binding** instead of decorating a fixed position, use `{ binding = 0x06, key = "KC_C", mods = 1, label = "Copy" }`. `binding` is a numeric resolved QMK keycode; all positions currently sending it match, even on a remapped or transparent layer. `key` supplies a name for legacy maps or an offline preview.
 
 Besides `label`, `icon`/`image` and `color`, a rule can carry extra detail. All of it is centered on the key or inset from its edge, because anything at a keycap's edge makes parallax and viewing-angle offsets obvious.

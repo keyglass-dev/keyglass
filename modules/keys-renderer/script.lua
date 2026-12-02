@@ -1079,9 +1079,21 @@ end
 -- Every rule that matches a key is folded from low to high precedence (priority, then provider
 -- topic, then position): `replace` resets the face, `patch` edits named parts, `hide` blanks the
 -- key, `badge` sets a dot in one corner slot. Omitted fields inherit, `false` clears.
+--
+-- Hints: a rule with `mods` describes what the key does while those modifiers are held (Copy on
+-- C while Cmd is held). The legend parts it sets are recorded in `face.hint_parts`. A
+-- `hide = "legend"` without `mods` hides the key's resting legend, not that hint; anything else
+-- (a later label, `false`, `hide = "all"`, a `mods` rule's own `hide`) overrides a hint as usual.
 local META = { key = true, keys = true, group = true, action = true, mode = true, priority = true,
-  when = true, mods = true, corner = true, hide = true, sub = true, toggled = true, source = true, name = true }
+  when = true, mods = true, corner = true, hide = true, sub = true, toggled = true, source = true, name = true,
+  hint_parts = true }
 local LEGEND_PARTS = { "label", "shifted", "icon", "image", "shift_case" }
+local IS_LEGEND_PART = { label = true, shifted = true, icon = true, image = true, shift_case = true }
+
+local function is_hint(rule)
+  local m = tonumber(rule.mods)
+  return m ~= nil and m ~= 0
+end
 
 local function normalized_corners(rule)
   local c = nil
@@ -1107,6 +1119,7 @@ local function normalized_corners(rule)
   return c
 end
 
+-- Returns the face, and whether a `hide = "legend"` left a held-modifier hint in place.
 local function apply_rule(face, rule, mode)
   if mode == "hide" or rule.hide == "all" then
     return { blank = true }
@@ -1121,20 +1134,34 @@ local function apply_rule(face, rule, mode)
     return face
   end
   if mode == "replace" or face == nil or face.blank then face = {} end
+  local hint = is_hint(rule)
+  local hints = face.hint_parts or {}
+  local kept_hint = false
   if rule.hide == "legend" or rule.hide == true then
-    for _, f in ipairs(LEGEND_PARTS) do face[f] = nil end
+    for _, f in ipairs(LEGEND_PARTS) do
+      if hints[f] and not hint then
+        kept_hint = kept_hint or face[f] ~= nil
+      else
+        face[f] = nil
+        hints[f] = nil
+      end
+    end
   end
   for k2, v2 in pairs(rule) do
     if not META[k2] and k2 ~= "corners" then
       if v2 == false then
         face[k2] = nil
+        hints[k2] = nil
       else
         face[k2] = v2
+        if IS_LEGEND_PART[k2] then hints[k2] = hint or nil end
         -- One symbol at a time: setting an icon clears an inherited image, and vice versa.
-        if k2 == "icon" then face.image = nil elseif k2 == "image" then face.icon = nil end
+        if k2 == "icon" then face.image = nil; hints.image = nil
+        elseif k2 == "image" then face.icon = nil; hints.icon = nil end
       end
     end
   end
+  face.hint_parts = next(hints) and hints or nil
   local c = normalized_corners(rule)
   if c == false then
     face.corners = nil
@@ -1148,7 +1175,7 @@ local function apply_rule(face, rule, mode)
     end
     face.corners = merged
   end
-  return face
+  return face, kept_hint
 end
 
 -- Collect matching rules per key: key_index -> list of { prio, ord, mode, rule, topic }.
@@ -1334,7 +1361,10 @@ handle_inspect = function(p)
     local step = { provider = m.topic, rule = m.index, priority = m.prio, mode = m.mode, matched = m.matched,
       source = m.rule.source, name = m.rule.name }
     if m.matched then
-      face = apply_rule(face, m.rule, m.mode)
+      local kept_hint
+      face, kept_hint = apply_rule(face, m.rule, m.mode)
+      -- A `hide = "legend"` that left the held-modifier hint showing says so.
+      if kept_hint then step.kept_hint = true end
     else
       step.skipped = m.why
     end

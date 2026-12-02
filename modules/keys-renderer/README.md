@@ -1,10 +1,12 @@
 # Key Legends & Icons Renderer
 
-`v2.3.4` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.4.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![Key Legends & Icons Renderer preview](preview.png)
 
 Draws the winning rules from `keys/providers/#` at each key's parallax-corrected position. `key` targets a physical position; `binding` follows a resolved numeric QMK keycode wherever it is bound. Providers can send portable `module://` and `media://` image references; missing images leave the caption visible.
+
+A rule with `mods` is a hint for what the key does while those modifiers are held. `hide = "legend"` without `mods` hides the key's resting legend but not that hint, so someone who hides the printed letters still sees Copy on C while Cmd is held. See [Key Faces](../../docs/design/key-faces.md#hints-what-a-key-does-while-a-modifier-is-held).
 
 A provider can request the closed padlock with `icon = "lock"`; `power` remains a separate icon for power actions. Both are vector icons and do not rely on the keycap font.
 

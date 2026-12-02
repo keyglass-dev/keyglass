@@ -20,6 +20,8 @@ export interface InspectStep {
   skipped?: string;
   source?: string;
   name?: string;
+  /** A `hide: "legend"` that left a hint for the held modifiers showing (Copy while Cmd is held). */
+  kept_hint?: boolean;
 }
 
 export interface InspectResult {
@@ -224,7 +226,8 @@ export function explainSteps(result: InspectResult, ctx: ExplainContext): Explai
     const matched = step.matched !== false && !step.skipped;
     // A user row says the same thing as the rule it became (if the provider isn't retained yet).
     const row = rowIndex !== undefined ? ctx.rows[rowIndex] : undefined;
-    const what = describeRendererRule(rule ?? (row ? rowToParts(row).set : undefined), step.mode);
+    let what = describeRendererRule(rule ?? (row ? rowToParts(row).set : undefined), step.mode);
+    if (step.kept_hint) what += ", but not the hint for the modifiers you're holding";
     let skipped: string | undefined;
     if (!matched) {
       skipped = skipWords(step.skipped ?? "condition", rule, ctx);
