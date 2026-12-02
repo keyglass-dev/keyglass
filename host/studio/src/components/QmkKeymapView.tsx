@@ -820,7 +820,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
       {/* Calm Module Header */}
       <div className="kg-page-header">
         <div className="kg-page-title-row">
-          <h1>QMK Keymap</h1>
+          <h1>Keymap</h1>
           <span className="kg-pill-subtle">Native Live EEPROM</span>
           <span className={`kg-status-badge ${connected ? "is-ok" : "is-warn"}`}>
             {connected === null ? "Checking…" : connected ? "Live Connected" : "Keyboard Offline"}

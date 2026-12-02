@@ -691,7 +691,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
           <div className="kg-section-head">
             <div>
               <div className="kg-row-title">Advertised Keymap Actions</div>
-              <div className="kg-muted">Bind any of these actions to a physical key in QMK Keymap.</div>
+              <div className="kg-muted">Bind any of these actions to a physical key in the Keymap.</div>
             </div>
             <button type="button" className="kg-btn-ghost" onClick={() => onOpenKeymap()}>
               Open Keymap →
@@ -712,7 +712,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
                         className="kg-status-badge is-ok"
                         style={{ border: "none", cursor: "pointer" }}
                         onClick={() => onOpenKeymap(bound.keyIndex)}
-                        title="Click to edit this key in QMK Keymap"
+                        title="Click to edit this key in the Keymap"
                       >
                         Bound · Key {bound.keyIndex} (L{bound.layer})
                       </button>
@@ -722,7 +722,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
                         className="kg-status-badge is-ok"
                         style={{ border: "none", cursor: triggered.keyIndex != null ? "pointer" : "default" }}
                         onClick={() => triggered.keyIndex != null && onOpenKeymap(triggered.keyIndex)}
-                        title="Click to edit this key in QMK Keymap"
+                        title="Click to edit this key in the Keymap"
                       >
                         Bound · {triggered.words}
                       </button>

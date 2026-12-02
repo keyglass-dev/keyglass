@@ -13,20 +13,54 @@ interface StudioPage {
   icon: IconKind;
 }
 
-/** Modules with a page built into Studio, in the order they lead the sidebar. */
+/**
+ * Studio's own pages about the keyboard itself, always at the top of the sidebar whether or not
+ * any module is enabled on this computer: the keymap lives on the keyboard, and Key Faces is where
+ * the key-face modules below are set up (or turned back on).
+ */
+export const CORE_PAGES = [
+  { page: "keymap", label: "Keymap", icon: "keymap" },
+  { page: "key-faces", label: "Key Faces", icon: "legends" },
+] as const satisfies ReadonlyArray<{ page: string } & StudioPage>;
+
+export type CorePage = (typeof CORE_PAGES)[number]["page"];
+
+/** Where each key-face module is set up: a core page, and its section there. */
+export const KEY_FACE_MODULES: Readonly<Record<string, { page: CorePage; section?: KeyFacesSection }>> = {
+  "keys-keymap": { page: "keymap" },
+  "keys-custom": { page: "key-faces", section: "looks" },
+  "keys-shortcuts": { page: "key-faces", section: "shortcuts" },
+};
+
+/** The two sections of the Key Faces page, one per module underneath. */
+export type KeyFacesSection = "looks" | "shortcuts";
+
+/**
+ * The modules that put any face on the keys at all: `keys-renderer` draws every key face (the
+ * keymap's, custom rules', shortcut hints'), and `keys-keymap` provides the legends themselves.
+ * Studio doesn't offer turning them off; if a setup has them off, Studio says so and offers to
+ * turn them back on.
+ */
+export const KEY_FACE_FOUNDATION: readonly string[] = ["keys-renderer", "keys-keymap"];
+
+export function isKeyFaceFoundation(moduleId: string): boolean {
+  return KEY_FACE_FOUNDATION.includes(moduleId);
+}
+
+/** Modules with a page built into Studio, in the order they lead the module list. */
 export const STUDIO_PAGES: Readonly<Record<string, StudioPage>> = {
   profiles: { label: "Profiles", icon: "profiles" },
-  "keys-keymap": { label: "QMK Keymap", icon: "keymap" },
-  "keys-custom": { label: "Custom Legends", icon: "legends" },
-  "keys-shortcuts": { label: "Modifier Legends", icon: "shortcuts" },
   "streamdeck-bridge": { label: "Stream Deck", icon: "streamdeck" },
   "dock-top-bar": { label: "Top Bar & Attachments", icon: "top-bar" },
 };
 
 const STUDIO_PAGE_ORDER = Object.keys(STUDIO_PAGES);
 
-/** Core modules that only serve other modules and have nothing for a person to open. */
-const NOT_LISTED = new Set(["keys-renderer"]);
+/**
+ * Modules that aren't listed on their own: the key-face modules (set up on the core pages above)
+ * and `keys-renderer`, which only serves them and has nothing for a person to open.
+ */
+const NOT_LISTED = new Set(["keys-renderer", ...Object.keys(KEY_FACE_MODULES)]);
 
 const CATEGORY_ORDER: Readonly<Record<ModuleCategory, number>> = {
   background: 0,
@@ -37,7 +71,7 @@ const CATEGORY_ORDER: Readonly<Record<ModuleCategory, number>> = {
 };
 
 export function hasStudioPage(moduleId: string): boolean {
-  return Object.hasOwn(STUDIO_PAGES, moduleId);
+  return Object.hasOwn(STUDIO_PAGES, moduleId) || Object.hasOwn(KEY_FACE_MODULES, moduleId);
 }
 
 /** The name a module goes by in Studio's navigation. */
@@ -46,8 +80,8 @@ export function moduleLabel(m: V2ModuleRecord): string {
 }
 
 /**
- * The enabled modules a person can open, in sidebar order: Studio's own pages first, then every
- * other module grouped by manifest category, then by the manifest's `ui.top_tab_order` and label.
+ * The enabled modules a person can open, in sidebar order (after the core pages): Studio's own
+ * module pages first, then every other module grouped by manifest category, then by the manifest's `ui.top_tab_order` and label.
  */
 export function sidebarModules(modules: readonly V2ModuleRecord[]): V2ModuleRecord[] {
   const rank = (m: V2ModuleRecord): [number, number, number] => {
@@ -140,8 +174,12 @@ const ICON_PATHS: Readonly<Record<IconKind, React.ReactNode>> = {
 };
 
 /** A decorative glyph for a module; the label next to it carries the meaning. */
-export const ModuleIcon: React.FC<{ mod: V2ModuleRecord }> = ({ mod }) => {
-  const kind: IconKind = STUDIO_PAGES[mod.id]?.icon ?? mod.manifest.category ?? "module";
+export const ModuleIcon: React.FC<{ mod: V2ModuleRecord }> = ({ mod }) => (
+  <NavIcon kind={STUDIO_PAGES[mod.id]?.icon ?? mod.manifest.category ?? "module"} />
+);
+
+/** A decorative glyph for a sidebar entry. */
+export const NavIcon: React.FC<{ kind: IconKind }> = ({ kind }) => {
   return (
     <svg
       aria-hidden="true"

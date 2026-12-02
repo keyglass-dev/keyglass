@@ -410,6 +410,7 @@ export function mockServices(daemon: MockDaemon, overrides: Partial<StudioServic
     daemonService: mockDaemonService(daemon),
     hostUpdater: mockHostUpdater(daemon),
     navigation: { initialPage: async () => null, subscribe: () => () => {} },
+    systemSettings: { openPermissionSettings: vi.fn(async () => {}) },
     ...overrides,
   };
 }

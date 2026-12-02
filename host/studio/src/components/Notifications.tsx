@@ -1,11 +1,12 @@
-import { createContext, type PropsWithChildren, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, type PropsWithChildren, useCallback, useContext, useEffect, useRef, useState } from "react";
 
 export interface Notice {
   kind: "success" | "info" | "warning" | "error";
   title: string;
   detail?: string;
   label?: string;
-  action?: { label: string; run: () => void };
+  /** `keepOpen`: the notice stays up after its action (it describes something still true). */
+  action?: { label: string; run: () => void; keepOpen?: boolean };
   onDismiss?: () => void;
 }
 
@@ -56,7 +57,7 @@ function Toast({ notice, remove }: { notice: Notice; remove: (n: Notice) => void
           type="button"
           className="kg-btn-primary"
           onClick={() => {
-            dismiss();
+            if (!notice.action?.keepOpen) dismiss();
             notice.action?.run();
           }}
         >
@@ -92,4 +93,38 @@ export function NotificationProvider({ children }: PropsWithChildren) {
       </section>
     </Context.Provider>
   );
+}
+
+/**
+ * Keeps a notice up for as long as the condition it describes holds: shown while `notice` is set,
+ * replaced when its `id` changes, and taken down once it is `null`. If the person dismisses it, it
+ * stays down until the condition changes (a different `id`) or clears and comes back.
+ */
+export function useStandingNotice(notice: (Notice & { id: string }) | null) {
+  const notify = useNotify();
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const latest = useRef(notice);
+  latest.current = notice;
+  const id = notice?.id ?? null;
+  useEffect(() => {
+    if (id === null) setDismissed(null);
+  }, [id]);
+  // The notice's text is part of its `id`; reading the latest copy keeps its action current.
+  const shown = id !== null && id !== dismissed;
+  useEffect(() => {
+    const current = latest.current;
+    if (!shown || !current || current.id !== id) return;
+    const { id: shownId, ...rest } = current;
+    return notify({
+      ...rest,
+      action: rest.action && { ...rest.action, run: () => latest.current?.action?.run() },
+      onDismiss: () => setDismissed(shownId),
+    });
+  }, [shown, id, notify]);
+}
+
+/** `useStandingNotice` as an element, for a list of conditions. */
+export function StandingNoticeView({ notice }: { notice: (Notice & { id: string }) | null }) {
+  useStandingNotice(notice);
+  return null;
 }

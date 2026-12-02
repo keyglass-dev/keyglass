@@ -11,6 +11,7 @@ import {
   v2Client,
 } from "../api/v2Client";
 import { ModuleDisclosureReview } from "./ModuleDisclosureReview";
+import { isKeyFaceFoundation } from "./moduleNav";
 import { useNotify } from "./Notifications";
 
 interface ModuleStoreViewProps {
@@ -573,13 +574,22 @@ export const ModuleStoreView: React.FC<ModuleStoreViewProps> = ({ modules, onUpd
                           Open
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className={m.state.enabled ? "kg-btn-ghost" : "kg-btn-primary"}
-                        onClick={() => void handleToggle(m)}
-                      >
-                        {m.state.enabled ? "Enabled" : "Enable"}
-                      </button>
+                      {m.state.enabled && isKeyFaceFoundation(m.id) ? (
+                        <span
+                          className="kg-pill-subtle"
+                          title="Draws the keys’ faces. Without it the keyboard shows no legends, so it stays on."
+                        >
+                          Always on
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={m.state.enabled ? "kg-btn-ghost" : "kg-btn-primary"}
+                          onClick={() => void handleToggle(m)}
+                        >
+                          {m.state.enabled ? "Enabled" : "Enable"}
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div className="kg-muted" style={{ fontSize: 12, marginTop: 6 }}>

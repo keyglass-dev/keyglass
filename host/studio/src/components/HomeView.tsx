@@ -142,7 +142,8 @@ export const HomeView: React.FC<HomeViewProps> = ({ keys, modules, onOpenModule,
               <div>
                 <strong>No modules enabled yet</strong>
                 <div className="kg-muted">
-                  Keyglass is a thin modular shell — enable a keymap, visuals, or widgets to make the keyboard yours.
+                  Keyglass is a thin modular shell — enable visuals or widgets to make the keyboard yours. Your keymap
+                  is always under Keymap.
                 </div>
               </div>
               <button type="button" className="kg-btn-primary" onClick={onOpenStore}>
@@ -154,12 +155,12 @@ export const HomeView: React.FC<HomeViewProps> = ({ keys, modules, onOpenModule,
           <div className="kg-calm-card">
             <div className="kg-calm-row">
               <div>
-                <div className="kg-row-title">QMK Keymap</div>
+                <div className="kg-row-title">Keymap</div>
                 <div className="kg-muted">
                   Key {selectedKey} · Layer {selResolved?.source_layer ?? activeLayer}
                   {selDecoded
                     ? ` — Bound to: ${selDecoded.label}${selDecoded.sub ? ` (${selDecoded.sub})` : ""}`
-                    : " — Click Edit to inspect or remap in QMK"}
+                    : " — Click Edit to inspect or remap it"}
                 </div>
               </div>
               <button type="button" className="kg-btn-ghost" onClick={() => onOpenModule("keys-keymap", selectedKey)}>
@@ -177,11 +178,11 @@ export const HomeView: React.FC<HomeViewProps> = ({ keys, modules, onOpenModule,
                       : selWin.icon
                         ? `Symbol: ${selWin.icon}${selWin.label ? ` · ${selWin.label}` : ""} (from ${selWin.topic})`
                         : `Label: ${selWin.label || "Blank"} (from ${selWin.topic})`
-                    : "The keymap's legend. Open Custom Legends to hide, relabel or light it up."}
+                    : "The keymap's legend. Open Key Faces to hide, relabel or light it up."}
                 </div>
               </div>
               <button type="button" className="kg-btn-ghost" onClick={() => onOpenModule("keys-custom", selectedKey)}>
-                Custom Legends
+                Key Faces
               </button>
             </div>
           </div>

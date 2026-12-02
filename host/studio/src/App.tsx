@@ -2,12 +2,14 @@ import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "./api/daemonClient";
 import { createDaemonClient } from "./api/daemonClient";
+import { toDaemonError } from "./api/daemonError";
 import { keyboardSyncState } from "./api/keyboardSync";
 import { createStudioServices, type StudioServices } from "./api/services";
 import {
   type ActiveProfileState,
   type CopyChoices,
   type KeyboardSetupOrigin,
+  type ModuleNeed,
   type SetupModuleNeed,
   type V2ModuleRecord,
   v2Client,
@@ -21,16 +23,28 @@ import { KeyboardSetupBanner } from "./components/KeyboardSetupBanner";
 import type { SurfaceKeyGeom } from "./components/KeyboardSurface";
 import { KeyboardSyncCard, KeyboardSyncControl } from "./components/KeyboardSyncControl";
 import { KeycapsTab } from "./components/KeycapsTab";
+import { KeyFacesView } from "./components/KeyFacesView";
 import { ModuleStoreView } from "./components/ModuleStoreView";
 import { ModuleView } from "./components/ModuleView";
-import { hasStudioPage, ModuleIcon, moduleLabel, sidebarModules } from "./components/moduleNav";
-import { NotificationProvider, useNotify } from "./components/Notifications";
+import {
+  CORE_PAGES,
+  type CorePage,
+  hasStudioPage,
+  KEY_FACE_MODULES,
+  type KeyFacesSection,
+  ModuleIcon,
+  moduleLabel,
+  NavIcon,
+  sidebarModules,
+} from "./components/moduleNav";
+import { NotificationProvider, StandingNoticeView, useNotify } from "./components/Notifications";
 import { ProfilesView } from "./components/ProfilesView";
 import { QmkKeymapView } from "./components/QmkKeymapView";
 import { type SettingsSection, SettingsSectionHeader, SettingsView } from "./components/SettingsView";
 import { SetupModulesDialog } from "./components/SetupModulesDialog";
 import { ShortcutsProfilesPanel } from "./components/ShortcutsProfilesPanel";
 import { StreamDeckView } from "./components/StreamDeckView";
+import { keyFacesOffNotice, permissionNotices } from "./components/standingNotices";
 import { syncNotice } from "./components/syncNotice";
 import { TopBarDockTab } from "./components/TopBarDockTab";
 import { UpdatesView } from "./components/UpdatesView";
@@ -41,17 +55,35 @@ import { isKeyboardConnected, PLACEHOLDER_CONFIG } from "./types/keyglass";
 
 export type StudioView =
   | { kind: "home" }
+  /** The keyboard's keymap. `bindActionId`: a module action (`module.action`) to bind. */
+  | { kind: "keymap"; focusKey?: number | null; bindActionId?: string | null }
+  /** Key Faces: your own key looks, and shortcut hints while holding modifiers. */
+  | { kind: "key-faces"; section: KeyFacesSection; focusKey?: number | null }
   | {
       kind: "module";
       moduleId: string;
       focusKey?: number | null;
       focusProfileId?: string | null;
-      /** For the keymap: a module action (`module.action`) to bind. */
-      bindActionId?: string | null;
     }
   /** Manage Modules: install, update, turn on and remove modules. */
   | { kind: "store" }
   | { kind: "settings"; section: SettingsSection };
+
+/**
+ * Where opening a module leads. The key-face modules are set up on Studio's core pages (the
+ * keymap, and a Key Faces section each), so links to them, old or new, land there.
+ */
+export function moduleView(moduleId: string, focusKey?: number | null): StudioView {
+  const dest = KEY_FACE_MODULES[moduleId];
+  if (dest?.page === "keymap") return { kind: "keymap", focusKey: focusKey ?? null };
+  if (dest?.page === "key-faces")
+    return { kind: "key-faces", section: dest.section ?? "looks", focusKey: focusKey ?? null };
+  return { kind: "module", moduleId, focusKey: focusKey ?? null };
+}
+
+function corePageView(page: CorePage): StudioView {
+  return page === "keymap" ? { kind: "keymap" } : { kind: "key-faces", section: "looks" };
+}
 
 /**
  * What a launcher's `--page` or an app-menu item asks for (see `src-tauri/src/navigation.rs`).
@@ -80,7 +112,12 @@ function pageRequest(page: string): PageRequest | null {
     case "actuation":
       return settings("actuation");
     case "keymap":
-      return { view: { kind: "module", moduleId: "keys-keymap" } };
+      return { view: { kind: "keymap" } };
+    case "key-faces":
+      return { view: { kind: "key-faces", section: "looks" } };
+    // The old App shortcuts tab.
+    case "apps":
+      return { view: { kind: "key-faces", section: "shortcuts" } };
     case "profiles":
     case "named_profiles":
       return { view: { kind: "module", moduleId: "profiles" } };
@@ -148,6 +185,7 @@ const Studio: React.FC<AppProps> = ({
   const [activeProfile, setActiveProfile] = useState<ActiveProfileState | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [htmlSdPlugins, setHtmlSdPlugins] = useState<Array<{ id: string; url: string }>>([]);
+  const [moduleNeeds, setModuleNeeds] = useState<ModuleNeed[]>([]);
   const configRef = useRef<KeyglassConfig>(config);
   const modulesRevRef = useRef<number | null>(null);
   configRef.current = config;
@@ -292,6 +330,8 @@ const Studio: React.FC<AppProps> = ({
         .then((s) => {
           if (!alive) return;
           if (s.usb_protocol) setV2UsbProtocol(s.usb_protocol);
+          const needs = s.module_needs ?? [];
+          setModuleNeeds((prev) => (JSON.stringify(prev) === JSON.stringify(needs) ? prev : needs));
           // CLI/API edits change the same daemon state as Studio's own controls.
           // A restarted daemon can reuse a revision number, so check its PID too.
           const daemonChanged = daemonPid !== undefined && daemonPid !== s.pid;
@@ -529,8 +569,45 @@ const Studio: React.FC<AppProps> = ({
   }, [view, modules]);
 
   const openModule = (moduleId: string, focusKey?: number) => {
-    setView({ kind: "module", moduleId, focusKey: focusKey ?? null });
+    setView(moduleView(moduleId, focusKey));
   };
+
+  // Things that stay true until something changes get a notice that stays up until then.
+  const systemSettings = services.systemSettings;
+  const openPermissionSettings = useCallback(
+    (permission: string) => {
+      systemSettings.openPermissionSettings(permission).catch(() =>
+        notify({
+          kind: "error",
+          title: "Couldn’t open System Settings.",
+          detail:
+            permission === "local_network"
+              ? "Open System Settings → Privacy & Security → Local Network and turn on Keyglass Studio."
+              : "Open your system settings and allow it for Keyglass Studio.",
+        }),
+      );
+    },
+    [systemSettings, notify],
+  );
+  const needNotices = useMemo(
+    () => permissionNotices(moduleNeeds, openPermissionSettings),
+    [moduleNeeds, openPermissionSettings],
+  );
+  const turnOnModules = useCallback(
+    async (off: V2ModuleRecord[]) => {
+      try {
+        for (const m of off) await v2Client.updateModuleState(m.id, { enabled: true });
+      } catch (err) {
+        notify({ kind: "error", title: "Couldn’t turn key faces back on.", detail: toDaemonError(err).message });
+      }
+      await refreshModules();
+    },
+    [notify, refreshModules],
+  );
+  const facesOff = useMemo(
+    () => keyFacesOffNotice(modules, (off) => void turnOnModules(off)),
+    [modules, turnOnModules],
+  );
 
   return (
     <>
@@ -550,18 +627,32 @@ const Studio: React.FC<AppProps> = ({
           </span>
         </button>
 
-        <div className="kg-sidebar-section-header">
-          <span className="kg-sidebar-section-label">Modules</span>
-          <button
-            type="button"
-            className={`kg-sidebar-manage-btn ${view.kind === "store" ? "is-active" : ""}`}
-            onClick={() => setView({ kind: "store" })}
-            title="Manage, install, update, or remove modules"
-          >
-            + Manage
-          </button>
-        </div>
         <nav className="kg-module-nav">
+          {CORE_PAGES.map((p) => (
+            <button
+              key={p.page}
+              type="button"
+              className={`kg-nav-item ${view.kind === p.page ? "is-active" : ""}`}
+              aria-current={view.kind === p.page ? "page" : undefined}
+              onClick={() => setView(corePageView(p.page))}
+            >
+              <span className="kg-nav-glyph">
+                <NavIcon kind={p.icon} />
+              </span>
+              <span className="kg-nav-label">{p.label}</span>
+            </button>
+          ))}
+          <div className="kg-sidebar-section-header" style={{ marginTop: 10 }}>
+            <span className="kg-sidebar-section-label">Modules</span>
+            <button
+              type="button"
+              className={`kg-sidebar-manage-btn ${view.kind === "store" ? "is-active" : ""}`}
+              onClick={() => setView({ kind: "store" })}
+              title="Manage, install, update, or remove modules"
+            >
+              + Manage
+            </button>
+          </div>
           {navModules.map((m) => {
             const isSel = view.kind === "module" && view.moduleId === m.id;
             return (
@@ -783,7 +874,7 @@ const Studio: React.FC<AppProps> = ({
           />
         )}
 
-        {view.kind === "module" && view.moduleId === "keys-keymap" && (
+        {view.kind === "keymap" && (
           <QmkKeymapView
             keys={geomKeys}
             initialKey={view.focusKey}
@@ -793,16 +884,35 @@ const Studio: React.FC<AppProps> = ({
           />
         )}
 
-        {view.kind === "module" && view.moduleId === "keys-custom" && (
-          <div className="kg-module-page">
-            <div className="kg-page-header">
-              <div className="kg-page-title-row">
-                <h1>Custom Legends</h1>
-                <span className="kg-pill-subtle">What each key shows, and when</span>
-              </div>
-            </div>
-            <KeycapsTab pickFile={(title) => client.pickFile(title)} initialKey={view.focusKey} />
-          </div>
+        {view.kind === "key-faces" && (
+          <KeyFacesView
+            section={view.section}
+            onSection={(section) => setView({ kind: "key-faces", section })}
+            modules={modules}
+            onModulesChanged={refreshModules}
+            looks={<KeycapsTab pickFile={(title) => client.pickFile(title)} initialKey={view.focusKey} />}
+            shortcuts={
+              <ShortcutsProfilesPanel
+                client={client}
+                catalog={catalog}
+                platform={platform}
+                config={config}
+                activeLayer={0}
+                selectedKeyIndex={selectedKeyIndex}
+                keymapBlocked={false}
+                rules={config.appRules}
+                onChangeRules={(appRules) => void pushConfigPatch({ appRules })}
+                onChangeKeymap={(keymap) => void pushConfigPatch({ keymap })}
+                onChangeAppearance={(theme) =>
+                  void pushConfigPatch({
+                    appearance: { ...configRef.current.appearance, defaultTheme: theme },
+                  })
+                }
+                onImportBundle={(filePath) => client.importBundle(filePath)}
+                onExportBundle={(outPath) => client.exportBundle(outPath)}
+              />
+            }
+          />
         )}
 
         {view.kind === "module" && view.moduleId === "dock-top-bar" && (
@@ -814,36 +924,6 @@ const Studio: React.FC<AppProps> = ({
               </div>
             </div>
             <TopBarDockTab keys={geomKeys} onModulesChanged={setModules} />
-          </div>
-        )}
-
-        {view.kind === "module" && view.moduleId === "keys-shortcuts" && (
-          <div className="kg-module-page">
-            <div className="kg-page-header">
-              <div className="kg-page-title-row">
-                <h1>Shortcuts</h1>
-                <span className="kg-pill-subtle">Module · App &amp; OS Overlays</span>
-              </div>
-            </div>
-            <ShortcutsProfilesPanel
-              client={client}
-              catalog={catalog}
-              platform={platform}
-              config={config}
-              activeLayer={0}
-              selectedKeyIndex={selectedKeyIndex}
-              keymapBlocked={false}
-              rules={config.appRules}
-              onChangeRules={(appRules) => void pushConfigPatch({ appRules })}
-              onChangeKeymap={(keymap) => void pushConfigPatch({ keymap })}
-              onChangeAppearance={(theme) =>
-                void pushConfigPatch({
-                  appearance: { ...configRef.current.appearance, defaultTheme: theme },
-                })
-              }
-              onImportBundle={(filePath) => client.importBundle(filePath)}
-              onExportBundle={(outPath) => client.exportBundle(outPath)}
-            />
           </div>
         )}
 
@@ -859,7 +939,7 @@ const Studio: React.FC<AppProps> = ({
           <StreamDeckView
             pickFile={(title, exts) => client.pickFile(title, exts)}
             pickFolder={(title) => client.pickFolder(title)}
-            onOpenKeymap={(k) => openModule("keys-keymap", k)}
+            onOpenKeymap={(k) => setView({ kind: "keymap", focusKey: k })}
           />
         )}
 
@@ -870,8 +950,8 @@ const Studio: React.FC<AppProps> = ({
             activeProfile={activeProfile}
             pickFile={(title) => client.pickFile(title)}
             onUpdated={refreshModules}
-            onOpenKeymap={(k) => openModule("keys-keymap", k)}
-            onBindAction={(actionId) => setView({ kind: "module", moduleId: "keys-keymap", bindActionId: actionId })}
+            onOpenKeymap={(k) => setView({ kind: "keymap", focusKey: k })}
+            onBindAction={(actionId) => setView({ kind: "keymap", bindActionId: actionId })}
             onOpenProfile={(pid) => setView({ kind: "module", moduleId: "profiles", focusProfileId: pid })}
             onUninstalled={() => setView({ kind: "home" })}
           />
@@ -941,6 +1021,11 @@ const Studio: React.FC<AppProps> = ({
           </SettingsView>
         )}
       </main>
+
+      {needNotices.map((n) => (
+        <StandingNoticeView key={n.id} notice={n} />
+      ))}
+      <StandingNoticeView notice={facesOff} />
 
       {moduleReview && (
         <SetupModulesDialog

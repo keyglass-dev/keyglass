@@ -181,7 +181,7 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({ pickFile, pickFo
     setSelectedBtnId(id);
     void saveButtons(
       [...buttons, nextBtn],
-      `Created Stream Deck button "${title}" — bind it to ANY key on ANY layer in QMK Keymap!`,
+      `Created Stream Deck button "${title}" — bind it to ANY key on ANY layer in the Keymap!`,
     );
   };
 
@@ -273,7 +273,7 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({ pickFile, pickFo
 
       <p className="kg-page-desc">
         Import real Elgato Stream Deck plugins or create native live buttons, then bind each button to{" "}
-        <strong>any physical key on any QMK layer</strong> (Base, Fn, Gaming, Layer 3+) in QMK Keymap. Switching layers
+        <strong>any physical key on any QMK layer</strong> (Base, Fn, Gaming, Layer 3+) in the Keymap. Switching layers
         automatically swaps your Stream Deck keycaps.
       </p>
 
@@ -315,7 +315,7 @@ export const StreamDeckView: React.FC<StreamDeckViewProps> = ({ pickFile, pickFo
             </div>
           </div>
           <button type="button" className="kg-btn-ghost" onClick={() => onOpenKeymap()}>
-            Open QMK Keymap →
+            Open Keymap →
           </button>
         </div>
 

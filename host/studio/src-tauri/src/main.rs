@@ -16,6 +16,7 @@ mod daemon_presence;
 mod daemon_service;
 mod host_update;
 mod navigation;
+mod permission_settings;
 
 struct DaemonConn {
     base_url: String,
@@ -852,6 +853,7 @@ fn main() {
             daemon_api::v2_streamdeck_plugin_url,
             daemon_api::put_third_party_settings,
             daemon_api::open_url,
+            permission_settings::open_permission_settings,
             daemon_service::daemon_service_status,
             daemon_service::daemon_service_start,
             daemon_service::open_login_items_settings,

@@ -402,7 +402,7 @@ export const KeycapsTab: React.FC<KeycapsTabProps> = ({ pickFile, initialKey }) 
     <div className="kr-page">
       {refreshFailed && (
         <p role="status" className="kg-muted">
-          Couldn’t refresh Custom Legends. Trying again…
+          Couldn’t refresh your key looks. Trying again…
         </p>
       )}
       <section className="card kr-board" aria-label="Keyboard">
@@ -512,7 +512,9 @@ export const KeycapsTab: React.FC<KeycapsTabProps> = ({ pickFile, initialKey }) 
             </div>
           </div>
           {moduleEnabled === false && (
-            <div className="notice notice-warn">Custom Legends is turned off. Saving a rule turns it back on.</div>
+            <div className="notice notice-warn">
+              Your key looks are off on this computer. Saving a rule turns them back on.
+            </div>
           )}
           {loaded && (
             <RuleList

@@ -463,6 +463,13 @@ Your script can publish to the bus (`POST /v2/bus/pub`), subscribe to bus events
 | `keys/providers/<id>` | Yes | `{ priority, mode, when?, rules: [...] }` |
 | `modules/streams/<name>` | Yes | `{ active: true\|false, codec, name }` |
 | `ui/toast` | No | `{ id, icon?, title, message?, level?, value_text?, color?, duration_ms? }` (renders via `ui-osd-toast`) |
+| `modules/<name>/status` | Yes | Your module's own status (declare it in `channels.publishes`). Shape is yours; Keyglass reads `connected`, `last_error` and `needs_permission` (below). |
+
+### Asking the person for a permission
+
+If your module can't work until the person allows something on their computer, say so on your status topic: `"needs_permission": "local_network"` (or a list), next to your usual `last_error`. Studio then shows one notice naming every module waiting for that permission, says what to do, and for `local_network` (macOS Privacy & Security → Local Network) offers to open the setting. Publish the status again without the field (for example once you connect) and the notice goes away. The daemon reports the current requests as `module_needs` on `GET /v2/status`.
+
+On macOS the daemon also recognizes the error macOS gives while Local Network access is off ("No route to host (os error 65)", `[Errno 65]`) in your status's `last_error` or your host helper's error, unless the status says `connected: true`. Prefer the explicit field: it says what you mean.
 
 ---
 

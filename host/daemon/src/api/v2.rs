@@ -6,6 +6,7 @@
 
 mod adopt;
 mod keymap;
+mod module_needs;
 mod setup_status;
 mod sync_origin;
 
@@ -3052,6 +3053,8 @@ async fn v2_status_api(State(state): State<Arc<ApiState>>) -> impl IntoResponse 
             "enabled_modules": enabled_count,
             "gpu_adapter": adapter,
             "runtime_modules": statuses,
+            // What enabled modules are waiting for the person to allow (see `module_needs`).
+            "module_needs": module_needs::current(&state.v2, &discovered, &saved),
         })),
     )
 }

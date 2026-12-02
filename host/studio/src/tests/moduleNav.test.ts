@@ -33,7 +33,7 @@ function mod(
   };
 }
 
-it("lists a third-party module by its manifest, alongside first-party ones of its category", () => {
+it("lists a third-party module by its manifest, alongside first-party ones; key-face modules live on core pages", () => {
   const thirdParty = mod("acme-printer", "Acme Printer Status", "widget", { top_tab_label: "Printer" });
   const listed = sidebarModules([
     mod("widget-clock", "Clock Widget", "widget"),
@@ -41,7 +41,9 @@ it("lists a third-party module by its manifest, alongside first-party ones of it
     mod("bg-media", "Media Background", "background"),
     mod("keys-keymap", "Base Keymap Legends", "effect"),
     mod("keys-renderer", "Key Legends & Icons Renderer", "effect"),
+    mod("keys-custom", "Custom Key Faces", "effect"),
+    mod("keys-shortcuts", "App & OS Shortcuts", "effect"),
     { ...mod("acme-off", "Disabled", "widget"), state: { enabled: false, config: {} } },
   ]);
-  expect(listed.map(moduleLabel)).toEqual(["QMK Keymap", "Media Background", "Clock Widget", "Printer"]);
+  expect(listed.map(moduleLabel)).toEqual(["Media Background", "Clock Widget", "Printer"]);
 });

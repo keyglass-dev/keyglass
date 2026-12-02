@@ -292,6 +292,19 @@ export interface ModuleUpdateInfo {
   replaced_by?: string | null;
 }
 
+/**
+ * A permission one enabled module is waiting for, as the daemon observed it from the module's
+ * status (`needs_permission`, or on macOS the Local Network error text). `local_network` is macOS
+ * Privacy & Security → Local Network.
+ */
+export interface ModuleNeed {
+  module_id: string;
+  module_name: string;
+  permission: "local_network" | string;
+  /** What the module itself reported. */
+  detail?: string | null;
+}
+
 export interface V2ModuleRecord {
   id: string;
   manifest: ModuleManifest;
@@ -475,6 +488,8 @@ export const v2Client = {
       modules_rev: number;
       latest_bus_seq: number;
       gpu_adapter: string;
+      /** Permissions enabled modules are waiting for the person to allow (newer daemons). */
+      module_needs?: ModuleNeed[];
     }>("GET", "/v2/status"),
   listModules: () =>
     v2Call<{ modules: V2ModuleRecord[]; removed_sources?: RemovedModuleRecord[]; modules_rev: number }>(

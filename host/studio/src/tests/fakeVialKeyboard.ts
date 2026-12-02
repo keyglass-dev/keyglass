@@ -394,10 +394,30 @@ export interface FakeDaemonOptions {
 export function stubDaemonWithKeyboard(keyboard: FakeVialKeyboard, opts: FakeDaemonOptions = {}) {
   const retained = opts.retained ?? {};
   const keymap = new FakeKeymapDaemon(keyboard);
+  // Module state changes (`PUT /v2/modules/<id>/state`) apply to the listed modules, as the daemon's do.
+  let modules = opts.modules ?? [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       const u = new URL(url, "http://studio.test");
+      const moduleState = /^\/v2\/modules\/([^/]+)\/state$/.exec(u.pathname);
+      if (moduleState && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body)) as { enabled?: boolean; config?: Record<string, unknown> };
+        const id = decodeURIComponent(moduleState[1]);
+        modules = modules.map((m) =>
+          m.id === id
+            ? {
+                ...m,
+                state: {
+                  ...m.state,
+                  enabled: body.enabled ?? m.state.enabled,
+                  config: { ...m.state.config, ...body.config },
+                },
+              }
+            : m,
+        );
+        return Response.json({ id, state: modules.find((m) => m.id === id)?.state });
+      }
       if (
         u.pathname === "/v2/keymap" ||
         (u.pathname.startsWith("/v2/keymap/") && u.pathname !== "/v2/keymap/layer-names")
@@ -448,7 +468,7 @@ export function stubDaemonWithKeyboard(keyboard: FakeVialKeyboard, opts: FakeDae
         case "/v2/keymap/layer-names":
           return Response.json({ layer_names: opts.layerNames ?? {} });
         case "/v2/modules":
-          return Response.json({ modules: opts.modules ?? [], modules_rev: 1 });
+          return Response.json({ modules, modules_rev: 1 });
         case "/v2/display/attachments":
           return Response.json({ bays: [], clear_rects: [], blocked_rects: [] });
         case "/v2/keyboard/sync-check":

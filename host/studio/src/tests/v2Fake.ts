@@ -4,6 +4,7 @@ import type { NoticeMemory } from "../api/updateCenter";
 import type {
   KeyboardSetupOrigin,
   KeyboardSyncMeta,
+  ModuleNeed,
   ModuleUpdateInfo,
   SetupModuleNeed,
   V2ModuleRecord,
@@ -52,6 +53,8 @@ export class V2Fake {
     return Response.json({ events: [this.setupMessage()], latest_seq: this.setupSeq });
   }
   modules: V2ModuleRecord[] = [];
+  /** What enabled modules wait for the person to allow, as `/v2/status` reports it. */
+  moduleNeeds: ModuleNeed[] = [];
   /** The keyboard display's sleep and brightness settings. */
   displayPower = { brightness: 80, timeoutSec: 300, followHostDisplay: true };
   powerBodies: unknown[] = [];
@@ -84,7 +87,12 @@ export class V2Fake {
         }
         switch (url) {
           case "/v2/status":
-            return Response.json({ pid: 1, modules_rev: this.modulesRev, usb_protocol: this.usb });
+            return Response.json({
+              pid: 1,
+              modules_rev: this.modulesRev,
+              usb_protocol: this.usb,
+              module_needs: this.moduleNeeds,
+            });
           case "/v2/modules":
             return Response.json({ modules: this.modules, modules_rev: this.modulesRev });
           case "/v2/display/prefs":

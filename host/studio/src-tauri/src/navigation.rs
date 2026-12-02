@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager, Runtime, State};
 
 /// Pages a launcher may ask for. `settings`, `keyboard`, `actuation`, `updates` and `about` are
 /// Settings sections (`settings` is the one shown last); `check-updates` opens Updates and checks
-/// right away; `firmware` is the Keyboard section.
+/// right away; `firmware` is the Keyboard section; `apps` is Key Faces' shortcut hints.
 pub const PAGES: &[&str] = &[
     "settings",
     "keyboard",
@@ -21,6 +21,7 @@ pub const PAGES: &[&str] = &[
     "apps",
     "themes",
     "keymap",
+    "key-faces",
     "actuation",
     "mosaic",
     "profiles",
