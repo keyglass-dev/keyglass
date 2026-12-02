@@ -20,7 +20,7 @@ build_firmware() {
   docker build -t keyglass-fw-builder -f "$REPO/keyboard/firmware/Dockerfile.build" "$REPO/keyboard/firmware"
   docker run --rm -v "$REPO:/work" -w /work/keyboard/firmware keyglass-fw-builder \
     bash -lc "cmake -B build-pico -DPICO_SDK_PATH=/opt/pico-sdk -DKEYGLASS_VERSION=${VERSION} && cmake --build build-pico -j\$(nproc)"
-  cp "$REPO/keyboard/firmware/build-pico/"*.uf2 "$OUT/keyglass-firmware-${VERSION}.uf2"
+  cp "$REPO/keyboard/firmware/build-pico/keyglass_firmware.uf2" "$OUT/keyglass-firmware-${VERSION}.uf2"
   echo "  -> $OUT/keyglass-firmware-${VERSION}.uf2"
 }
 

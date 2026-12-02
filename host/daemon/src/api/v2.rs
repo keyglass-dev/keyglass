@@ -4466,7 +4466,7 @@ async fn vial_actions_api(State(state): State<Arc<ApiState>>) -> impl IntoRespon
 }
 
 async fn vial_sync_api(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
-    let (xz_bytes, map_bytes, slot_count) = {
+    let (xz_bytes, slot_count) = {
         let declared = state.v2.declared_actions();
         let mut map = state.v2.vial_actions.lock().unwrap();
         map.reconcile_from_registry(&state.v2.registry, &declared);
@@ -4475,11 +4475,7 @@ async fn vial_sync_api(State(state): State<Arc<ApiState>>) -> impl IntoResponse 
             Ok(b) => b,
             Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
         };
-        let mb = match serde_json::to_vec_pretty(&*map) {
-            Ok(b) => b,
-            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        };
-        (xz, mb, map.entries.len())
+        (xz, map.entries.len())
     };
 
     let s = Arc::clone(&state);
@@ -4497,14 +4493,20 @@ async fn vial_sync_api(State(state): State<Arc<ApiState>>) -> impl IntoResponse 
             Err(e) => warnings.push(format!("USB transport unavailable: {e}")),
         }
 
-        // 2. Sync module_actions.json to the Linux SoC so offline keyboard modules resolve slots.
-        if let Err(e) = s
-            .device
-            .put_file("/home/root/keyglass/v2/module_actions.json", &map_bytes)
-        {
-            warnings.push(format!("SoC module_actions.json sync failed: {e}"));
-        } else {
-            soc_synced = true;
+        // 2. module_actions.json reaches the keyboard the one way setup files do: the setup sync,
+        //    which also records what the keyboard now holds. A direct upload here would leave that
+        //    record stale, so the sync status would misreport what's on the keyboard.
+        match s.v2.setup_status.write(|| push_setup(&s.v2, &*s.device, false)) {
+            Ok(report) if report.persisted_verified => soc_synced = true,
+            Ok(report) => warnings.push(format!(
+                "Keyboard setup sync didn't confirm: {}",
+                report.persisted_error.unwrap_or_else(|| "readback failed".into())
+            )),
+            Err(PushRefusal::OtherComputer(remote)) => warnings.push(format!(
+                "The keyboard has a setup from another computer ({}); copy it or keep this computer's setup, then sync.",
+                remote.host_name.as_deref().unwrap_or(&remote.host_id)
+            )),
+            Err(PushRefusal::Failed(e)) => warnings.push(format!("Keyboard setup sync failed: {e}")),
         }
 
         json!({
@@ -6585,7 +6587,7 @@ publishes = []
         }
 
         async fn wait_for_status(app: &Router, seq: &mut u64, expected: bool) {
-            tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::time::timeout(Duration::from_secs(20), async {
                 loop {
                     let path = format!(
                         "/v2/bus/events?pattern=host%2Fkeyboard%2Fsync&since_seq={seq}&wait_ms=500"
