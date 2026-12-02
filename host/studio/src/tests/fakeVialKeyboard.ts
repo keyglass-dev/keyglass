@@ -8,6 +8,7 @@ import type {
   KeymapResult,
   KeymapStep,
 } from "../api/keymapApi";
+import type { V2ModuleRecord } from "../api/v2Client";
 
 /** QMK settings the fake firmware serves: id -> width in bytes. */
 const SETTING_WIDTHS: Record<number, number> = { 7: 2, 22: 1, 23: 1, 24: 1, 25: 2, 26: 1, 27: 2, 28: 1, 29: 1 };
@@ -385,6 +386,8 @@ export interface FakeDaemonOptions {
   retained?: Record<string, unknown>;
   layerNames?: Record<string, string>;
   syncCheck?: unknown;
+  /** Installed modules (`GET /v2/modules`); none by default. */
+  modules?: V2ModuleRecord[];
 }
 
 /** Stubs `fetch` with a daemon whose keymap API and Vial passthrough reach `keyboard`. */
@@ -445,7 +448,7 @@ export function stubDaemonWithKeyboard(keyboard: FakeVialKeyboard, opts: FakeDae
         case "/v2/keymap/layer-names":
           return Response.json({ layer_names: opts.layerNames ?? {} });
         case "/v2/modules":
-          return Response.json({ modules: [], modules_rev: 1 });
+          return Response.json({ modules: opts.modules ?? [], modules_rev: 1 });
         case "/v2/display/attachments":
           return Response.json({ bays: [], clear_rects: [], blocked_rects: [] });
         case "/v2/keyboard/sync-check":

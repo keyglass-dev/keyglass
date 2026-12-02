@@ -15,7 +15,9 @@ import {
 } from "../api/vialProtocol";
 import { type ExternalChange, useKeymap } from "../hooks/useKeymap";
 import { KeyboardSurface, type SurfaceKeyGeom } from "./KeyboardSurface";
-import { ActionPicker, type PickerCategory } from "./keymap/ActionPicker";
+import { ActionPicker, categoryFor, type PickerCategory } from "./keymap/ActionPicker";
+import { BindTriggerCard } from "./keymap/BindTriggerCard";
+import { type BindTrigger, type ComboPartner, planBind } from "./keymap/bindTrigger";
 import { ComboEditor } from "./keymap/ComboEditor";
 import {
   actionWords,
@@ -37,6 +39,8 @@ interface QmkKeymapViewProps {
   initialKey?: number | null;
   onSynced?: () => void;
   onOpenProfile?: (profileId: string) => void;
+  /** A module action (`module.action`) to bind: the editor opens with it chosen, ready for a key. */
+  bindActionId?: string | null;
 }
 
 type EditorMode = "key" | "shortcut" | "hold_tap" | "tap_dance" | "layer" | "action" | "gamepad";
@@ -110,7 +114,19 @@ const PLAIN_QWERTY_LETTERS: Array<[number, number, number]> = [
   [4, 7, 0x10],
 ];
 
-export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, onSynced, onOpenProfile }) => {
+/** An action chosen to bind, waiting for the person to say how the selected key triggers it. */
+interface PendingBind {
+  keycode: number;
+  name: string;
+}
+
+export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
+  keys,
+  initialKey,
+  onSynced,
+  onOpenProfile,
+  bindActionId,
+}) => {
   const [connected, setConnected] = useState<boolean | null>(null);
   const [activeLayer, setActiveLayer] = useState<number>(0);
   const [selectedKey, setSelectedKey] = useState<number>(initialKey ?? 33); // Key W default
@@ -137,6 +153,13 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
   const [showTapping, setShowTapping] = useState(false);
   const [showCombos, setShowCombos] = useState(false);
   const [tapDanceFocus, setTapDanceFocus] = useState<number | null>(null);
+  const [actionsLoaded, setActionsLoaded] = useState(false);
+  const [pendingBind, setPendingBind] = useState<PendingBind | null>(null);
+  const [bindTrigger, setBindTrigger] = useState<BindTrigger>("instead");
+  const [comboPartners, setComboPartners] = useState<number[]>([]);
+  const [binding, setBinding] = useState(false);
+  const pendingRef = useRef(pendingBind);
+  pendingRef.current = pendingBind;
 
   const tapping = useTappingSettings(connected);
   // Changes made elsewhere are announced once this view knows how to describe them (below).
@@ -332,6 +355,8 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
       setActionsBySlot(map);
     } catch {
       // ignore
+    } finally {
+      setActionsLoaded(true);
     }
   }, []);
 
@@ -390,6 +415,8 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
     const at = `${activeLayer}:${selectedKey}`;
     if (autoModeFor.current === at) return;
     autoModeFor.current = at;
+    // While an action waits to be bound, the person is choosing a key for it: stay put.
+    if (pendingRef.current) return;
     setEditorMode(modeForKeycode(currentKeycode, keymap.model.tapDances));
     setTapDanceFocus(null);
   }, [activeLayer, selectedKey, keymaps.length, currentKeycode, keymap.model.tapDances]);
@@ -533,10 +560,58 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
     [selGeom, writeKeycode],
   );
 
+  // A tap dance on its own is described from its values (see describeEntry).
   const saveTapDance = useCallback(
-    (index: number, entry: TapDanceEntry) =>
-      applyChanges([{ kind: "tap_dance", index, ...entry }], `Tap dance ${index}`),
+    (index: number, entry: TapDanceEntry) => applyChanges([{ kind: "tap_dance", index, ...entry }]),
     [applyChanges],
+  );
+
+  /** Chooses an action to bind; the person then says how the selected key triggers it. */
+  const chooseBindAction = useCallback((kc: number, name: string) => {
+    setPendingBind({ keycode: kc, name });
+    setEditorMode("action");
+  }, []);
+  const cancelBind = useCallback(() => {
+    setPendingBind(null);
+    setBindTrigger("instead");
+    setComboPartners([]);
+  }, []);
+
+  // "Bind →" on a module page opens the editor with that action chosen.
+  const boundFromModule = useRef<string | null>(null);
+  useEffect(() => {
+    if (!bindActionId || !actionsLoaded || boundFromModule.current === bindActionId) return;
+    boundFromModule.current = bindActionId;
+    const action = Object.values(actionsBySlot).find((a) => a.action_id === bindActionId);
+    if (action) {
+      chooseBindAction(action.keycode, action.label || action.short_label || action.action_id);
+      return;
+    }
+    const waiting = unassignedActions.find((u) => u.action_id === bindActionId);
+    notify({
+      kind: "warning",
+      title: `${waiting?.label || bindActionId} can't be bound to a key yet.`,
+      detail: waiting
+        ? waiting.reason === "no_free_slot"
+          ? "Every module action slot is in use; turn off a module you don't use to free one."
+          : waiting.detail || waiting.reason
+        : "The keyboard hasn't listed this action. Try Sync Module Actions.",
+    });
+  }, [bindActionId, actionsLoaded, actionsBySlot, unassignedActions, chooseBindAction, notify]);
+
+  const selectKey = useCallback(
+    (k: number) => {
+      // Building a combo: clicking keys picks the ones pressed together.
+      if (pendingRef.current && bindTrigger === "combo") {
+        if (k !== selectedKey) {
+          setComboPartners((ps) => (ps.includes(k) ? ps.filter((p) => p !== k) : [...ps, k]));
+        }
+        return;
+      }
+      if (k !== selectedKey) setComboPartners([]);
+      setSelectedKey(k);
+    },
+    [bindTrigger, selectedKey],
   );
 
   const saveCombo = useCallback(
@@ -574,7 +649,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
       e.dataTransfer.setData("text/plain", label);
       e.dataTransfer.effectAllowed = "copy";
     },
-    title: `Click to assign to Key ${selectedKey}, or drag onto any keycap above`,
+    title: `Click to bind to Key ${selectedKey}, or drag onto any keycap above`,
   });
 
   const handleDropOnKey = useCallback(
@@ -583,14 +658,20 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
       if (!raw) return;
       try {
         const parsed = JSON.parse(raw) as { kc?: number; label?: string };
-        if (typeof parsed.kc === "number") {
+        if (typeof parsed.kc !== "number") return;
+        if (categoryFor(parsed.kc) === "action") {
+          // Dropping an action on a key asks how that key should trigger it.
+          setComboPartners([]);
+          setSelectedKey(keyIndex);
+          chooseBindAction(parsed.kc, parsed.label ?? actionWords(parsed.kc, describeCtx));
+        } else {
           void assignKeycode(parsed.kc, parsed.label, keyIndex);
         }
       } catch {
         // ignore invalid drop payload
       }
     },
-    [assignKeycode],
+    [assignKeycode, chooseBindAction, describeCtx],
   );
 
   // Live "Press any key..." capture mode
@@ -674,6 +755,64 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
       ? fallThrough(keymaps, activeLayer, selGeom.row, selGeom.col, liveActive)
       : null;
   const pickerCategory = PICKER_MODES[editorMode];
+
+  /** What a key does on the layer being edited, transparent keys resolved. */
+  const effectiveAt = (row: number, col: number) => {
+    const kc = keymaps[activeLayer]?.[row]?.[col] ?? 0;
+    return kc === KC_TRNS ? fallThrough(keymaps, activeLayer, row, col, liveActive).keycode : kc;
+  };
+  const partners: ComboPartner[] = comboPartners.flatMap((keyIndex) => {
+    const g = keys.find((k) => k.index === keyIndex);
+    if (!g) return [];
+    const kc = effectiveAt(g.row, g.col);
+    return [{ keyIndex, keycode: kc, name: keyName(g.row, g.col, kc, describeCtx) }];
+  });
+  const bindKey =
+    selGeom && pendingBind
+      ? {
+          layer: activeLayer,
+          row: selGeom.row,
+          col: selGeom.col,
+          keycode: currentKeycode,
+          effective: currentFallThrough?.keycode ?? currentKeycode,
+          name: keyName(selGeom.row, selGeom.col, currentFallThrough?.keycode ?? currentKeycode, describeCtx),
+        }
+      : null;
+  const bindPlan =
+    bindKey && pendingBind
+      ? planBind({
+          trigger: bindTrigger,
+          action: pendingBind.keycode,
+          key: bindKey,
+          partners: bindTrigger === "combo" ? partners : [],
+          keymaps,
+          tapDances: keymap.model.tapDances,
+          combos: keymap.model.combos,
+          baseLayer: live.base ?? 0,
+          defaultTermMs: tapping.state.values[QSID_TAPPING_TERM],
+          ctx: describeCtx,
+        })
+      : null;
+  const bindUnavailable = !connected
+    ? "Connect your keyboard to change its keys."
+    : keymap.model.status !== "ready"
+      ? "Reading the keyboard's keymap…"
+      : null;
+
+  const bindNow = async () => {
+    if (!bindPlan || bindPlan.problem || bindUnavailable) return;
+    setBinding(true);
+    try {
+      await applyChanges(bindPlan.changes, bindPlan.label);
+      cancelBind();
+    } catch {
+      // applyChanges said what went wrong; the choice stays so it can be tried again.
+    } finally {
+      setBinding(false);
+    }
+  };
+  /** Combos that use what the selected key does, e.g. "Esc + Enter → Play / Exit DOOM". */
+  const selectedCombos = combosByKeycode.get(currentFallThrough?.keycode ?? currentKeycode) ?? [];
 
   return (
     <div className="kg-module-page">
@@ -929,7 +1068,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
           keys={keys}
           selectedKey={selectedKey}
           onSelectKey={(k) => {
-            setSelectedKey(k);
+            selectKey(k);
             if (capturing) setCapturing(false);
           }}
           onDoubleClickKey={(k) => {
@@ -1042,7 +1181,9 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
               };
             }
             const dec = decodeQmkKeycode(kc, actionsBySlot, decodeCtx);
+            const inCombo = pendingBind != null && bindTrigger === "combo" && comboPartners.includes(k.index);
             return {
+              ...(inCombo ? { border: "rgba(250, 104, 49, 0.95)", bg: "rgba(250, 104, 49, 0.14)" } : {}),
               label: dec.label,
               sub: dec.sub,
               color: dec.accent || "#eef4ff",
@@ -1118,6 +1259,11 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
                 </strong>
               </span>
             )}
+            {selectedCombos.length > 0 && (
+              <span className="kg-muted">
+                Combo: <strong>{selectedCombos.join("; ")}</strong>
+              </span>
+            )}
             {activeLayer > 0 && currentKeycode !== KC_TRNS && (
               <button
                 type="button"
@@ -1156,7 +1302,10 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
                   role="tab"
                   aria-selected={editorMode === m}
                   className={`kg-seg-btn ${editorMode === m ? "is-active" : ""}`}
-                  onClick={() => setEditorMode(m)}
+                  onClick={() => {
+                    setEditorMode(m);
+                    if (m !== "action") cancelBind();
+                  }}
                 >
                   {lbl}
                 </button>
@@ -1166,12 +1315,32 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
         </div>
 
         <div className="kg-strip-body">
+          {pendingBind && bindPlan && bindKey && (
+            <BindTriggerCard
+              actionName={pendingBind.name}
+              keyName={bindKey.name}
+              trigger={bindTrigger}
+              onTrigger={(t) => {
+                setBindTrigger(t);
+                if (t !== "combo") setComboPartners([]);
+              }}
+              plan={bindPlan}
+              partners={partners}
+              onRemovePartner={(k) => setComboPartners((ps) => ps.filter((p) => p !== k))}
+              unavailable={bindUnavailable}
+              busy={binding || keymap.busy != null}
+              onBind={() => void bindNow()}
+              onCancel={cancelBind}
+            />
+          )}
           {pickerCategory && (
             <ActionPicker
               label="Key binding"
-              value={currentKeycode}
+              value={pickerCategory === "action" && pendingBind ? pendingBind.keycode : currentKeycode}
               category={pickerCategory}
-              onPick={(kc, lbl) => void assignKeycode(kc, lbl)}
+              onPick={(kc, lbl) =>
+                pickerCategory === "action" ? chooseBindAction(kc, lbl) : void assignKeycode(kc, lbl)
+              }
               actionsBySlot={actionsBySlot}
               layerCount={shownLayers}
               layerName={layerDisplayName}

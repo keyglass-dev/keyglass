@@ -1,6 +1,7 @@
 import type React from "react";
 import { useEffect, useState } from "react";
 import { toDaemonError } from "../api/daemonError";
+import { keymapApi } from "../api/keymapApi";
 import { installModuleUpdate, type PreparedModuleUpdate, prepareModuleUpdate, updateTitle } from "../api/moduleUpdate";
 import {
   type ActiveProfileState,
@@ -11,6 +12,7 @@ import {
 } from "../api/v2Client";
 import { BindingImportPanel } from "./BindingImportPanel";
 import { KeyboardSurface, type SurfaceKeyGeom } from "./KeyboardSurface";
+import { type ActionTrigger, actionTriggers } from "./keymap/describeKeymap";
 import { ModuleDisclosureReview } from "./ModuleDisclosureReview";
 import { useNotify } from "./Notifications";
 import { ListSettingEditor } from "./settings/ListSettingEditor";
@@ -23,6 +25,8 @@ interface ModuleViewProps {
   pickFile?: (title: string) => Promise<string | null>;
   onUpdated: () => Promise<void>;
   onOpenKeymap: (focusKey?: number) => void;
+  /** Opens the keymap editor with this action (`module.action`) chosen, ready to bind to a key. */
+  onBindAction?: (actionId: string) => void;
   onOpenProfile?: (profileId: string) => void;
   onUninstalled?: () => void;
 }
@@ -34,6 +38,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   pickFile,
   onUpdated,
   onOpenKeymap,
+  onBindAction,
   onOpenProfile,
   onUninstalled,
 }) => {
@@ -46,6 +51,8 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   const [readme, setReadme] = useState<string | null>(null);
   const [mediaFiles, setMediaFiles] = useState<MediaLibraryFile[]>([]);
   const [boundByActionId, setBoundByActionId] = useState<Record<string, { keyIndex: number; layer: number }>>({});
+  /** Actions a key runs when held or double-tapped, or keys pressed together run. */
+  const [triggeredByActionId, setTriggeredByActionId] = useState<Record<string, ActionTrigger>>({});
   const [statusError, setStatusError] = useState<string | null>(null);
   const notify = useNotify();
   const [busyOp, setBusyOp] = useState<string | null>(null);
@@ -91,20 +98,34 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   useEffect(() => {
     if ((mod.manifest.actions ?? []).length === 0) return;
     let alive = true;
-    void Promise.all([v2Client.getBusRetained("system/actions"), v2Client.getBusRetained("keyboard/resolved_keys")])
-      .then(([saRes, rkRes]) => {
+    void Promise.all([
+      v2Client.getBusRetained("system/actions"),
+      v2Client.getBusRetained("keyboard/resolved_keys"),
+      keymapApi.get().catch(() => null),
+    ])
+      .then(([saRes, rkRes, keymap]) => {
         if (!alive) return;
         const slots = (saRes.messages[0]?.payload as { slots?: Record<string, { action_id: string; keycode: number }> })
           ?.slots;
         const rkKeys = (rkRes.messages[0]?.payload as { keys?: Array<{ keycode: number; source_layer: number }> })
           ?.keys;
-        if (!slots || !rkKeys) return;
+        if (!slots) return;
         const kcToAction = new Map<number, string>();
         for (const entry of Object.values(slots)) {
           if (typeof entry.keycode === "number" && entry.action_id) {
             kcToAction.set(entry.keycode, entry.action_id);
           }
         }
+        if (keymap) {
+          const keyIndexAt = (row: number, col: number) => keys.find((k) => k.row === row && k.col === col)?.index;
+          const triggered: Record<string, ActionTrigger> = {};
+          for (const [kc, aid] of kcToAction) {
+            const t = actionTriggers(kc, keymap, keyIndexAt)[0];
+            if (t) triggered[aid] = t;
+          }
+          setTriggeredByActionId(triggered);
+        }
+        if (!rkKeys) return;
         const map: Record<string, { keyIndex: number; layer: number }> = {};
         rkKeys.forEach((rk, idx) => {
           const aid = kcToAction.get(rk.keycode);
@@ -118,7 +139,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
     return () => {
       alive = false;
     };
-  }, [mod.manifest.actions, previewTick]);
+  }, [mod.manifest.actions, previewTick, keys]);
 
   // Surface live runtime status errors published on `modules/<id>/status` (e.g. MQTT or Local Network failures)
   useEffect(() => {
@@ -680,6 +701,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
             {(mod.manifest.actions ?? []).map((a) => {
               const fullId = `${mod.id}.${a.id}`;
               const bound = boundByActionId[fullId] ?? boundByActionId[`${mod.id}:${a.id}`];
+              const triggered = bound ? undefined : triggeredByActionId[fullId];
               return (
                 <div key={a.id} className="kg-action-row">
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -694,6 +716,16 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
                       >
                         Bound · Key {bound.keyIndex} (L{bound.layer})
                       </button>
+                    ) : triggered ? (
+                      <button
+                        type="button"
+                        className="kg-status-badge is-ok"
+                        style={{ border: "none", cursor: triggered.keyIndex != null ? "pointer" : "default" }}
+                        onClick={() => triggered.keyIndex != null && onOpenKeymap(triggered.keyIndex)}
+                        title="Click to edit this key in QMK Keymap"
+                      >
+                        Bound · {triggered.words}
+                      </button>
                     ) : (
                       <span className="kg-status-badge is-warn">Unassigned</span>
                     )}
@@ -702,8 +734,13 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
                     <button type="button" className="kg-btn-ghost" onClick={() => void handleTriggerAction(a.id)}>
                       Test
                     </button>
-                    {!bound && (
-                      <button type="button" className="kg-btn-ghost" onClick={() => onOpenKeymap()}>
+                    {!bound && !triggered && (
+                      <button
+                        type="button"
+                        className="kg-btn-ghost"
+                        aria-label={`Bind ${a.label} →`}
+                        onClick={() => (onBindAction ? onBindAction(fullId) : onOpenKeymap())}
+                      >
                         Bind →
                       </button>
                     )}

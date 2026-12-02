@@ -41,7 +41,14 @@ import { isKeyboardConnected, PLACEHOLDER_CONFIG } from "./types/keyglass";
 
 export type StudioView =
   | { kind: "home" }
-  | { kind: "module"; moduleId: string; focusKey?: number | null; focusProfileId?: string | null }
+  | {
+      kind: "module";
+      moduleId: string;
+      focusKey?: number | null;
+      focusProfileId?: string | null;
+      /** For the keymap: a module action (`module.action`) to bind. */
+      bindActionId?: string | null;
+    }
   /** Manage Modules: install, update, turn on and remove modules. */
   | { kind: "store" }
   | { kind: "settings"; section: SettingsSection };
@@ -780,6 +787,7 @@ const Studio: React.FC<AppProps> = ({
           <QmkKeymapView
             keys={geomKeys}
             initialKey={view.focusKey}
+            bindActionId={view.bindActionId}
             onSynced={() => setPreviewTick((t) => t + 1)}
             onOpenProfile={(pid) => setView({ kind: "module", moduleId: "profiles", focusProfileId: pid })}
           />
@@ -863,6 +871,7 @@ const Studio: React.FC<AppProps> = ({
             pickFile={(title) => client.pickFile(title)}
             onUpdated={refreshModules}
             onOpenKeymap={(k) => openModule("keys-keymap", k)}
+            onBindAction={(actionId) => setView({ kind: "module", moduleId: "keys-keymap", bindActionId: actionId })}
             onOpenProfile={(pid) => setView({ kind: "module", moduleId: "profiles", focusProfileId: pid })}
             onUninstalled={() => setView({ kind: "home" })}
           />

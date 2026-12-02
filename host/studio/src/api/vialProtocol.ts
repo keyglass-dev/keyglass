@@ -584,15 +584,23 @@ export function decodeQmkKeycode(
     if (entry && (entry.on_tap || entry.on_hold || entry.on_double_tap || entry.on_tap_hold)) {
       const tap = entry.on_tap ? decodeQmkKeycode(entry.on_tap, actionsBySlot) : null;
       const hold = entry.on_hold ? decodeQmkKeycode(entry.on_hold, actionsBySlot) : null;
+      const words = (code: number) => {
+        const d = decodeQmkKeycode(code, actionsBySlot);
+        return d.detail ?? d.label;
+      };
       const parts = [
         tap ? `Tap: ${tap.detail ?? tap.label}` : null,
         hold ? `Hold: ${hold.detail ?? hold.label}` : null,
-        entry.on_double_tap ? `Double tap: ${decodeQmkKeycode(entry.on_double_tap, actionsBySlot).label}` : null,
-        entry.on_tap_hold ? `Tap then hold: ${decodeQmkKeycode(entry.on_tap_hold, actionsBySlot).label}` : null,
+        entry.on_double_tap ? `Double tap: ${words(entry.on_double_tap)}` : null,
+        entry.on_tap_hold ? `Tap then hold: ${words(entry.on_tap_hold)}` : null,
       ].filter(Boolean);
       return {
         label: tap?.label ?? hold?.label ?? `TD(${td})`,
-        sub: hold && tap ? hold.label : `TD${td}`,
+        // The face shows the tap; its corner shows what else the key does.
+        sub:
+          tap && (hold || entry.on_double_tap)
+            ? (hold ?? decodeQmkKeycode(entry.on_double_tap, actionsBySlot)).label
+            : `TD${td}`,
         kind: "hold_tap",
         accent: "#f472b6",
         detail: `${parts.join(" · ")} (Tap Dance ${td})`,
