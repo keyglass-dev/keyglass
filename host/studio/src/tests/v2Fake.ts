@@ -52,6 +52,8 @@ export class V2Fake {
     return Response.json({ events: [this.setupMessage()], latest_seq: this.setupSeq });
   }
   modules: V2ModuleRecord[] = [];
+  /** Bumped when the installed modules change, as the daemon does. */
+  modulesRev = 1;
   moduleUpdates: ModuleUpdateInfo[] = [];
   origin: KeyboardSetupOrigin = { conflict: false, from_other_computer: false, local_host_id: "windows-pc" };
   /** What `POST /v2/modules/inspect` reports per source. */
@@ -79,9 +81,9 @@ export class V2Fake {
         }
         switch (url) {
           case "/v2/status":
-            return Response.json({ pid: 1, modules_rev: 1, usb_protocol: this.usb });
+            return Response.json({ pid: 1, modules_rev: this.modulesRev, usb_protocol: this.usb });
           case "/v2/modules":
-            return Response.json({ modules: this.modules, modules_rev: 1 });
+            return Response.json({ modules: this.modules, modules_rev: this.modulesRev });
           case "/v2/modules/updates":
             return Response.json({ updates: this.moduleUpdates, available_count: 0 });
           case "/v2/keyboard/sync-check":

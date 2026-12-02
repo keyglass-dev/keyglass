@@ -194,6 +194,22 @@ export function useUpdateCenter(
     return () => window.clearInterval(id);
   }, [checkNow, intervalMs]);
 
+  // Whatever installs, updates or removes a module (Studio, fluxctl, a background job) changes the
+  // installed list; what's available is re-checked then, so an update already applied elsewhere
+  // doesn't stay offered until the next scheduled check.
+  const installedSig = installedModules
+    .map((m) => `${m.id}@${m.manifest.version}:${m.tier}:${m.origin?.source ?? ""}:${m.origin?.installed_at_ms ?? 0}`)
+    .join("|");
+  const firstInstalled = useRef(true);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on what's installed, not the array identity
+  useEffect(() => {
+    if (firstInstalled.current) {
+      firstInstalled.current = false;
+      return;
+    }
+    void refreshModules();
+  }, [installedSig, refreshModules]);
+
   const studio = useMemo(
     () => studioVersionInfo(studioVersion, studioSupport, studioFlow, daemon),
     [studioVersion, studioSupport, studioFlow, daemon],

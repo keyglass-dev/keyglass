@@ -374,3 +374,17 @@ it("Settings › About shows every version and no update channel", async () => {
   fireEvent.click(within(versions).getByRole("button", { name: "Updates →" }));
   expect(screen.getByRole("heading", { name: "Updates" })).toBeTruthy();
 });
+
+it("an update applied somewhere else (fluxctl, another window) stops being offered as soon as the module changes", async () => {
+  v2.modules = [installedModule("game-doom", "DOOM")];
+  v2.moduleUpdates = [moduleUpdate("game-doom", "DOOM", "1.1.0")];
+  renderApp(upToDateKeyboard());
+  expect(await sidebar().findByRole("button", { name: "Settings (1 update available)" })).toBeTruthy();
+
+  // Updated from the command line: the daemon's module list and its update check both change.
+  v2.modules = [installedModule("game-doom", "DOOM", "1.1.0")];
+  v2.moduleUpdates = [{ ...moduleUpdate("game-doom", "DOOM", "1.1.0"), current_version: "1.1.0", has_update: false }];
+  v2.modulesRev++;
+
+  expect(await sidebar().findByRole("button", { name: "Settings" }, { timeout: 8000 })).toBeTruthy();
+}, 15000);
