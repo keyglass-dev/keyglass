@@ -11,7 +11,8 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$REPO/.work/v2-keyboard-builds"
 TARGET="${1:-all}"
-VERSION="${KEYGLASS_V2_VERSION:-2.1.0}"
+# Defaults to the workspace version, so a local build is labelled like the release it becomes.
+VERSION="${KEYGLASS_V2_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/Cargo.toml" | head -1)}"
 mkdir -p "$OUT"
 
 build_firmware() {
