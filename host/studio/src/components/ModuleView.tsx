@@ -1,6 +1,7 @@
 import type React from "react";
 import { useEffect, useState } from "react";
 import { toDaemonError } from "../api/daemonError";
+import { installModuleUpdate, type PreparedModuleUpdate, prepareModuleUpdate, updateTitle } from "../api/moduleUpdate";
 import {
   type ActiveProfileState,
   type MediaLibraryFile,
@@ -10,6 +11,7 @@ import {
 } from "../api/v2Client";
 import { BindingImportPanel } from "./BindingImportPanel";
 import { KeyboardSurface, type SurfaceKeyGeom } from "./KeyboardSurface";
+import { ModuleDisclosureReview } from "./ModuleDisclosureReview";
 import { useNotify } from "./Notifications";
 import { ListSettingEditor } from "./settings/ListSettingEditor";
 import { SettingControl } from "./settings/SettingControl";
@@ -48,6 +50,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   const notify = useNotify();
   const [busyOp, setBusyOp] = useState<string | null>(null);
   const [availUpdate, setAvailUpdate] = useState<ModuleUpdateInfo | null>(null);
+  const [updateReview, setUpdateReview] = useState<PreparedModuleUpdate | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new manifest version means the module was just updated; check again.
   useEffect(() => {
@@ -194,24 +197,36 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
     notify({ kind: "success", title: `Reloaded ${mod.manifest.name}` });
   };
 
-  const handleUpdate = async () => {
-    setBusyOp("update");
+  // Same flow as Settings → Updates: inspect, review when what the module may do changes, then
+  // install exactly what was inspected.
+  const installUpdate = async (info: ModuleUpdateInfo, prepared: PreparedModuleUpdate) => {
+    const version = await installModuleUpdate(info.source, prepared);
+    setUpdateReview(null);
+    setAvailUpdate(null);
+    await onUpdated();
+    notify({ kind: "success", title: `Updated ${mod.manifest.name} to v${version}` });
+  };
 
+  const handleUpdate = async () => {
+    if (!availUpdate) return;
+    const info = availUpdate;
+    setBusyOp("update");
     try {
-      const check = await v2Client.updateModule(mod.id, false);
-      if (check.requires_acceptance) {
-        const ok = window.confirm(
-          `Update "${mod.manifest.name}" to v${check.preview.disclosure.version}? Review any permission changes before continuing.`,
-        );
-        if (!ok) {
-          setBusyOp(null);
-          return;
-        }
-        await v2Client.updateModule(mod.id, true);
-      }
-      await onUpdated();
-      setAvailUpdate(null);
-      notify({ kind: "success", title: `Updated ${mod.manifest.name}` });
+      const prepared = await prepareModuleUpdate(info);
+      if (prepared.kind === "review") setUpdateReview(prepared);
+      else await installUpdate(info, prepared);
+    } catch (err) {
+      notify({ kind: "error", title: `Couldn’t update ${mod.manifest.name}.`, detail: toDaemonError(err).message });
+    } finally {
+      setBusyOp(null);
+    }
+  };
+
+  const handleApproveUpdate = async () => {
+    if (!availUpdate || !updateReview) return;
+    setBusyOp("update");
+    try {
+      await installUpdate(availUpdate, updateReview);
     } catch (err) {
       notify({ kind: "error", title: `Couldn’t update ${mod.manifest.name}.`, detail: toDaemonError(err).message });
     } finally {
@@ -448,13 +463,23 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
       )}
 
       {/* Update Banner — ONLY shown when an actual upstream update exists! */}
-      {availUpdate?.has_update && !availUpdate.moved_to && (
+      {availUpdate?.has_update && !availUpdate.moved_to && updateReview && (
+        <ModuleDisclosureReview
+          title="Review Update"
+          disclosure={updateReview.preview.disclosure}
+          diff={updateReview.preview.update_diff}
+          changelog={availUpdate.changelog}
+          approveLabel="Approve & Update"
+          busy={busyOp === "update"}
+          onApprove={() => void handleApproveUpdate()}
+          onCancel={() => setUpdateReview(null)}
+        />
+      )}
+      {availUpdate?.has_update && !availUpdate.moved_to && !updateReview && (
         <div className="kg-calm-card kg-disclosure-box" style={{ marginTop: 0 }}>
           <div className="kg-calm-row">
             <div>
-              <strong>
-                Update Available: v{availUpdate.current_version} → v{availUpdate.available_version}
-              </strong>
+              <strong>{updateTitle(availUpdate)}</strong>
               <span className="kg-muted" style={{ fontSize: 11, marginLeft: 8 }}>
                 via {availUpdate.list_name || "Direct Source"}
               </span>
@@ -475,7 +500,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
               disabled={busyOp === "update"}
               onClick={() => void handleUpdate()}
             >
-              {busyOp === "update" ? "Updating…" : `Update to v${availUpdate.available_version}`}
+              {busyOp === "update" ? "Updating…" : "Update"}
             </button>
           </div>
         </div>

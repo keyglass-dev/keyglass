@@ -5,6 +5,7 @@
 import type React from "react";
 import { useState } from "react";
 import type { HostUpdateState } from "../api/hostUpdateFlow";
+import { updateNeedsReview } from "../api/moduleUpdate";
 import type { ModuleVersionRow } from "../api/updateCenter";
 import { COMPONENT_LABELS, type ComponentStatus } from "../api/updates";
 import { type InstallPreview, v2Client } from "../api/v2Client";
@@ -284,9 +285,7 @@ interface Review {
 
 /** Whether an update changes what the module may do, so the person reviews it first. */
 function needsReview(row: ModuleVersionRow, preview: InstallPreview): boolean {
-  const diff = preview.update_diff;
-  if (!diff) return true;
-  return diff.executable_or_host_changed || diff.channels_added.length > 0 || !!row.info?.host_changed;
+  return updateNeedsReview(preview, row.info?.host_changed);
 }
 
 const ModulesCard: React.FC<{
