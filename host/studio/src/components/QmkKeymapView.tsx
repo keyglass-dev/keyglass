@@ -43,6 +43,9 @@ interface QmkKeymapViewProps {
   bindActionId?: string | null;
 }
 
+/** Keymap changes are written to the keyboard itself, so there's nothing to sync afterwards. */
+const SAVED_ON_KEYBOARD = "Saved on the keyboard · nothing to sync";
+
 type EditorMode = "key" | "shortcut" | "hold_tap" | "tap_dance" | "layer" | "action" | "gamepad";
 
 const EDITOR_MODES: Array<[EditorMode, string]> = [
@@ -432,12 +435,13 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
           notify({
             kind: "info",
             title: `Undid: ${describeEntry(entry, describeCtx)}`,
+            detail: SAVED_ON_KEYBOARD,
             action: { label: "Redo", run: () => void redoRef.current?.({ expect: entry.id }) },
           });
         }
         onSynced?.();
       } catch (e) {
-        notify({ kind: "error", title: "Couldn’t undo.", detail: errorText(e) });
+        notify({ kind: "error", title: "Couldn’t undo; the keyboard wasn’t changed.", detail: errorText(e) });
       }
     },
     [undoStep, describeCtx, notify, onSynced],
@@ -451,12 +455,13 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
           notify({
             kind: "success",
             title: `Redid: ${describeEntry(entry, describeCtx)}`,
+            detail: SAVED_ON_KEYBOARD,
             action: { label: "Undo", run: () => void undoRef.current?.({ expect: entry.id }) },
           });
         }
         onSynced?.();
       } catch (e) {
-        notify({ kind: "error", title: "Couldn’t redo.", detail: errorText(e) });
+        notify({ kind: "error", title: "Couldn’t redo; the keyboard wasn’t changed.", detail: errorText(e) });
       }
     },
     [redoStep, describeCtx, notify, onSynced],
@@ -471,6 +476,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
       notify({
         kind: "success",
         title: describeEntry(entry, describeCtx),
+        detail: SAVED_ON_KEYBOARD,
         action: { label: "Undo", run: () => void undoRef.current({ expect: entry.id }) },
       }),
     [describeCtx, notify],
@@ -508,7 +514,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
         onSynced?.();
         return res;
       } catch (e) {
-        notify({ kind: "error", title: "Couldn’t change the keymap.", detail: errorText(e) });
+        notify({ kind: "error", title: "Not saved: the keyboard wasn’t changed.", detail: errorText(e) });
         throw e;
       }
     },

@@ -58,6 +58,8 @@ describe("undo", () => {
     await waitFor(() => expect(kb.keymap[0][2][2]).toBe(DOOM));
 
     const done = await toast("W on macOS → Play / Exit DOOM");
+    // Keymap changes live on the keyboard, so the person is told there's nothing to sync.
+    expect(done.textContent).toContain("Saved on the keyboard · nothing to sync");
     fireEvent.click(within(done).getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(kb.keymap[0][2][2]).toBe(MT_CTRL_W));
     expect(await toast("Undid: W on macOS → Play / Exit DOOM")).toBeTruthy();
@@ -122,7 +124,7 @@ describe("changes from elsewhere", () => {
     daemon.edit({ changes: [{ kind: "key", layer: 0, row: 2, col: 3, keycode: 0x04 }], source: "fluxctl" });
     await waitFor(() => expect(within(keyButton(E_KEY)).getByText("A")).toBeTruthy());
     fireEvent.click(within(done).getByRole("button", { name: "Undo" }));
-    const refused = await toast("Couldn’t undo.");
+    const refused = await toast("Couldn’t undo; the keyboard wasn’t changed.");
     expect(within(refused).getByText(/no longer the latest/)).toBeTruthy();
     expect(kb.keymap[0][2][2]).toBe(DOOM);
   });
@@ -135,7 +137,7 @@ describe("failures", () => {
     fireEvent.click(screen.getByRole("tab", { name: /L1 · / }));
     daemon.writesBeforeFailure = 2;
     fireEvent.click(await screen.findByRole("button", { name: /Fill L1 Plain QWERTY/ }));
-    const failed = await toast("Couldn’t change the keymap.");
+    const failed = await toast("Not saved: the keyboard wasn’t changed.");
     expect(within(failed).getByText(/Made 2 of 27 changes; Key L1 R2 C3: Vial HID write failed/)).toBeTruthy();
     expect(kb.keymap[1][2].slice(1, 4)).toEqual([0x14, 0x1a, 1]);
     // Reread from the keyboard: the two written keys show, the rest stay transparent.
