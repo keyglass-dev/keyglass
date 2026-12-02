@@ -75,6 +75,9 @@ cat > "$APP_STAGE/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+# Label the bundle with the workspace version, so About and the updater see the build it is.
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/Cargo.toml" | head -1)"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $VERSION" "$APP_STAGE/Contents/Info.plist"
 
 cp "$REPO/target/release/keyglass-studio" "$APP_STAGE/Contents/MacOS/keyglass-studio"
 cp "$REPO/target/release/keyglassd"       "$APP_STAGE/Contents/MacOS/keyglassd"
