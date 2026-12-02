@@ -1,5 +1,6 @@
 import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ComboEntry, errorText, type KeymapChange, type KeymapEntry, type StepOptions } from "../api/keymapApi";
 import { type ProfileEntry, v2Client } from "../api/v2Client";
 import {
   type ActionSlotInfo,
@@ -9,21 +10,26 @@ import {
   isLayerTap,
   KC_TRNS,
   layerOpOf,
-  MATRIX_COLS,
-  MATRIX_ROWS,
   type TapDanceEntry,
   tapDanceIndex,
-  vialReadAllLayers,
-  vialSetKeycode,
 } from "../api/vialProtocol";
+import { type ExternalChange, useKeymap } from "../hooks/useKeymap";
 import { KeyboardSurface, type SurfaceKeyGeom } from "./KeyboardSurface";
 import { ActionPicker, type PickerCategory } from "./keymap/ActionPicker";
+import { ComboEditor } from "./keymap/ComboEditor";
+import {
+  actionWords,
+  comboWords,
+  type DescribeContext,
+  describeEntry,
+  keyName,
+  sourceWords,
+} from "./keymap/describeKeymap";
 import { fallThrough, useLiveLayer } from "./keymap/liveLayer";
-import { TapDanceEditor } from "./keymap/TapDanceEditor";
+import { TapDanceEditor, type TapDancesState, type TapDanceWrite } from "./keymap/TapDanceEditor";
 import { TapHoldEditor } from "./keymap/TapHoldEditor";
 import { TappingSettingsPanel } from "./keymap/TappingSettingsPanel";
 import { QSID_TAPPING_TERM, tapHoldBehaviorFor, useTappingSettings } from "./keymap/tappingSettings";
-import { useTapDances } from "./keymap/useTapDances";
 import { useNotify } from "./Notifications";
 
 interface QmkKeymapViewProps {
@@ -106,8 +112,6 @@ const PLAIN_QWERTY_LETTERS: Array<[number, number, number]> = [
 
 export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, onSynced, onOpenProfile }) => {
   const [connected, setConnected] = useState<boolean | null>(null);
-  const [layerCount, setLayerCount] = useState<number>(8);
-  const [keymaps, setKeymaps] = useState<number[][][]>([]);
   const [activeLayer, setActiveLayer] = useState<number>(0);
   const [selectedKey, setSelectedKey] = useState<number>(initialKey ?? 33); // Key W default
   const [editorMode, setEditorMode] = useState<EditorMode>("key");
@@ -131,10 +135,24 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
   const notify = useNotify();
   const [syncingActions, setSyncingActions] = useState(false);
   const [showTapping, setShowTapping] = useState(false);
+  const [showCombos, setShowCombos] = useState(false);
   const [tapDanceFocus, setTapDanceFocus] = useState<number | null>(null);
 
   const tapping = useTappingSettings(connected);
-  const tapDances = useTapDances(connected);
+  // Changes made elsewhere are announced once this view knows how to describe them (below).
+  const externalRef = useRef<((change: ExternalChange) => void) | null>(null);
+  const onExternal = useCallback((change: ExternalChange) => externalRef.current?.(change), []);
+  const keymap = useKeymap(connected, onExternal);
+  const keymaps = keymap.model.layers;
+  const layerCount = keymap.model.layerCount;
+  const tapDanceState: TapDancesState = useMemo(
+    () => ({
+      status: keymap.model.status === "ready" ? "ready" : keymap.model.status === "error" ? "error" : "loading",
+      entries: keymap.model.tapDances,
+      error: keymap.model.error,
+    }),
+    [keymap.model.status, keymap.model.tapDances, keymap.model.error],
+  );
   const live = useLiveLayer();
   // Open on the layer the keyboard is using, until the person picks a layer themselves.
   const layerChosenByUser = useRef(false);
@@ -276,20 +294,12 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
     }
     setFillingQwerty(true);
     try {
-      for (const [r, c, kc] of PLAIN_QWERTY_LETTERS) {
-        await vialSetKeycode(activeLayer, r, c, kc);
-      }
-      setKeymaps((prev) => {
-        const next = prev.map((lyr) => lyr.map((row) => [...row]));
-        for (const [r, c, kc] of PLAIN_QWERTY_LETTERS) {
-          if (next[activeLayer]?.[r]) next[activeLayer][r][c] = kc;
-        }
-        return next;
-      });
-      notify({ kind: "success", title: `Filled Layer ${activeLayer} with QWERTY letters.` });
-      onSynced?.();
+      await applyChanges(
+        PLAIN_QWERTY_LETTERS.map(([row, col, keycode]) => ({ kind: "key", layer: activeLayer, row, col, keycode })),
+        `Plain QWERTY letters on ${layerDisplayName(activeLayer)}`,
+      );
     } catch {
-      notify({ kind: "error", title: "Couldn’t finish filling the layer with QWERTY keys." });
+      // applyChanges said what went wrong.
     } finally {
       setFillingQwerty(false);
     }
@@ -329,15 +339,17 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
     try {
       const st = await v2Client.vialStatus();
       setConnected(st.connected);
-      if (!st.connected) return;
-      const res = await vialReadAllLayers(MATRIX_ROWS, MATRIX_COLS);
-      setLayerCount(res.layerCount);
-      setKeymaps(res.keymaps);
     } catch {
       setConnected(false);
-      notify({ kind: "error", title: "Couldn’t read the keyboard layout." });
+      notify({ kind: "error", title: "Couldn’t reach the keyboard." });
     }
   }, [notify]);
+
+  useEffect(() => {
+    if (keymap.model.status === "error") {
+      notify({ kind: "error", title: "Couldn’t read the keyboard layout.", detail: keymap.model.error });
+    }
+  }, [keymap.model.status, keymap.model.error, notify]);
 
   useEffect(() => {
     void loadActions();
@@ -351,7 +363,16 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
     return keymaps[activeLayer]?.[selGeom.row]?.[selGeom.col] ?? 0;
   }, [keymaps, activeLayer, selGeom]);
 
-  const decodeCtx = useMemo(() => ({ tapDances: tapDances.state.entries }), [tapDances.state.entries]);
+  const decodeCtx = useMemo(() => ({ tapDances: keymap.model.tapDances }), [keymap.model.tapDances]);
+  const describeCtx: DescribeContext = useMemo(
+    () => ({
+      actionsBySlot,
+      tapDances: keymap.model.tapDances,
+      layerName: layerDisplayName,
+      keyIndexAt: (row, col) => keys.find((k) => k.row === row && k.col === col)?.index,
+    }),
+    [actionsBySlot, keymap.model.tapDances, layerDisplayName, keys],
+  );
 
   const currentDecoded = useMemo(
     () => decodeQmkKeycode(currentKeycode, actionsBySlot, decodeCtx),
@@ -369,30 +390,122 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
     const at = `${activeLayer}:${selectedKey}`;
     if (autoModeFor.current === at) return;
     autoModeFor.current = at;
-    setEditorMode(modeForKeycode(currentKeycode, tapDances.state.entries));
+    setEditorMode(modeForKeycode(currentKeycode, keymap.model.tapDances));
     setTapDanceFocus(null);
-  }, [activeLayer, selectedKey, keymaps.length, currentKeycode, tapDances.state.entries]);
+  }, [activeLayer, selectedKey, keymaps.length, currentKeycode, keymap.model.tapDances]);
 
-  /** Writes a keycode to a key on the layer being edited; throws when the keyboard can't take it. */
-  const writeKeycode = useCallback(
-    async (kc: number, targetGeom: SurfaceKeyGeom, labelHint?: string) => {
-      if (!connected) throw new Error("Connect your keyboard via USB to write live QMK bindings.");
-      await vialSetKeycode(activeLayer, targetGeom.row, targetGeom.col, kc);
-      setKeymaps((prev) => {
-        const next = prev.map((lyr) => lyr.map((row) => [...row]));
-        if (next[activeLayer]?.[targetGeom.row]) {
-          next[activeLayer][targetGeom.row][targetGeom.col] = kc;
+  // One place says what happened to the keymap, whoever changed it, with the way back.
+  const { undo: undoStep, redo: redoStep } = keymap;
+  const doUndo = useCallback(
+    async (opts?: StepOptions) => {
+      try {
+        const res = await undoStep(opts);
+        if (res.entry) {
+          const entry = res.entry;
+          notify({
+            kind: "info",
+            title: `Undid: ${describeEntry(entry, describeCtx)}`,
+            action: { label: "Redo", run: () => void redoRef.current?.({ expect: entry.id }) },
+          });
         }
-        return next;
-      });
-      const dec = decodeQmkKeycode(kc, actionsBySlot, decodeCtx);
+        onSynced?.();
+      } catch (e) {
+        notify({ kind: "error", title: "Couldn’t undo.", detail: errorText(e) });
+      }
+    },
+    [undoStep, describeCtx, notify, onSynced],
+  );
+  const doRedo = useCallback(
+    async (opts?: StepOptions) => {
+      try {
+        const res = await redoStep(opts);
+        if (res.entry) {
+          const entry = res.entry;
+          notify({
+            kind: "success",
+            title: `Redid: ${describeEntry(entry, describeCtx)}`,
+            action: { label: "Undo", run: () => void undoRef.current?.({ expect: entry.id }) },
+          });
+        }
+        onSynced?.();
+      } catch (e) {
+        notify({ kind: "error", title: "Couldn’t redo.", detail: errorText(e) });
+      }
+    },
+    [redoStep, describeCtx, notify, onSynced],
+  );
+  const undoRef = useRef(doUndo);
+  undoRef.current = doUndo;
+  const redoRef = useRef(doRedo);
+  redoRef.current = doRedo;
+
+  const announceEdit = useCallback(
+    (entry: KeymapEntry) =>
       notify({
         kind: "success",
-        title: `Set key ${targetGeom.index} on ${layerDisplayName(activeLayer)} to ${labelHint || dec.label}.`,
+        title: describeEntry(entry, describeCtx),
+        action: { label: "Undo", run: () => void undoRef.current({ expect: entry.id }) },
+      }),
+    [describeCtx, notify],
+  );
+
+  externalRef.current = ({ op, entry }: ExternalChange) => {
+    if (!entry) return;
+    const what = describeEntry(entry, describeCtx);
+    const from = `From ${sourceWords(entry.source)}`;
+    if (op === "undo") {
+      notify({
+        kind: "info",
+        title: `Undid: ${what}`,
+        detail: from,
+        action: { label: "Redo", run: () => void redoRef.current({ expect: entry.id }) },
       });
-      onSynced?.();
+    } else {
+      notify({
+        kind: "info",
+        title: op === "redo" ? `Redid: ${what}` : what,
+        detail: from,
+        action: { label: "Undo", run: () => void undoRef.current({ expect: entry.id }) },
+      });
+    }
+  };
+
+  /** Applies `changes` as one undoable step and says what changed; rethrows after saying why it failed. */
+  const { apply: applyStep } = keymap;
+  const applyChanges = useCallback(
+    async (changes: KeymapChange[], label?: string) => {
+      try {
+        const res = await applyStep(changes, label);
+        if (res.entry) announceEdit(res.entry);
+        else notify({ kind: "info", title: "Already set on the keyboard; nothing changed." });
+        onSynced?.();
+        return res;
+      } catch (e) {
+        notify({ kind: "error", title: "Couldn’t change the keymap.", detail: errorText(e) });
+        throw e;
+      }
     },
-    [connected, activeLayer, actionsBySlot, decodeCtx, layerDisplayName, onSynced, notify],
+    [applyStep, announceEdit, notify, onSynced],
+  );
+
+  /** Writes a keycode to a key on the layer being edited (with a tap dance it uses, in the same step). */
+  const writeKeycode = useCallback(
+    async (kc: number, targetGeom: SurfaceKeyGeom, labelHint?: string, withDance?: TapDanceWrite) => {
+      if (!connected) {
+        notify({ kind: "warning", title: "Connect your keyboard to change its keys." });
+        throw new Error("The keyboard isn't connected.");
+      }
+      const { row, col } = targetGeom;
+      const before = keymaps[activeLayer]?.[row]?.[col] ?? 0;
+      const changes: KeymapChange[] = [];
+      if (withDance) changes.push({ kind: "tap_dance", index: withDance.index, ...withDance.entry });
+      changes.push({ kind: "key", layer: activeLayer, row, col, keycode: kc });
+      const label = `${keyName(row, col, before, describeCtx)} on ${layerDisplayName(activeLayer)} → ${
+        labelHint ?? actionWords(kc, describeCtx)
+      }`;
+      await applyChanges(changes, label);
+    },
+    [connected, activeLayer, keymaps, describeCtx, layerDisplayName, applyChanges, notify],
   );
 
   const assignKeycode = useCallback(
@@ -405,23 +518,54 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
       try {
         await writeKeycode(kc, targetGeom, labelHint);
       } catch {
-        notify({
-          kind: "error",
-          title: "Couldn’t save this key binding. Check the keyboard connection and try again.",
-        });
+        // writeKeycode said what went wrong.
       }
     },
-    [keys, selGeom, writeKeycode, notify],
+    [keys, selGeom, writeKeycode],
   );
 
-  /** For the tap/hold and tap-dance editors, which report failures themselves. */
+  /** For the tap/hold and tap-dance editors, which also show failures themselves. */
   const assignToSelected = useCallback(
-    async (kc: number, labelHint?: string) => {
+    async (kc: number, labelHint?: string, withDance?: TapDanceWrite) => {
       if (!selGeom) throw new Error("Select a key first.");
-      await writeKeycode(kc, selGeom, labelHint);
+      await writeKeycode(kc, selGeom, labelHint, withDance);
     },
     [selGeom, writeKeycode],
   );
+
+  const saveTapDance = useCallback(
+    (index: number, entry: TapDanceEntry) =>
+      applyChanges([{ kind: "tap_dance", index, ...entry }], `Tap dance ${index}`),
+    [applyChanges],
+  );
+
+  const saveCombo = useCallback(
+    (combo: ComboEntry) => applyChanges([{ kind: "combo", ...combo }], `Combo ${comboWords(combo, describeCtx)}`),
+    [applyChanges, describeCtx],
+  );
+
+  // Cmd+Z / Cmd+Shift+Z (Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y elsewhere) undo and redo keymap changes.
+  // Text fields keep their own undo.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (capturing || !(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      const isUndo = k === "z" && !e.shiftKey;
+      const isRedo = (k === "z" && e.shiftKey) || (k === "y" && e.ctrlKey && !e.shiftKey);
+      if (!isUndo && !isRedo) return;
+      const t = e.target as HTMLElement | null;
+      const typing =
+        t != null &&
+        (t.isContentEditable ||
+          t.tagName === "TEXTAREA" ||
+          (t.tagName === "INPUT" && !["checkbox", "radio", "range", "button"].includes((t as HTMLInputElement).type)));
+      if (typing) return;
+      e.preventDefault();
+      void (isUndo ? undoRef.current() : redoRef.current());
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [capturing]);
 
   const makeDragProps = (kc: number, label: string) => ({
     draggable: true,
@@ -492,15 +636,30 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
     const op = layerOpOf(currentKeycode);
     if (op) return op.layer;
     const td = tapDanceIndex(currentKeycode);
-    const holdOp = td != null ? layerOpOf(tapDances.state.entries[td]?.on_hold ?? 0) : null;
+    const holdOp = td != null ? layerOpOf(keymap.model.tapDances[td]?.on_hold ?? 0) : null;
     return holdOp ? holdOp.layer : null;
-  }, [currentKeycode, tapDances.state.entries]);
+  }, [currentKeycode, keymap.model.tapDances]);
 
   const reloadEverything = () => {
     void loadFromKeyboard();
-    void tapDances.reload();
+    if (connected) void keymap.reload();
     void tapping.reload();
   };
+
+  /** Combo descriptions by the key binding they match, for the key faces' titles. */
+  const combosByKeycode = useMemo(() => {
+    const map = new Map<number, string[]>();
+    for (const c of keymap.model.combos) {
+      if (c.keys.length === 0) continue;
+      for (const k of c.keys) map.set(k, [...(map.get(k) ?? []), comboWords(c, describeCtx)]);
+    }
+    return map;
+  }, [keymap.model.combos, describeCtx]);
+  const comboNote = (kc: number) => {
+    const list = combosByKeycode.get(kc);
+    return list ? ` · Combo: ${list.join("; ")}` : "";
+  };
+  const history = keymap.model.history;
 
   const shownLayers = Math.max(1, layerCount);
   const layerIds = Array.from({ length: shownLayers }, (_, i) => i);
@@ -508,7 +667,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
   const behavior = tapHoldBehaviorFor(
     currentKeycode,
     tapping.state,
-    tdIndex != null ? tapDances.state.entries[tdIndex]?.tapping_term_ms : undefined,
+    tdIndex != null ? keymap.model.tapDances[tdIndex]?.tapping_term_ms : undefined,
   );
   const currentFallThrough =
     currentKeycode === KC_TRNS && selGeom
@@ -528,6 +687,29 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
           </span>
         </div>
         <div className="kg-header-actions">
+          {keymap.busy && (
+            <span className="kg-muted" role="status">
+              {keymap.busy}
+            </span>
+          )}
+          <button
+            type="button"
+            className="kg-btn-ghost"
+            disabled={!history?.can_undo || keymap.busy != null}
+            title={history?.undo ? `Undo ${describeEntry(history.undo, describeCtx)} (⌘Z)` : "Nothing to undo"}
+            onClick={() => void doUndo()}
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            className="kg-btn-ghost"
+            disabled={!history?.can_redo || keymap.busy != null}
+            title={history?.redo ? `Redo ${describeEntry(history.redo, describeCtx)} (⇧⌘Z)` : "Nothing to redo"}
+            onClick={() => void doRedo()}
+          >
+            Redo
+          </button>
           <button
             type="button"
             className="kg-btn-ghost"
@@ -543,6 +725,14 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
             onClick={() => setShowTapping((v) => !v)}
           >
             Tap &amp; Hold Settings
+          </button>
+          <button
+            type="button"
+            className={showCombos ? "kg-btn-primary" : "kg-btn-ghost"}
+            aria-expanded={showCombos}
+            onClick={() => setShowCombos((v) => !v)}
+          >
+            Combos
           </button>
           <button type="button" className="kg-btn-ghost" onClick={reloadEverything}>
             Reload from Keyboard
@@ -848,7 +1038,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
                 sub: `▽ L${ft.layer}`,
                 color: "#64748b",
                 muted: true,
-                title: `Key ${k.index} (R${k.row} C${k.col}) · Transparent — falls through to L${ft.layer}: ${below.detail ?? below.label} (${hex})`,
+                title: `Key ${k.index} (R${k.row} C${k.col}) · Transparent — falls through to L${ft.layer}: ${below.detail ?? below.label} (${hex})${comboNote(ft.keycode)}`,
               };
             }
             const dec = decodeQmkKeycode(kc, actionsBySlot, decodeCtx);
@@ -865,7 +1055,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
                     : dec.kind === "layer" || dec.kind === "hold_tap"
                       ? "#a78bfa"
                       : undefined,
-              title: `Key ${k.index} (R${k.row} C${k.col}) · ${dec.detail ?? dec.label} (${hex}) — Double-click to quick-bind`,
+              title: `Key ${k.index} (R${k.row} C${k.col}) · ${dec.detail ?? dec.label} (${hex})${comboNote(kc)} — Double-click to quick-bind`,
             };
           }}
         />
@@ -874,6 +1064,28 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
       {showTapping && (
         <div className="kg-calm-card" style={{ padding: "14px 18px" }}>
           <TappingSettingsPanel state={tapping.state} onSet={tapping.set} onReload={() => void tapping.reload()} />
+        </div>
+      )}
+
+      {showCombos && (
+        <div className="kg-calm-card" style={{ padding: "14px 18px" }}>
+          <ComboEditor
+            combos={keymap.model.combos}
+            selected={
+              selGeom && keymap.model.status === "ready"
+                ? {
+                    name: keyName(selGeom.row, selGeom.col, currentFallThrough?.keycode ?? currentKeycode, describeCtx),
+                    keycode: currentFallThrough?.keycode ?? currentKeycode,
+                  }
+                : null
+            }
+            actionsBySlot={actionsBySlot}
+            describe={describeCtx}
+            layerCount={shownLayers}
+            layerName={layerDisplayName}
+            busy={keymap.busy != null}
+            onSave={saveCombo}
+          />
         </div>
       )}
 
@@ -1011,13 +1223,12 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
               keycode={currentKeycode}
               here={{ layer: activeLayer, row: selGeom.row, col: selGeom.col }}
               keymaps={keymaps}
-              tapDances={tapDances.state.status === "ready" ? tapDances.state.entries : null}
+              tapDances={tapDanceState.status === "ready" ? tapDanceState.entries : null}
               tapping={tapping.state}
               actionsBySlot={actionsBySlot}
               layerCount={shownLayers}
               layerName={layerDisplayName}
               onAssign={assignToSelected}
-              onSaveTapDance={tapDances.save}
               onOpenTapDance={(i) => {
                 setTapDanceFocus(i);
                 setEditorMode("tap_dance");
@@ -1028,7 +1239,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
 
           {editorMode === "tap_dance" && (
             <TapDanceEditor
-              tapDances={tapDances.state}
+              tapDances={tapDanceState}
               currentKeycode={currentKeycode}
               keyName={`Key ${selectedKey}`}
               keymaps={keymaps}
@@ -1037,9 +1248,9 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({ keys, initialKey, 
               layerName={layerDisplayName}
               defaultTermMs={tapping.state.values[QSID_TAPPING_TERM]}
               focusIndex={tapDanceFocus}
-              onSave={tapDances.save}
+              onSave={saveTapDance}
               onAssign={assignToSelected}
-              onReload={() => void tapDances.reload()}
+              onReload={() => void keymap.reload()}
             />
           )}
         </div>

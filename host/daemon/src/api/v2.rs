@@ -5,6 +5,7 @@
 //! presets, synthetic input simulation, and live GPU compositor previews (`keyglass-compositor`).
 
 mod adopt;
+mod keymap;
 mod setup_status;
 mod sync_origin;
 
@@ -277,6 +278,8 @@ pub struct V2State {
     compositor: Mutex<Option<Compositor>>,
     geometry: KeyboardGeometry,
     pub(super) tap_dance_revision: AtomicU64,
+    /// The one owner of keymap edits and their undo history (`/v2/keymap*`).
+    pub(super) keymap: keymap::Keymap,
     pub vial_actions: Mutex<ModuleActionsMap>,
     vial_actions_path: PathBuf,
     staged_installs: Mutex<BTreeMap<String, StagedInstallTicket>>,
@@ -663,6 +666,7 @@ impl V2State {
             compositor: Mutex::new(None),
             geometry,
             tap_dance_revision: AtomicU64::new(0),
+            keymap: keymap::Keymap::load(base.join("v2/keymap_journal.json")),
             vial_actions: Mutex::new(vial_actions),
             vial_actions_path,
             staged_installs: Mutex::new(BTreeMap::new()),
@@ -1937,12 +1941,10 @@ impl V2State {
         device: &dyn crate::api::state::DeviceSink,
         cmd: &[u8; VIAL_RAW_EPSIZE],
     ) -> Result<[u8; VIAL_RAW_EPSIZE], String> {
-        let reply = device.vial_xfer(cmd);
-        if cmd.starts_with(&[0xFE, 0x0D, 0x02]) {
-            // Re-read the firmware, not the request: Vial can alter or reject a keycode.
-            self.tap_dance_revision.fetch_add(1, Ordering::Release);
+        if let Some(refusal) = keymap::raw_write_refusal(cmd) {
+            return Err(refusal);
         }
-        reply
+        device.vial_xfer(cmd)
     }
 
     pub fn sync_all(&self) {
@@ -5903,6 +5905,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v2/keyboard/upload-media", post(keyboard_upload_media))
         .route("/v2/keyboard/sideload", post(keyboard_sideload))
         .route("/v2/keyboard/flash-uf2", post(keyboard_flash_uf2))
+        .merge(keymap::routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             v2_auth_middleware,
@@ -5970,6 +5973,7 @@ mod sync_tests {
         fn vial_xfer(&self, cmd: &[u8; 32]) -> Result<[u8; 32], String> {
             let mut reply = [0; 32];
             match cmd[..4] {
+                [0x11, _, _, _] => reply[..2].copy_from_slice(&[0x11, 1]),
                 [0xfe, 13, 0, _] => reply[0] = 1,
                 [0xfe, 13, 1, 0] => reply[1..11].copy_from_slice(&*self.dance.lock().unwrap()),
                 [0xfe, 13, 2, 0] => self.dance.lock().unwrap().copy_from_slice(&cmd[4..14]),
@@ -6049,11 +6053,19 @@ mod sync_tests {
         assert_eq!(snapshot()["count"], 1);
         assert_eq!(snapshot()["entries"][0]["on_hold"], 0);
 
-        let mut set = [0; 32];
-        set[..14].copy_from_slice(&[
-            0xfe, 13, 2, 0, 0x14, 0x7e, 0x64, 0x52, 0x2c, 0, 0x29, 0, 0xfa, 0,
-        ]);
-        v2.vial_passthrough(&kb, &set).unwrap();
+        let dance = keymap::Change::TapDance {
+            index: 0,
+            on_tap: 0x7e14,
+            on_hold: 0x5264,
+            on_double_tap: 44,
+            on_tap_hold: 41,
+            tapping_term_ms: 250,
+        };
+        let edit = keymap::EditRequest {
+            changes: vec![dance],
+            ..Default::default()
+        };
+        keymap::edit(&v2, &kb, edit).unwrap();
         tick();
         assert_eq!(
             snapshot(),

@@ -484,7 +484,9 @@ pub async fn v2_request(
     if m == reqwest::Method::GET {
         st.get_api(&path).await
     } else {
+        // A keymap import, or undoing one, writes and reads back every key it changes.
         let timeout = if (path.starts_with("/v2/modules/") && path.ends_with("/binding-layout"))
+            || path.starts_with("/v2/keymap/")
             || matches!(
                 path.as_str(),
                 "/v2/keyboard/adopt"

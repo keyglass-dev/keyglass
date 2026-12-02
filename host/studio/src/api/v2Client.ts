@@ -450,7 +450,7 @@ export interface KeyboardSetupOrigin {
   in_sync?: boolean | null;
 }
 
-async function v2Call<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function v2Call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   if (isTauri) {
     return invoke<T>("v2_request", { method, path, body: body ?? null });

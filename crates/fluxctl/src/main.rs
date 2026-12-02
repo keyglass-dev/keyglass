@@ -6,7 +6,7 @@
 //! inspects logs, or streams bus events. When offline (or with `--offline`), it works directly
 //! against local files and the headless `wgpu` GPU compositor.
 
-mod vial_setup;
+mod keymap;
 
 use base64::Engine;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -123,6 +123,13 @@ enum Commands {
     Keys {
         #[command(subcommand)]
         cmd: KeysCmd,
+    },
+
+    /// Keymap history (undo, redo, history), combos, tap dances and multi-key edits. Changes are
+    /// verified on the keyboard and shared with Studio's history.
+    Keymap {
+        #[command(subcommand)]
+        cmd: keymap::KeymapCmd,
     },
 }
 
@@ -246,20 +253,22 @@ enum VialCmd {
     Actions,
     /// Rebuild dynamic vial.json + module_actions.json and upload to RP2040 + keyboard SoC.
     Sync,
-    /// Read the 16-bit QMK keycode at (layer, row, col) directly from live Vial EEPROM.
+    /// Read the 16-bit QMK keycode at (layer, row, col) from the keyboard.
     Get { layer: u8, row: u8, col: u8 },
-    /// Write a 16-bit QMK keycode (hex `0x2209` or decimal) at (layer, row, col) and verify readback.
+    /// Write a 16-bit QMK keycode (hex `0x2209` or decimal) at (layer, row, col), verified by
+    /// readback and undoable (`fluxctl keymap undo`, or Undo in Studio).
     Set {
         layer: u8,
         row: u8,
         col: u8,
         keycode: String,
     },
-    /// Dump all 6x16 keycodes for a layer from live Vial EEPROM.
+    /// Dump all 6x16 keycodes for a layer from the keyboard.
     Layer { layer: u8 },
-    /// Export all keymap layers and tap dances reported by the connected firmware to JSON.
+    /// Export every keymap layer, tap dance and combo the keyboard has to JSON.
     Export { path: PathBuf },
-    /// Import saved layers and tap dances; entries not in the file are left alone.
+    /// Import saved layers, tap dances and combos as one undoable change; entries not in the file
+    /// are left alone.
     Import { path: PathBuf },
 }
 
@@ -885,6 +894,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Commands::Keyboard { cmd } => handle_keyboard(&cli, cmd),
         Commands::Vial { cmd } => handle_vial(&cli, cmd),
         Commands::Keys { cmd } => handle_keys(&cli, cmd),
+        Commands::Keymap { cmd } => keymap::handle(&cli, cmd),
     }
 }
 
@@ -1000,13 +1010,15 @@ fn handle_vial(cli: &Cli, cmd: &VialCmd) -> Result<(), String> {
             Ok(())
         }
         VialCmd::Get { layer, row, col } => {
-            let mut req = [0u8; 32];
-            req[0] = 0x04;
-            req[1] = *layer;
-            req[2] = *row;
-            req[3] = *col;
-            let r = vial_xfer(&base, &req)?;
-            let kc = ((r[4] as u16) << 8) | (r[5] as u16);
+            let snap = keymap::snapshot(cli)?;
+            let kc = snap["layers"][*layer as usize][*row as usize][*col as usize]
+                .as_u64()
+                .ok_or_else(|| {
+                    format!(
+                        "L{layer} ({row},{col}) isn't on this keyboard ({} layers of 6x16)",
+                        snap["layer_count"]
+                    )
+                })?;
             let val = json!({
                 "layer": layer,
                 "row": row,
@@ -1028,61 +1040,34 @@ fn handle_vial(cli: &Cli, cmd: &VialCmd) -> Result<(), String> {
             keycode,
         } => {
             let kc = parse_u16_keycode(keycode)?;
-            let mut set_req = [0u8; 32];
-            set_req[0] = 0x05;
-            set_req[1] = *layer;
-            set_req[2] = *row;
-            set_req[3] = *col;
-            set_req[4] = (kc >> 8) as u8;
-            set_req[5] = (kc & 0xFF) as u8;
-            let _ = vial_xfer(&base, &set_req)?;
-
-            let mut get_req = [0u8; 32];
-            get_req[0] = 0x04;
-            get_req[1] = *layer;
-            get_req[2] = *row;
-            get_req[3] = *col;
-            let r = vial_xfer(&base, &get_req)?;
-            let got = ((r[4] as u16) << 8) | (r[5] as u16);
-            if got != kc {
-                return Err(format!(
-                    "Readback mismatch at L{layer} ({row},{col}): wrote 0x{kc:04X}, got 0x{got:04X}"
-                ));
-            }
-            let val = json!({
-                "ok": true,
-                "layer": layer,
-                "row": row,
-                "col": col,
-                "keycode": got,
-                "hex": format!("0x{got:04X}"),
-            });
-            print_out(
-                cli.json,
-                &val,
-                &format!("Set L{layer} ({row},{col}) = 0x{got:04X} (verified)"),
-            );
+            keymap::apply(
+                cli,
+                json!([{ "kind": "key", "layer": layer, "row": row, "col": col, "keycode": kc }]),
+                format!("Set L{layer} ({row},{col}) to 0x{kc:04X}"),
+            )?;
             Ok(())
         }
         VialCmd::Layer { layer } => {
+            let snap = keymap::snapshot(cli)?;
+            let grid = snap["layers"][*layer as usize]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| format!("The keyboard has {} layers", snap["layer_count"]))?;
             let mut rows = Vec::new();
             let mut lines = vec![format!("Layer {layer} (6x16 QMK keycodes):")];
-            for row in 0..6u8 {
-                let mut cols = Vec::new();
-                let mut row_str = format!("  R{row}:");
-                for col in 0..16u8 {
-                    let mut req = [0u8; 32];
-                    req[0] = 0x04;
-                    req[1] = *layer;
-                    req[2] = row;
-                    req[3] = col;
-                    let r = vial_xfer(&base, &req)?;
-                    let kc = ((r[4] as u16) << 8) | (r[5] as u16);
-                    cols.push(format!("0x{kc:04X}"));
-                    row_str.push_str(&format!(" {kc:04X}"));
-                }
-                rows.push(cols);
-                lines.push(row_str);
+            for (r, row) in grid.iter().enumerate() {
+                let codes: Vec<u64> = row
+                    .as_array()
+                    .map(|c| c.iter().filter_map(Value::as_u64).collect())
+                    .unwrap_or_default();
+                rows.push(
+                    codes
+                        .iter()
+                        .map(|kc| format!("0x{kc:04X}"))
+                        .collect::<Vec<_>>(),
+                );
+                let cells: Vec<String> = codes.iter().map(|kc| format!("{kc:04X}")).collect();
+                lines.push(format!("  R{r}: {}", cells.join(" ")));
             }
             print_out(
                 cli.json,
@@ -1091,42 +1076,8 @@ fn handle_vial(cli: &Cli, cmd: &VialCmd) -> Result<(), String> {
             );
             Ok(())
         }
-        VialCmd::Export { path } => {
-            let setup = vial_setup::export(|cmd| vial_xfer(&base, cmd))?;
-            let layers = setup.layers.len();
-            let tap_dances = setup.tap_dances.len();
-            if let Some(parent) = path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-            }
-            let text = serde_json::to_string_pretty(&setup).map_err(|e| e.to_string())?;
-            std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
-            print_out(
-                cli.json,
-                &json!({ "ok": true, "path": path, "layers": layers, "tap_dances": tap_dances }),
-                &format!(
-                    "Exported {layers} layers + {tap_dances} tap dances -> {}",
-                    path.display()
-                ),
-            );
-            Ok(())
-        }
-        VialCmd::Import { path } => {
-            let text = std::fs::read_to_string(path)
-                .map_err(|e| format!("read {}: {e}", path.display()))?;
-            let setup: vial_setup::Setup = serde_json::from_str(&text)
-                .map_err(|e| format!("parse {}: {e}", path.display()))?;
-            let layers = setup.layers.len();
-            let (written_keys, written_tds) =
-                vial_setup::import(&setup, |cmd| vial_xfer(&base, cmd))?;
-            print_out(
-                cli.json,
-                &json!({ "ok": true, "path": path, "layers": layers, "updated_keys": written_keys, "tap_dances": written_tds }),
-                &format!("Imported {layers} layers from {} ({written_keys} keycodes and {written_tds} tap dances updated)", path.display()),
-            );
-            Ok(())
-        }
+        VialCmd::Export { path } => keymap::export(cli, path),
+        VialCmd::Import { path } => keymap::import(cli, path),
     }
 }
 

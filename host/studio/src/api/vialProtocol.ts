@@ -1,8 +1,8 @@
 /**
- * Native Vial / VIA Raw HID (`0xFF60:0x61`) protocol client & QMK keycode codec.
+ * QMK keycode codec, and the Vial / VIA Raw HID (`0xFF60:0x61`) QMK Settings client.
  *
- * Talks directly through `keyglassd`'s authenticated `/v2/vial/xfer` endpoint — no Vialite iframe,
- * no unrelated RGB/Backlight menus, 100% cohesive native Keyglass Studio experience.
+ * Settings go through `keyglassd`'s authenticated `/v2/vial/xfer` passthrough. Keys, tap dances
+ * and combos don't: they change only through the daemon's keymap API (`keymapApi.ts`).
  */
 import { v2Client } from "./v2Client";
 
@@ -14,18 +14,10 @@ export const MAX_QMK_LAYERS = 32;
 export const MAX_LAYER_TAP_LAYER = 15;
 
 // VIA / Vial Raw HID command opcodes (32-byte packets)
-const ID_GET_KEYCODE = 0x04;
-const ID_SET_KEYCODE = 0x05;
-const ID_DYNAMIC_KEYMAP_GET_LAYER_COUNT = 0x11;
-const ID_DYNAMIC_KEYMAP_GET_BUFFER = 0x12;
 const ID_VIAL_PREFIX = 0xfe;
 const VIAL_QMK_SETTINGS_QUERY = 0x09;
 const VIAL_QMK_SETTINGS_GET = 0x0a;
 const VIAL_QMK_SETTINGS_SET = 0x0b;
-const VIAL_DYNAMIC_ENTRY_OP = 0x0d;
-const DYNAMIC_ENTRY_GET_COUNTS = 0x00;
-const DYNAMIC_ENTRY_TAP_DANCE_GET = 0x01;
-const DYNAMIC_ENTRY_TAP_DANCE_SET = 0x02;
 
 // QMK keycode ranges (quantum/keycodes.h)
 export const KC_NO = 0x0000;
@@ -650,56 +642,6 @@ async function xfer(packet: number[]): Promise<number[]> {
 const le16 = (v: number) => [v & 0xff, (v >> 8) & 0xff];
 const readLe16 = (buf: number[], off: number) => ((buf[off] ?? 0) | ((buf[off + 1] ?? 0) << 8)) & 0xffff;
 
-/** Number of keymap layers the firmware has (VIA `0x11`); every one of them is editable. */
-export async function vialGetLayerCount(): Promise<number> {
-  const resp = await xfer([ID_DYNAMIC_KEYMAP_GET_LAYER_COUNT]);
-  return Math.max(1, Math.min(MAX_QMK_LAYERS, resp[1] ?? 1));
-}
-
-/** Reads the entire live `[layer][row][col]` keymap matrix from RP2040 Vial EEPROM. */
-export async function vialReadAllLayers(
-  rows = MATRIX_ROWS,
-  cols = MATRIX_COLS,
-): Promise<{ layerCount: number; keymaps: number[][][] }> {
-  const layerCount = await vialGetLayerCount();
-  const totalBytes = layerCount * rows * cols * 2;
-  const buf = new Uint8Array(totalBytes);
-  const chunkMax = 28;
-  for (let off = 0; off < totalBytes; off += chunkMax) {
-    const sz = Math.min(chunkMax, totalBytes - off);
-    const resp = await xfer([ID_DYNAMIC_KEYMAP_GET_BUFFER, (off >> 8) & 0xff, off & 0xff, sz]);
-    for (let i = 0; i < sz; i++) {
-      buf[off + i] = resp[4 + i] ?? 0;
-    }
-  }
-  const keymaps: number[][][] = [];
-  let p = 0;
-  for (let l = 0; l < layerCount; l++) {
-    const layerRows: number[][] = [];
-    for (let r = 0; r < rows; r++) {
-      const colsArr: number[] = [];
-      for (let c = 0; c < cols; c++) {
-        const hi = buf[p++] ?? 0;
-        const lo = buf[p++] ?? 0;
-        colsArr.push((hi << 8) | lo);
-      }
-      layerRows.push(colsArr);
-    }
-    keymaps.push(layerRows);
-  }
-  return { layerCount, keymaps };
-}
-
-export async function vialGetKeycode(layer: number, row: number, col: number): Promise<number> {
-  const resp = await xfer([ID_GET_KEYCODE, layer & 0xff, row & 0xff, col & 0xff]);
-  return ((resp[4] ?? 0) << 8) | (resp[5] ?? 0);
-}
-
-/** Writes a single QMK keycode directly into live RP2040 Vial EEPROM (`< 2 ms`). */
-export async function vialSetKeycode(layer: number, row: number, col: number, keycode: number): Promise<void> {
-  await xfer([ID_SET_KEYCODE, layer & 0xff, row & 0xff, col & 0xff, (keycode >> 8) & 0xff, keycode & 0xff]);
-}
-
 /**
  * Every QMK Settings id the firmware serves (Vial `0xFE 0x09`), in ascending order. Firmware without
  * QMK Settings answers with no ids; a setting missing here isn't available on this keyboard.
@@ -747,43 +689,5 @@ export async function vialQmkSettingSet(qsid: number, value: number, width: numb
   if ((resp[0] ?? 0xff) !== 0) throw new Error(`The keyboard refused QMK setting ${qsid}.`);
 }
 
-/** How many tap-dance, combo and key-override entries the firmware has (Vial `0xFE 0x0D 0x00`). */
-export async function vialGetDynamicEntryCounts(): Promise<{ tapDance: number; combo: number; keyOverride: number }> {
-  const resp = await xfer([ID_VIAL_PREFIX, VIAL_DYNAMIC_ENTRY_OP, DYNAMIC_ENTRY_GET_COUNTS]);
-  return { tapDance: resp[0] ?? 0, combo: resp[1] ?? 0, keyOverride: resp[2] ?? 0 };
-}
-
-export async function vialGetTapDance(index: number): Promise<TapDanceEntry> {
-  const resp = await xfer([ID_VIAL_PREFIX, VIAL_DYNAMIC_ENTRY_OP, DYNAMIC_ENTRY_TAP_DANCE_GET, index & 0xff]);
-  if ((resp[0] ?? 0xff) !== 0) throw new Error(`The keyboard couldn't read tap dance ${index}.`);
-  return {
-    on_tap: readLe16(resp, 1),
-    on_hold: readLe16(resp, 3),
-    on_double_tap: readLe16(resp, 5),
-    on_tap_hold: readLe16(resp, 7),
-    tapping_term_ms: readLe16(resp, 9),
-  };
-}
-
-export async function vialSetTapDance(index: number, entry: TapDanceEntry): Promise<void> {
-  const resp = await xfer([
-    ID_VIAL_PREFIX,
-    VIAL_DYNAMIC_ENTRY_OP,
-    DYNAMIC_ENTRY_TAP_DANCE_SET,
-    index & 0xff,
-    ...le16(entry.on_tap),
-    ...le16(entry.on_hold),
-    ...le16(entry.on_double_tap),
-    ...le16(entry.on_tap_hold),
-    ...le16(entry.tapping_term_ms),
-  ]);
-  if ((resp[0] ?? 0xff) !== 0) throw new Error(`The keyboard refused tap dance ${index}.`);
-}
-
-/** All tap-dance entries, in index order. */
-export async function vialReadTapDances(): Promise<TapDanceEntry[]> {
-  const { tapDance } = await vialGetDynamicEntryCounts();
-  const out: TapDanceEntry[] = [];
-  for (let i = 0; i < tapDance; i++) out.push(await vialGetTapDance(i));
-  return out;
-}
+// Keys, tap dances and combos are read and changed through the daemon's keymap API
+// (`keymapApi.ts`), which keeps their undo history; the daemon refuses raw packets that change them.

@@ -11,10 +11,21 @@ import {
   type TapDanceEntry,
   tapDanceIndex,
 } from "../../api/vialProtocol";
-import { useNotify } from "../Notifications";
 import { ActionPicker } from "./ActionPicker";
 import { DEFAULT_TAPPING_TERM_MS, isEmptyTapDance, tapDanceUses } from "./tapHold";
-import type { TapDancesState } from "./useTapDances";
+
+/** The keyboard's tap dances as last read (see `useKeymap`). */
+export interface TapDancesState {
+  status: "idle" | "loading" | "ready" | "error";
+  entries: TapDanceEntry[];
+  error?: string;
+}
+
+/** A tap dance to save in the same undoable step as the key that uses it. */
+export interface TapDanceWrite {
+  index: number;
+  entry: TapDanceEntry;
+}
 
 type ActionField = "on_tap" | "on_hold" | "on_double_tap" | "on_tap_hold";
 
@@ -37,8 +48,10 @@ export interface TapDanceEditorProps {
   defaultTermMs?: number;
   /** Entry to show first (e.g. the selected key's own tap dance). */
   focusIndex?: number | null;
-  onSave: (index: number, entry: TapDanceEntry) => Promise<TapDanceEntry>;
-  onAssign: (kc: number, label?: string) => Promise<void>;
+  /** Saves one entry; the keymap owner reports how it went. */
+  onSave: (index: number, entry: TapDanceEntry) => Promise<unknown>;
+  /** Puts a keycode on the key being edited, with `withDance` saved in the same step. */
+  onAssign: (kc: number, label?: string, withDance?: TapDanceWrite) => Promise<void>;
   onReload: () => void;
 }
 
@@ -62,7 +75,6 @@ export const TapDanceEditor: React.FC<TapDanceEditorProps> = ({
   const [draft, setDraft] = useState<TapDanceEntry | null>(null);
   const [editing, setEditing] = useState<ActionField | null>(null);
   const [busy, setBusy] = useState(false);
-  const notify = useNotify();
   const [note, setNote] = useState<string | null>(null);
 
   useEffect(() => {
@@ -104,10 +116,8 @@ export const TapDanceEditor: React.FC<TapDanceEditorProps> = ({
     setBusy(true);
     try {
       await onSave(selected, draft);
-      notify({ kind: "success", title: `Saved tap dance ${selected}.` });
       return true;
     } catch {
-      notify({ kind: "error", title: "Couldn’t save this tap dance." });
       return false;
     } finally {
       setBusy(false);
@@ -115,12 +125,20 @@ export const TapDanceEditor: React.FC<TapDanceEditorProps> = ({
   };
 
   const assign = async () => {
-    if (selected == null) return;
-    if (dirty && !(await save())) return;
+    if (selected == null || !draft) return;
+    if (dirty && draft.tapping_term_ms <= 0) {
+      setNote("Set a tapping term above 0 ms.");
+      return;
+    }
     setBusy(true);
     try {
-      await onAssign(encodeTapDance(selected), `TD(${selected})`);
-      notify({ kind: "success", title: `${keyName} now uses tap dance ${selected}.` });
+      await onAssign(
+        encodeTapDance(selected),
+        `TD(${selected})`,
+        dirty ? { index: selected, entry: draft } : undefined,
+      );
+    } catch {
+      // The keymap owner already said what went wrong.
     } finally {
       setBusy(false);
     }

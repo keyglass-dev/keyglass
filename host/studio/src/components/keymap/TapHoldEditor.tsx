@@ -56,9 +56,8 @@ export interface TapHoldEditorProps {
   actionsBySlot: Record<number, ActionSlotInfo>;
   layerCount: number;
   layerName: (layer: number) => string;
-  /** Writes a keycode to the key being edited. */
-  onAssign: (kc: number, label?: string) => Promise<void>;
-  onSaveTapDance: (index: number, entry: TapDanceEntry) => Promise<TapDanceEntry>;
+  /** Writes a keycode to the key being edited, with `withDance` saved in the same undoable step. */
+  onAssign: (kc: number, label?: string, withDance?: { index: number; entry: TapDanceEntry }) => Promise<void>;
   onOpenTapDance?: (index: number) => void;
   onOpenSettings?: () => void;
 }
@@ -73,7 +72,6 @@ export const TapHoldEditor: React.FC<TapHoldEditorProps> = ({
   layerCount,
   layerName,
   onAssign,
-  onSaveTapDance,
   onOpenTapDance,
   onOpenSettings,
 }) => {
@@ -137,13 +135,10 @@ export const TapHoldEditor: React.FC<TapHoldEditorProps> = ({
         if (!slot) throw new Error(`All ${tapDances.length} tap dances are in use. Free one in the Tap Dance tab.`);
         const prev = slot.reused ? tapDances[slot.index] : EMPTY_TAP_DANCE;
         const term = prev.tapping_term_ms || tapping.values[QSID_TAPPING_TERM] || DEFAULT_TAPPING_TERM_MS;
-        await onSaveTapDance(slot.index, {
-          ...prev,
-          on_tap: plan.on_tap,
-          on_hold: plan.on_hold,
-          tapping_term_ms: term,
+        await onAssign(encodeTapDance(slot.index), `${tapLabel.label} / ${holdLabel}`, {
+          index: slot.index,
+          entry: { ...prev, on_tap: plan.on_tap, on_hold: plan.on_hold, tapping_term_ms: term },
         });
-        await onAssign(encodeTapDance(slot.index), `${tapLabel.label} / ${holdLabel}`);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
