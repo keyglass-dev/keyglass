@@ -211,6 +211,9 @@ void fw_runtime_process_scan(fw_runtime_t *rt, const uint16_t raw_adc[FW_NUM_SEN
 
 /* Builds 139-byte MSG_UPDATE frame, 401-byte MSG_QC_SENSOR_DATA frame, and sparse v2 MSG_ANALOG frame. */
 void fw_runtime_build_msg_update(fw_runtime_t *rt, uint32_t timestamp_ms, uint8_t out_buf[FW_UART_MSG_UPDATE_LEN]);
+/* Builds one complete tap-dance or combo snapshot; returns bytes written. */
+size_t fw_runtime_build_msg_binding_table(fw_runtime_t *rt, enum fw_uart_msg_type type, uint8_t *out_buf, size_t cap);
+
 /* Builds FW_UART_MSG_RESOLVED_KEYS frame (effective QMK keycodes per physical key); returns bytes written. */
 size_t fw_runtime_build_msg_resolved_keys(fw_runtime_t *rt, uint8_t *out_buf, size_t cap);
 void fw_runtime_build_msg_qc(fw_runtime_t *rt, uint8_t out_buf[FW_UART_MSG_QC_LEN]);

@@ -511,15 +511,13 @@ impl V2State {
         if let Some(pw) = prefs_doc.get("power") {
             let _ = broker.publish("display/power", pw.clone(), PublishOptions::retained());
         }
-        let layer_names_init = prefs_doc
-            .get("layer_names")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let _ = broker.publish(
-            "keyboard/layer_names",
-            layer_names_init,
-            PublishOptions::retained(),
-        );
+        if let Some(names) = prefs_doc.get("layer_names") {
+            let _ = broker.publish(
+                keyglass_bus::topics::KEYBOARD_LAYER_NAMES,
+                names.clone(),
+                PublishOptions::retained(),
+            );
+        }
         let att_payload = build_attachments_bus_payload(prefs_doc.get("attachments"));
         let _ = broker.publish(
             "keyboard/attachments",
@@ -5929,6 +5927,8 @@ mod sync_tests {
         layers: Mutex<Vec<Option<u8>>>,
         gamepads: Mutex<Vec<u8>>,
         dance: Mutex<[u8; 10]>,
+        dance_reads: std::sync::atomic::AtomicUsize,
+        on_first_dance_read: Mutex<Option<(Broker, keyglass_bus::PeerBusFrame)>>,
         files: Mutex<BTreeMap<String, Vec<u8>>>,
         put_calls: Mutex<Vec<String>>,
         rollback_state_on_readback: bool,
@@ -5941,6 +5941,8 @@ mod sync_tests {
                 layers: Mutex::default(),
                 gamepads: Mutex::default(),
                 dance: Mutex::default(),
+                dance_reads: std::sync::atomic::AtomicUsize::default(),
+                on_first_dance_read: Mutex::default(),
                 files: Mutex::new(BTreeMap::new()),
                 put_calls: Mutex::new(Vec::new()),
                 rollback_state_on_readback: false,
@@ -5974,7 +5976,13 @@ mod sync_tests {
             let mut reply = [0; 32];
             match cmd[..4] {
                 [0x11, _, _, _] => reply[..2].copy_from_slice(&[0x11, 1]),
-                [0xfe, 13, 0, _] => reply[0] = 1,
+                [0xfe, 13, 0, _] => {
+                    self.dance_reads.fetch_add(1, Ordering::Relaxed);
+                    if let Some((broker, frame)) = self.on_first_dance_read.lock().unwrap().take() {
+                        keyglass_bus::BrokerMirror::new(broker, "keyboard").on_remote_frame(frame);
+                    }
+                    reply[0] = 1;
+                }
                 [0xfe, 13, 1, 0] => reply[1..11].copy_from_slice(&*self.dance.lock().unwrap()),
                 [0xfe, 13, 2, 0] => self.dance.lock().unwrap().copy_from_slice(&cmd[4..14]),
                 _ => return Err("unsupported Vial command".into()),
@@ -6082,6 +6090,41 @@ mod sync_tests {
         tick();
         assert_eq!(*kb.layers.lock().unwrap(), [Some(0); 3]);
         assert_eq!(*kb.gamepads.lock().unwrap(), [1; 3]);
+        drop(v2);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn firmware_dances_win_even_if_a_legacy_vial_read_is_already_in_flight() {
+        let tmp = std::env::temp_dir().join(ApiState::generate_csprng_token().unwrap());
+        let v2 = V2State::new(Some(tmp.clone()), None);
+        let keyboard = FakeKeyboardDevice::new();
+        let topic = keyglass_bus::topics::KEYBOARD_TAP_DANCES;
+        let live = json!({"count": 0, "entries": []}); // an empty table still has an owner
+        *keyboard.on_first_dance_read.lock().unwrap() = Some((
+            v2.broker.clone(),
+            keyglass_bus::PeerBusFrame::Publish {
+                source_node: "keyboard".into(),
+                topic: topic.into(),
+                payload: live.clone(),
+                retain: true,
+                ttl_ms: None,
+                origin: Some("keyboard".into()),
+            },
+        ));
+        let incoming = v2.broker.subscribe(topic, Default::default()).unwrap();
+        let mut sync = crate::api::worker::FirmwareSync::default();
+        sync.reconcile(&v2, &keyboard, keyboard.attachment().1);
+        assert_eq!(keyboard.dance_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(v2.broker.get_retained(topic).unwrap().payload, live);
+
+        // Neither another tick nor a host-side edit requesting a fresh Vial read may replace it.
+        v2.tap_dance_revision.fetch_add(1, Ordering::Release);
+        sync.reconcile(&v2, &keyboard, keyboard.attachment().1);
+        assert_eq!(keyboard.dance_reads.load(Ordering::Relaxed), 1);
+        let messages = incoming.drain();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].origin.as_deref(), Some("peer:keyboard"));
         drop(v2);
         let _ = std::fs::remove_dir_all(tmp);
     }

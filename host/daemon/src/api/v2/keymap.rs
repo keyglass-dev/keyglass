@@ -633,7 +633,7 @@ fn commit(
     j.revision += 1;
     v2.keymap.save(j);
     if values.iter().any(|c| matches!(c, Change::TapDance { .. })) {
-        // The worker re-reads and republishes `keyboard/tap_dances`.
+        // Older keyboards depend on the worker's Vial fallback; newer firmware pushes its own snapshot.
         v2.tap_dance_revision.fetch_add(1, Ordering::Release);
     }
     let changes = (values.len() <= PUBLISHED_CHANGES).then_some(values);

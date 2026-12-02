@@ -1,6 +1,6 @@
 # Display channel
 
-Interface: `display-ipc` in `compat.toml`, 1.0.
+Interface: `display-ipc` in `compat.toml`, 2.1.
 
 The display learns about the keyboard and the computer through the bridge.
 The bridge listens on a local socket and sends the display key state from
@@ -28,7 +28,7 @@ display discards its buffer if a line grows past 64 KiB.
 
 | Message | Effect |
 |---|---|
-| `{"cmd":"get_state"}` | The bridge answers this client with the latest `key_state`, if it has received one. The display sends this right after connecting. |
+| `{"cmd":"get_state"}` | The bridge answers this client with the latest available `key_state`, `tap_dances`, `combos` and `resolved_keys`. The display sends this right after connecting. |
 | `{"cmd":"set_qc","enabled":true}` | Sets the sensor-mode flag the bridge sends to the firmware. While on, the firmware sends sensor readings and the bridge broadcasts `key_qc`. |
 | `{"cmd":"set_stress","enabled":true}` | Sets the stress-test flag the bridge sends to the firmware. |
 
@@ -60,7 +60,21 @@ capability byte at key-state offset `0x2F` is nonzero; see
 `of_events_ring` holds the last 16 function codes in press order, and
 `of_events_profiles` holds the profile that was active after each of those
 presses. The other fields are the firmware's key-state fields; the three
-lock flags are the bits of the host lock LED byte.
+lock flags are the bits of the host lock LED byte. `binding_tables: true`
+means firmware provides tap-dance and combo snapshots; a missing or false
+value means the legacy fallback may be used.
+
+### `tap_dances` and `combos`
+
+Sent when the bridge receives a changed snapshot over UART, and replayed to
+late clients. The keyboard display retains `data` on `keyboard/tap_dances`
+or `keyboard/combos` on its local bus. The normal OFV2 mirror sends these
+live tables to the host. Unknown message types are ignored by older displays.
+
+```json
+{"type":"tap_dances","data":{"count":1,"entries":[{"index":0,"on_tap":41,"on_hold":32288,"on_double_tap":0,"on_tap_hold":0,"tapping_term_ms":250}]}}
+{"type":"combos","data":{"count":1,"entries":[{"index":0,"keys":[4,5,0,0],"output":41}]}}
+```
 
 ### `key_qc`
 

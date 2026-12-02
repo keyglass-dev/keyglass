@@ -418,13 +418,7 @@ impl V2UsbMux {
         // host metrics/weather/media/app immediately so widgets hydrate with zero startup race!
         {
             let mut m = mirror.lock().unwrap();
-            let extra = vec![
-                "modules/#".to_string(),
-                "display/perf".to_string(),
-                "keys/inspect/result".to_string(), // keys-renderer's answers (fluxctl keys explain, Studio)
-                "keyboard/geometry".to_string(),
-                "fx/surface/impulse".to_string(),
-            ];
+            let extra = host_mirror_topics();
             if let Some(sub_f) = m.build_subscribe_if_changed(&extra, true) {
                 self.enqueue_bus(&sub_f);
             }
@@ -437,7 +431,8 @@ impl V2UsbMux {
                     "profiles/#".into(),
                     "system/actions".into(),
                     "keyboard/attachments".into(),
-                    "keyboard/tap_dances".into(),
+                    keyglass_bus::topics::KEYBOARD_TAP_DANCES.into(),
+                    keyglass_bus::topics::KEYBOARD_LAYER_NAMES.into(),
                     "layout/#".into(),
                     "display/parallax".into(),
                     "display/power".into(),
@@ -529,13 +524,7 @@ impl V2UsbMux {
                     if last_sub_check.elapsed() >= Duration::from_millis(500) {
                         last_sub_check = std::time::Instant::now();
                         let mut m = mir_ref.lock().unwrap();
-                        let extra = vec![
-                            "modules/#".to_string(),
-                            "display/perf".to_string(),
-                            "keys/inspect/result".to_string(), // keys-renderer's answers (fluxctl keys explain, Studio)
-                            "keyboard/geometry".to_string(),
-                            "fx/surface/impulse".to_string(),
-                        ];
+                        let extra = host_mirror_topics();
                         if let Some(sf) = m.build_subscribe_if_changed(&extra, false) {
                             out_frames.push(sf);
                         }
@@ -694,4 +683,19 @@ fn open_and_handshake_v2(ctx: &Context) -> Option<(V2UsbLockGuard, DeviceHandle<
     }
     let _ = h.release_interface(BRIDGE_TARGET.interface);
     None
+}
+
+fn host_mirror_topics() -> Vec<String> {
+    [
+        "modules/#",
+        "display/perf",
+        "keys/inspect/result", // keys-renderer's answers (fluxctl keys explain, Studio)
+        keyglass_bus::topics::KEYBOARD_GEOMETRY,
+        keyglass_bus::topics::KEYBOARD_TAP_DANCES,
+        keyglass_bus::topics::KEYBOARD_COMBOS,
+        "fx/surface/impulse",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }

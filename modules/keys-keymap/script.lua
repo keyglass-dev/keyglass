@@ -6,9 +6,12 @@ local last_caps = false
 local hw_keymap = nil
 local resolved_keys = nil
 local host_platform = nil
+local host_platform_active = false
+local firmware_platform = nil
 local active_profile = nil
 local layer_names = {}
 local tap_dances = {} -- zero-based Vial index -> keyboard/tap_dances entry
+local combos = {} -- configured chords from keyboard/combos
 local active_layer_bits = 1
 local default_layer_bits = 1
 local action_slots = {} -- numeric slot -> system/actions entry
@@ -34,7 +37,7 @@ local function effective_os()
       end
     end
   end
-  return normalize_os(host_platform) or "unknown"
+  return (host_platform_active and host_platform) or firmware_platform or host_platform or "unknown"
 end
 
 local function os_mod_entry(kind, os_name)
@@ -73,14 +76,37 @@ local function index_tap_dances(payload)
   end
 end
 
-local function read_host_connection(payload)
-  local was_platform = host_platform
-  -- The USB keyboard still sends OS shortcuts when keyglassd is not running. Keep the
-  -- last known modifier style unless the user selects one or the next host supplies one.
-  if type(payload) == "table" and normalize_os(payload.host_platform) then
-    host_platform = payload.host_platform
+local function index_combos(payload)
+  combos = {}
+  local entries = type(payload) == "table" and payload.entries
+  for _, entry in ipairs(type(entries) == "table" and entries or {}) do
+    if type(entry) == "table" and type(entry.keys) == "table" and (tonumber(entry.output) or 0) > 1 then
+      local chord = {}
+      for _, kc in ipairs(entry.keys) do
+        if kc == 0 then break end -- QMK terminates the chord at the first KC_NO
+        chord[#chord + 1] = kc
+      end
+      if #chord >= 2 then combos[#combos + 1] = chord end
+    end
   end
-  return host_platform ~= was_platform
+end
+
+local function read_host_connection(payload)
+  local was_platform = effective_os()
+  host_platform_active = type(payload) == "table" and payload.connected ~= false
+  if type(payload) == "table" and normalize_os(payload.host_platform) then
+    host_platform = normalize_os(payload.host_platform)
+  end
+  return effective_os() ~= was_platform
+end
+
+local FIRMWARE_PLATFORMS = { "windows", "macos", "linux" }
+local function read_firmware_platform(payload)
+  local next_platform = FIRMWARE_PLATFORMS[tonumber(payload.platform_code) or 0]
+  if next_platform == firmware_platform then return false end
+  local was_platform = effective_os()
+  firmware_platform = next_platform
+  return effective_os() ~= was_platform
 end
 
 local function action_label(entry)
@@ -495,16 +521,41 @@ local function publish_keymap()
   end
 
   local has_keymap = false
+  local combo_marks = {}
   -- Priority 1: Live QMK/Vial `keyboard/resolved_keys` (instant updates on every layer & Vialite edit!)
   if type(resolved_keys) == "table" and type(resolved_keys.keys) == "table" and #resolved_keys.keys > 0 then
     has_keymap = true
+    -- Hint only when all input keycodes are available in the effective layer stack. This
+    -- describes a configured chord, not whether QMK's timing or runtime conditions will fire it.
+    if #combos > 0 then
+      local present = {}
+      for _, entry in ipairs(resolved_keys.keys) do
+        local kc = type(entry) == "table" and tonumber(entry.keycode)
+        if kc then present[kc] = true end
+      end
+      for _, chord in ipairs(combos) do
+        local available = true
+        for _, kc in ipairs(chord) do
+          if not present[kc] then available = false; break end
+        end
+        if available then
+          for _, kc in ipairs(chord) do combo_marks[kc] = true end
+        end
+      end
+    end
     for idx, entry in ipairs(resolved_keys.keys) do
       if type(entry) == "table" then
         local kc = tonumber(entry.keycode) or 0
         local sl = tonumber(entry.source_layer) or 0
         if should_show_key(kc, sl, vis) then
           local r = rule_from_binding(idx - 1, kc, sl, lower_default, os_name)
-          if r then table.insert(rules, r) end
+          if r then
+            if combo_marks[kc] then
+              r.corners = r.corners or {}
+              r.corners.br = { text = "Combo" }
+            end
+            table.insert(rules, r)
+          end
         end
       end
     end
@@ -572,8 +623,9 @@ local function publish_keymap()
   local bindings = {}
   for _, r in ipairs(rules) do
     local tr = (type(r.corners) == "table" and r.corners.tr) or (type(r.sub) == "string" and #r.sub > 0 and { text = r.sub }) or nil
-    if tr then
-      table.insert(bindings, { key = r.key, corners = { tr = tr } })
+    local br = type(r.corners) == "table" and r.corners.br or nil
+    if tr or br then
+      table.insert(bindings, { key = r.key, corners = { tr = tr, br = br } })
       r.sub = nil
       r.corners = nil
     end
@@ -596,10 +648,12 @@ function on_init()
   local ap = bus.get("profiles/active")
   if type(ap) == "table" then active_profile = ap end
   index_tap_dances(bus.get("keyboard/tap_dances"))
+  index_combos(bus.get("keyboard/combos"))
   local ln = bus.get("keyboard/layer_names")
   if type(ln) == "table" then layer_names = ln end
   local ks = bus.get("keyboard/state")
   if type(ks) == "table" then
+    read_firmware_platform(ks)
     if type(ks.active_layer_bitfield) == "number" then active_layer_bits = math.floor(ks.active_layer_bitfield) end
     if type(ks.default_layer_bitfield) == "number" then default_layer_bits = math.floor(ks.default_layer_bitfield) end
   end
@@ -615,11 +669,14 @@ end
 function on_event(topic, payload)
   if topic == "host/connection" then
     if read_host_connection(payload) then publish_keymap() end
-  elseif topic == "profiles/active" and type(payload) == "table" then
-    active_profile = payload
+  elseif topic == "profiles/active" then
+    active_profile = type(payload) == "table" and payload or nil
     publish_keymap()
   elseif topic == "keyboard/tap_dances" then
     index_tap_dances(payload)
+    publish_keymap()
+  elseif topic == "keyboard/combos" then
+    index_combos(payload)
     publish_keymap()
   elseif topic == "keyboard/layer_names" then
     layer_names = type(payload) == "table" and payload or {}
@@ -634,6 +691,7 @@ function on_event(topic, payload)
     hw_keymap = payload
     if not resolved_keys then publish_keymap() end
   elseif topic == "keyboard/state" and type(payload) == "table" then
+    if read_firmware_platform(payload) then publish_keymap() end
     if type(payload.active_layer_bitfield) == "number" then
       active_layer_bits = math.floor(payload.active_layer_bitfield)
     end

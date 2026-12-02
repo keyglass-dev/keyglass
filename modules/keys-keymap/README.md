@@ -1,18 +1,18 @@
 # Base Keymap Legends
 
-`v2.1.3` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
+`v2.2.0` · **Core Built-In** · Sandboxed Lua (runs on keyboard)
 
 ![Base Keymap Legends preview](preview.png)
 
 Shows the binding the firmware actually resolved for each position, including through transparent layers. Letters and symbols follow Shift and Caps Lock. Lock-screen shortcuts show a padlock on the OS where they lock the screen (Ctrl+Cmd+Q on macOS, Win+L on Windows); on the other OS the face shows the actual chord instead.
 
-Tap dances show the single-tap action as their main legend. A small corner marker identifies the hold action. Layer targets use a short custom name when one fits, or the layer number otherwise. If the connected host hasn't supplied the `keyboard/tap_dances` table, the face shows the Vial slot (e.g. `TD0`) rather than guessing.
+Tap dances show the single-tap action as their main legend. A small corner marker identifies the hold action. Layer targets use a short custom name when one fits, or the layer number otherwise. The keyboard reads the tap-dance table directly from its firmware, including on battery. Older firmware can use a connected daemon's Vial fallback. Without a definition, the face shows the Vial slot (e.g. `TD0`) rather than guessing. A **Combo** corner marks keys in a configured chord whose inputs are on the current layer stack.
 
 Synced module actions keep their icon and name when Keyglass is not running on the computer. Actions that need Keyglass on the computer are dimmed with a small crossed-out monitor; keyboard actions still look and work normally. An action with `short_label = ""` shows its artwork without a caption.
 
 ## Settings
 
-- **Modifier Key Style** (`os_layout`, select): automatic, macOS, Windows or Linux. Automatic mode uses the profile or connected host; with neither, GUI/Alt are shown without an OS-specific shortcut icon.
+- **Modifier Key Style** (`os_layout`, select): automatic, macOS, Windows or Linux. Automatic mode uses the profile or connected host, then the firmware’s saved platform. With no platform hint, GUI/Alt are shown without an OS-specific shortcut icon.
 - **Lowercase Letters When Unshifted** (`lowercase_default`, boolean)
 - **Base Keycap Legends** (`legend_visibility`, select)
 - **Active Layer Badge**: `layer_badge_enabled`, `layer_badge_hide_base`, `layer_badge_x`, `layer_badge_y`, and `layer_badge_color`.

@@ -1,7 +1,8 @@
 use crate::device_paths::BRIDGE_SOCK_DEFAULT;
 use crate::protocol::{
-    DISPLAY_MAX_CLIENTS, FW_UART_MSG_ANALOG, FW_UART_MSG_FLUX_ACTION, FW_UART_MSG_QC_DATA,
-    FW_UART_MSG_RESOLVED_KEYS, FW_UART_MSG_UPDATE, LIVE_DATA_TYPE_BUS_FRAME,
+    DISPLAY_MAX_CLIENTS, FW_UART_MSG_ANALOG, FW_UART_MSG_COMBOS, FW_UART_MSG_FLUX_ACTION,
+    FW_UART_MSG_QC_DATA, FW_UART_MSG_RESOLVED_KEYS, FW_UART_MSG_TAP_DANCES, FW_UART_MSG_UPDATE,
+    LIVE_DATA_TYPE_BUS_FRAME,
 };
 use crate::simple_hdlc::SimpleHdlcDecoder;
 use crate::uart_bridge::{FirmwareUartState, UartBridge};
@@ -244,17 +245,22 @@ impl DisplayIpc {
                         }
                     }
                     Some("get_state") => {
-                        if uart.state.valid {
-                            let s = format_uart_json(&uart.state, FW_UART_MSG_UPDATE);
-                            if !s.is_empty() {
-                                let Some(cur_idx) =
-                                    self.clients.iter().position(|c| c.stream.as_raw_fd() == fd)
-                                else {
-                                    break;
-                                };
-                                if !self.send_line_to_idx(cur_idx, s.as_bytes()) {
-                                    break;
-                                }
+                        let Some(cur_idx) =
+                            self.clients.iter().position(|c| c.stream.as_raw_fd() == fd)
+                        else {
+                            break;
+                        };
+                        // The display may connect after the UART has gone quiet. Replay the latest
+                        // known state and definitions; these are snapshots, not input events.
+                        for ty in [
+                            FW_UART_MSG_UPDATE,
+                            FW_UART_MSG_TAP_DANCES,
+                            FW_UART_MSG_COMBOS,
+                            FW_UART_MSG_RESOLVED_KEYS,
+                        ] {
+                            let line = format_uart_json(&uart.state, ty);
+                            if !self.send_line_to_idx(cur_idx, line.as_bytes()) {
+                                break;
                             }
                         }
                     }
@@ -343,6 +349,9 @@ fn format_live_data_line(message: &[u8]) -> Option<String> {
 
 pub fn format_uart_json(state: &FirmwareUartState, msg_type: u8) -> String {
     if msg_type == FW_UART_MSG_UPDATE {
+        if !state.valid {
+            return String::new();
+        }
         let mut hex = String::with_capacity(64);
         for b in &state.key_bitmap {
             use std::fmt::Write;
@@ -376,13 +385,14 @@ pub fn format_uart_json(state: &FirmwareUartState, msg_type: u8) -> String {
             use std::fmt::Write;
             let _ = write!(
                 &mut qmk_field,
-                ",\"qmk_state_valid\":true,\"effective_mods\":{},\"oneshot_mods\":{},\"oneshot_layer\":{},\"caps_word_active\":{},\"default_layer_bitfield\":{},\"keymap_revision\":{}",
+                ",\"qmk_state_valid\":true,\"effective_mods\":{},\"oneshot_mods\":{},\"oneshot_layer\":{},\"caps_word_active\":{},\"default_layer_bitfield\":{},\"keymap_revision\":{},\"binding_tables\":{}",
                 state.qmk_effective_mods,
                 state.qmk_oneshot_mods,
                 state.qmk_oneshot_layer,
                 state.qmk_caps_word_active,
                 state.qmk_default_layer_bitfield,
-                state.qmk_keymap_revision
+                state.qmk_keymap_revision,
+                state.has_binding_tables,
             );
         }
         return format!(
@@ -443,7 +453,13 @@ pub fn format_uart_json(state: &FirmwareUartState, msg_type: u8) -> String {
             state.seq, a.slot, a.pressed, a.mods, a.layer, a.profile
         );
     }
-    if msg_type == FW_UART_MSG_RESOLVED_KEYS {
+    if msg_type == FW_UART_MSG_TAP_DANCES {
+        return binding_table_line("tap_dances", state.tap_dances.as_ref());
+    }
+    if msg_type == FW_UART_MSG_COMBOS {
+        return binding_table_line("combos", state.combos.as_ref());
+    }
+    if msg_type == FW_UART_MSG_RESOLVED_KEYS && !state.resolved_keys.is_empty() {
         let mut out = format!(
             "{{\"type\":\"resolved_keys\",\"seq\":{},\"keymap_revision\":{},\"keys\":[",
             state.seq, state.resolved_keymap_revision
@@ -459,4 +475,11 @@ pub fn format_uart_json(state: &FirmwareUartState, msg_type: u8) -> String {
         return out;
     }
     String::new()
+}
+
+fn binding_table_line(ty: &str, snapshot: Option<&impl serde::Serialize>) -> String {
+    snapshot
+        .and_then(|snapshot| serde_json::to_string(snapshot).ok())
+        .map(|data| format!("{{\"type\":\"{ty}\",\"data\":{data}}}\n"))
+        .unwrap_or_default()
 }

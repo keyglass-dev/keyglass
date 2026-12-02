@@ -3,9 +3,9 @@
 //! Protocol (simple, zero-dependency, completely decoupled from any specific game/app):
 //! - Child process is spawned with `cwd = <module_dir>`, confined to `<module_dir>/<bin_rel>`.
 //! - `keyglass-display` forwards physical key events to child `stdin` as ASCII lines:
-//!     `K <key_index> <1|0>\n`
+//!   `K <key_index> <1|0>\n`
 //! - Child writes raw RGBA8 frames to `stdout`:
-//!     4-byte magic `"KGFB"` + `u16 LE width` + `u16 LE height` + `(width * height * 4)` RGBA8 bytes.
+//!   4-byte magic `"KGFB"` + `u16 LE width` + `u16 LE height` + `(width * height * 4)` RGBA8 bytes.
 //! - Frames are capped at `1920 * 1080 * 4` bytes and read on a dedicated background thread so
 //!   the display render loop never blocks.
 

@@ -443,6 +443,50 @@ static void test_per_layout_littlefs_persistence_and_uart_state(test_qmk_ctx_t *
     assert(k50 == 0x2209U);
 }
 
+static void test_uart_binding_tables_follow_vial_eeprom(test_qmk_ctx_t *ctx, const fw_qmk_platform_t *plat) {
+    /* Same wire examples as the bridge test: TD(2) tap Esc / hold slot 32; combo 31. */
+    const uint8_t tap_dance[10] = {0x29, 0x00, 0x20, 0x7E, 0x2C, 0x00, 0x2B, 0x00, 0xFA, 0x00};
+    const uint8_t combo[10] = {0x04, 0x00, 0x05, 0x00, 0x06, 0x00, 0x07, 0x00, 0x29, 0x00};
+    fw_runtime_t rt;
+    fw_runtime_init(&rt);
+    rt.qmk_enabled = 1U;
+    uint8_t frame[FW_UART_BINDING_TABLE_MAX_LEN];
+    assert(fw_runtime_build_msg_binding_table(&rt, FW_UART_MSG_TAP_DANCES, frame, sizeof(frame)) == 326U);
+    assert(frame[0] == 7U && frame[5] == 32U);
+    assert(frame[6U + 2U * 10U] == 0U); /* Empty before the Vial write. */
+
+    fw_qmk_state_t before, after;
+    fw_qmk_get_state(&before);
+    uint8_t req[32] = {0xFE, 0x0D, 0x02, 2};
+    memcpy(req + 4U, tap_dance, sizeof(tap_dance));
+    fw_qmk_raw_hid_rx(req, 10U);
+    assert(ctx->last_raw_tx[0] == 0U);
+    req[2] = 0x04;
+    req[3] = 31U;
+    memcpy(req + 4U, combo, sizeof(combo));
+    fw_qmk_raw_hid_rx(req, 11U);
+    assert(ctx->last_raw_tx[0] == 0U);
+    fw_qmk_get_state(&after);
+    assert(before.keymap_revision != after.keymap_revision);
+    assert(fw_runtime_build_msg_binding_table(&rt, FW_UART_MSG_TAP_DANCES, frame, sizeof(frame)) == 326U);
+    assert(memcmp(frame + 6U + 2U * 10U, tap_dance, sizeof(tap_dance)) == 0);
+    assert(fw_runtime_build_msg_binding_table(&rt, FW_UART_MSG_COMBOS, frame, sizeof(frame)) == 326U);
+    assert(frame[0] == 8U && frame[5] == 32U);
+    assert(memcmp(frame + 6U + 31U * 10U, combo, sizeof(combo)) == 0);
+
+    /* Save to LittleFS, then boot and get the same tables without any HID requests. */
+    assert(fw_qmk_poll_eeprom_flush(600U, 500U, true));
+    fw_qmk_init(plat, 1U, 0U);
+    assert(fw_runtime_build_msg_binding_table(&rt, FW_UART_MSG_TAP_DANCES, frame, sizeof(frame)) == 326U);
+    assert(memcmp(frame + 6U + 2U * 10U, tap_dance, sizeof(tap_dance)) == 0);
+    assert(fw_runtime_build_msg_binding_table(&rt, FW_UART_MSG_COMBOS, frame, sizeof(frame)) == 326U);
+    assert(memcmp(frame + 6U + 31U * 10U, combo, sizeof(combo)) == 0);
+    fw_qmk_set_layout(2U, 30U);
+    assert(fw_runtime_build_msg_binding_table(&rt, FW_UART_MSG_TAP_DANCES, frame, sizeof(frame)) == 326U);
+    assert(frame[6U + 2U * 10U] == 0U); /* Switching to a fresh layout does not leak ANSI slots. */
+    fw_qmk_set_layout(1U, 40U);
+}
+
 static void wr32_le(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v & 0xFFU);
     p[1] = (uint8_t)((v >> 8) & 0xFFU);
@@ -597,6 +641,7 @@ void test_fw_qmk(void) {
     };
     fw_qmk_init(&plat, 1U, 0U);
 
+    test_uart_binding_tables_follow_vial_eeprom(&ctx, &plat);
     test_vial_id_and_dynamic_def_cache_bust(&ctx);
     test_homerow_mods_and_rapid_trigger_guard(&ctx);
     test_flux_custom_action_no_os_keystroke(&ctx);

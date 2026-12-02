@@ -884,3 +884,71 @@ fn ofv2_clock_rpc_rejects_a_zone_that_is_not_installed() {
         matches!(response, BulkRpcResponse::Err { message } if message.contains("time zone is not installed"))
     );
 }
+
+#[test]
+fn a_late_display_client_gets_complete_firmware_binding_tables() {
+    use keyglass_bridge::display_ipc::DisplayIpc;
+    use serde_json::{json, Value};
+    use std::io::{BufRead, BufReader};
+    use std::time::Duration;
+
+    let mut uart = UartBridge::new();
+    let mut update = [0; FW_MSG_UPDATE_LEN];
+    update[0] = 2;
+    update[5 + 0x52] = 1;
+    update[5 + 0x70] = 1;
+    let mut ipc = DisplayIpc::new();
+    let path = std::env::temp_dir().join(format!("kg-bindings-{}.sock", std::process::id()));
+    ipc.init(path.to_str()).unwrap();
+    let feed = |uart: &mut UartBridge, ipc: &mut DisplayIpc, bytes: &[u8]| {
+        let frame = simple_hdlc_encode(bytes).unwrap();
+        for fragment in frame.chunks(37) {
+            uart.feed_bytes(fragment, |state, ty| ipc.publish_uart(state, ty));
+        }
+    };
+    feed(&mut uart, &mut ipc, &update);
+    for (ty, index, entry) in [
+        // Same known wire entries that the host firmware test checks after Vial writes.
+        (7, 2, [0x29, 0, 0x20, 0x7e, 0x2c, 0, 0x2b, 0, 0xfa, 0]),
+        (8, 31, [4, 0, 5, 0, 6, 0, 7, 0, 0x29, 0]),
+    ] {
+        let mut payload = [0; 326];
+        payload[0] = ty;
+        payload[5] = 32;
+        payload[6 + 10 * index..16 + 10 * index].copy_from_slice(&entry);
+        feed(&mut uart, &mut ipc, &payload);
+        // A packet declaring 32 slots but missing the last one can't replace a complete table.
+        feed(&mut uart, &mut ipc, &payload[..316]);
+    }
+
+    let mut client = UnixStream::connect(&path).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    ipc.accept();
+    client.write_all(b"{\"cmd\":\"get_state\"}\n").unwrap();
+    ipc.read_client_by_fd(ipc.client_fds()[0], &mut uart);
+    let messages: Vec<Value> = BufReader::new(client)
+        .lines()
+        .take(3)
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    assert_eq!(messages[0]["binding_tables"], true);
+    assert_eq!(messages[1]["type"], "tap_dances");
+    assert_eq!(messages[1]["data"]["count"], 32);
+    assert_eq!(
+        messages[1]["data"]["entries"][2],
+        json!({
+            "index":2, "on_tap":0x29, "on_hold":0x7e20, "on_double_tap":0x2c,
+            "on_tap_hold":0x2b, "tapping_term_ms":250,
+        })
+    );
+    assert_eq!(messages[2]["type"], "combos");
+    assert_eq!(messages[2]["data"]["count"], 32);
+    assert_eq!(
+        messages[2]["data"]["entries"][31],
+        json!({
+            "index":31, "keys":[4,5,6,7], "output":0x29,
+        })
+    );
+}

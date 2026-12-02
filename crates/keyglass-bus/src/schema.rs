@@ -18,6 +18,9 @@ pub mod topics {
     pub const KEYBOARD_GEOMETRY: &str = "keyboard/geometry";
     pub const KEYBOARD_STATE: &str = "keyboard/state";
     pub const KEYBOARD_RESOLVED_KEYS: &str = "keyboard/resolved_keys";
+    pub const KEYBOARD_TAP_DANCES: &str = "keyboard/tap_dances";
+    pub const KEYBOARD_COMBOS: &str = "keyboard/combos";
+    pub const KEYBOARD_LAYER_NAMES: &str = "keyboard/layer_names";
 
     pub const SYSTEM_ACTIONS: &str = "system/actions";
 
@@ -228,6 +231,9 @@ pub struct KeyboardState {
     pub active_layer_bitfield: u32,
     pub active_profile: u32,
     pub active_actuation_mode: u32,
+    /// Firmware's saved key legend platform (0 unspecified, 1 Windows, 2 macOS, 3 Linux).
+    #[serde(default)]
+    pub platform_code: u32,
     pub num_lock: bool,
     pub caps_lock: bool,
     pub scroll_lock: bool,
@@ -276,4 +282,28 @@ pub struct ResolvedKeyEntry {
 pub struct ResolvedKeysState {
     pub keymap_revision: u32,
     pub keys: Vec<ResolvedKeyEntry>,
+}
+
+/// Complete Vial table in slot order, including unused entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VialTable<T> {
+    pub count: u8,
+    pub entries: Vec<T>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TapDanceEntry {
+    pub index: u8,
+    pub on_tap: u16,
+    pub on_hold: u16,
+    pub on_double_tap: u16,
+    pub on_tap_hold: u16,
+    pub tapping_term_ms: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComboEntry {
+    pub index: u8,
+    pub keys: [u16; 4],
+    pub output: u16,
 }

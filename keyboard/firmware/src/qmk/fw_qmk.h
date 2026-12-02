@@ -93,6 +93,10 @@ void fw_qmk_get_state(fw_qmk_state_t *out);
  * layer stack (handling KC_TRANSPARENT fallthrough and Key Overrides). */
 uint16_t fw_qmk_resolve_key(uint16_t key_idx, uint8_t *out_source_layer);
 
+/* Read a Vial tap-dance or combo table in the five-u16 UART entry order, up to max_entries.
+ * Returns the number of entries read, including unused slots. */
+size_t fw_qmk_read_binding_table(enum fw_uart_msg_type type, uint16_t (*entries)[5], size_t max_entries);
+
 /* Returns true if at least one Vial Key Override is enabled (so modifier changes can alter key faces). */
 bool fw_qmk_has_enabled_key_overrides(void);
 

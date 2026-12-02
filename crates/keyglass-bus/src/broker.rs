@@ -221,15 +221,34 @@ impl Broker {
         payload: Value,
         opts: PublishOptions,
     ) -> Result<BusMessage, TopicError> {
+        self.publish_if(topic, payload, opts, |_| true)
+            .map(|msg| msg.expect("unconditional publish"))
+    }
+
+    /// Publish only if `allow` accepts the current unexpired retained value under the same lock
+    /// as the update. The predicate must not re-enter the broker. `None` means it declined.
+    pub fn publish_if(
+        &self,
+        topic: impl Into<String>,
+        payload: Value,
+        opts: PublishOptions,
+        allow: impl FnOnce(Option<&BusMessage>) -> bool,
+    ) -> Result<Option<BusMessage>, TopicError> {
         let topic = topic.into();
         validate_topic(&topic)?;
 
         let ts = opts.timestamp_ms.unwrap_or_else(now_unix_ms);
         let expires_at_ms = opts.ttl_ms.map(|ttl| ts.saturating_add(ttl));
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-
         let (msg, matching) = {
             let mut g = self.inner.lock().unwrap();
+            let retained = g
+                .retained
+                .get(&topic)
+                .filter(|m| !m.is_expired(now_unix_ms()));
+            if !allow(retained) {
+                return Ok(None);
+            }
+            let seq = self.seq.fetch_add(1, Ordering::Relaxed);
             let origin = opts.origin.or_else(|| Some(g.node_id.clone()));
             let msg = BusMessage {
                 seq,
@@ -270,7 +289,7 @@ impl Broker {
         for s in matching {
             s.push(msg.clone());
         }
-        Ok(msg)
+        Ok(Some(msg))
     }
 
     /// Convenience helper to publish any `Serialize` payload.

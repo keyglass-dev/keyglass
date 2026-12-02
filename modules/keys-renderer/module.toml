@@ -1,6 +1,6 @@
 id = "keys-renderer"
 name = "Key Legends & Icons Renderer"
-version = "2.3.3"
+version = "2.3.4"
 description = "Draws key faces from keys/providers/# rules at each key’s parallax-corrected position; responds to modifier, layer, app and bus conditions"
 author = "Keyglass"
 category = "effect"
@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 homepage = "https://github.com/keyglass-dev/keyglass/tree/main/modules/keys-renderer"
 repository = "https://github.com/keyglass-dev/keyglass"
 support_url = "https://github.com/keyglass-dev/keyglass/issues"
-changelog = "Mark offline host bindings after provider composition, including custom images, labels and MQTT buttons. Keep symbol captions within the key."
+changelog = "Do not apply face rules for a host profile after the computer disconnects."
 
 maturity = "stable"
 

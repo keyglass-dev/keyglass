@@ -415,6 +415,7 @@ local function when_matches(when, ki)
     if not matches_csv(app_s, tostring(when.app)) then return false, "app" end
   end
   if when.profile and #tostring(when.profile) > 0 then
+    if not host_connected then return false, "host" end
     local prof_s = tostring(active_profile.name or "") .. " " .. tostring(active_profile.id or "") .. " " .. tostring(active_app.profile_name or "")
     if not matches_csv(prof_s, tostring(when.profile)) then return false, "profile" end
   end
@@ -589,7 +590,8 @@ function on_event(topic, payload)
       active_app = payload
       needs_redraw = true
     end
-  elseif topic == "host/profile/active" and type(payload) == "table" then
+  elseif topic == "host/profile/active" then
+    payload = type(payload) == "table" and payload or {}
     if active_profile.id ~= payload.id or active_profile.name ~= payload.name then
       active_profile = payload
       needs_redraw = true

@@ -80,6 +80,7 @@ static void uart_tx_drain(void) {
 }
 
 enum { BRIDGE_HEARTBEAT_MS = 1000 };
+_Static_assert(FW_UART_BINDING_TABLE_MAX_LEN <= FW_HDLC_MAX_LEN, "binding table must fit one UART frame");
 /* Responses acknowledge the message type, not a sequence number. Only a recent successful
  * response proves the bridge is answering. Zero is already expired at boot or after a reset. */
 static uint64_t g_bridge_ack_expires_us;
@@ -600,11 +601,15 @@ int main(void) {
         uint8_t qc[FW_UART_MSG_QC_LEN];
         uint8_t analog[FW_UART_MSG_ANALOG_MAX_LEN];
         uint8_t resolved[320];
+        uint8_t bindings[FW_UART_BINDING_TABLE_MAX_LEN];
     } io;
     uint32_t last_analog_tx_ms = 0U;
     uint32_t last_resolved_tx_ms = 0U;
     bool resolved_dirty = true;
     bool last_bridge_connected = false;
+    uint32_t bindings_revision = 0U;
+    uint32_t last_bindings_tx_ms = 0U;
+    enum fw_uart_msg_type next_bindings_table = FW_UART_MSG_TAP_DANCES;
     uint8_t last_leds = 0U;
     uint32_t last_profile = g_rt.active_profile;
     uint32_t last_act_mode = g_rt.active_actuation_mode;
@@ -819,7 +824,8 @@ int main(void) {
         /* Re-emit resolved key faces whenever the RK3566 bridge connects/reconnects after boot,
          * or whenever 0x75 layer override is called (even if RP2040 was already on that layer). */
         bool bridge_now_connected = time_us_64() < g_bridge_ack_expires_us;
-        if (bridge_now_connected && !last_bridge_connected) {
+        bool bridge_reconnected = bridge_now_connected && !last_bridge_connected;
+        if (bridge_reconnected) {
             resolved_dirty = true;
         }
         last_bridge_connected = bridge_now_connected;
@@ -893,6 +899,22 @@ int main(void) {
         if (g_rt.qc_mode && full_scan) {
             fw_runtime_build_msg_qc(&g_rt, io.qc);
             uart_send_hdlc(io.qc, sizeof(io.qc));
+        }
+        /* The EEPROM revision also changes on Vial writes/resets and layout switches. Resend
+         * occasionally to recover from a lost frame or bridge restart shorter than the ACK timeout.
+         * Give key/analog reporting priority and don't block the scan if UART is busy. */
+        if (bridge_reconnected || bindings_revision != cur_qmk_state.keymap_revision ||
+            (next_bindings_table == 0 && (uint32_t)(now_ms - last_bindings_tx_ms) >= 5000U)) {
+            bindings_revision = cur_qmk_state.keymap_revision;
+            next_bindings_table = FW_UART_MSG_TAP_DANCES;
+        }
+        if (bridge_now_connected && next_bindings_table != 0 && (uint32_t)(now_ms - last_bindings_tx_ms) >= 5U) {
+            size_t len =
+                fw_runtime_build_msg_binding_table(&g_rt, next_bindings_table, io.bindings, sizeof(io.bindings));
+            if (len > 0U && uart_send_hdlc(io.bindings, len)) {
+                last_bindings_tx_ms = now_ms;
+                next_bindings_table = next_bindings_table == FW_UART_MSG_TAP_DANCES ? FW_UART_MSG_COMBOS : 0;
+            }
         }
     }
 }

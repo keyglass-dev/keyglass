@@ -427,6 +427,35 @@ void fw_qmk_get_state(fw_qmk_state_t *out) {
     out->keymap_revision = g_fw_qmk_keymap_rev;
 }
 
+size_t fw_qmk_read_binding_table(enum fw_uart_msg_type type, uint16_t (*entries)[5], size_t max_entries) {
+    _Static_assert(VIAL_TAP_DANCE_ENTRIES <= FW_UART_BINDING_TABLE_MAX_COUNT, "tap dance table too large");
+    _Static_assert(VIAL_COMBO_ENTRIES <= FW_UART_BINDING_TABLE_MAX_COUNT, "combo table too large");
+    if (!g_initialized)
+        return 0U;
+    size_t count = type == FW_UART_MSG_TAP_DANCES ? VIAL_TAP_DANCE_ENTRIES
+                   : type == FW_UART_MSG_COMBOS   ? VIAL_COMBO_ENTRIES
+                                                  : 0U;
+    if (max_entries < count)
+        return 0U;
+    for (uint8_t i = 0U; i < count; i++) {
+        if (type == FW_UART_MSG_TAP_DANCES) {
+            vial_tap_dance_entry_t td = {0};
+            (void)dynamic_keymap_get_tap_dance(i, &td);
+            entries[i][0] = td.on_tap;
+            entries[i][1] = td.on_hold;
+            entries[i][2] = td.on_double_tap;
+            entries[i][3] = td.on_tap_hold;
+            entries[i][4] = td.custom_tapping_term;
+        } else {
+            vial_combo_entry_t combo = {0};
+            (void)dynamic_keymap_get_combo(i, &combo);
+            memcpy(entries[i], combo.input, sizeof(combo.input));
+            entries[i][4] = combo.output;
+        }
+    }
+    return count;
+}
+
 uint16_t fw_qmk_resolve_key(uint16_t key_idx, uint8_t *out_source_layer) {
     if (out_source_layer)
         *out_source_layer = 0U;

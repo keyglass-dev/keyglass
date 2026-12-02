@@ -21,14 +21,14 @@ kind = "protocol"
 summary = "Host to firmware USB protocol: press refinement, Vial raw HID, dynamic XZ vial.json (0x73), Analog Gamepad config (0x74), layer override (0x75), and bootloader. 1.3 adds QMK Settings qsid 28/29 (per-type LT/MT tap-hold styles) to Vial raw HID, and keeps the layer override in force across profile changes."
 
 [interfaces.uart]
-version = "2.0"
+version = "2.1"
 kind = "protocol"
-summary = "Bridge to firmware serial link carrying key state, 1000 Hz analog travel, Flux/module actions, and live resolved QMK keycodes."
+summary = "Bridge to firmware serial link carrying key state, 1000 Hz analog travel, Flux/module actions, live resolved QMK keycodes, and optional Vial tap-dance and combo snapshots."
 
 [interfaces.display-ipc]
-version = "2.0"
+version = "2.1"
 kind = "protocol"
-summary = "Bridge to pure-v2 display compositor channels (/tmp/keyglass_bridge.sock + /tmp/keyglass_v2.sock)."
+summary = "Bridge to pure-v2 display compositor channels (/tmp/keyglass_bridge.sock + /tmp/keyglass_v2.sock); 2.1 adds optional tap_dances and combos snapshots."
 
 [interfaces.keymap]
 version = "2.1"

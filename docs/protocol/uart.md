@@ -1,6 +1,6 @@
 # Serial link between firmware and bridge
 
-Interface: `uart` in `compat.toml`, 1.0.
+Interface: `uart` in `compat.toml`, 2.1.
 
 Inside the keyboard, the firmware and the bridge share a serial link. The
 firmware reports key state over it and the bridge answers each report. The
@@ -55,7 +55,12 @@ little-endian.
 |---|---|---|---|
 | 2 | firmware to bridge | 139 | key state |
 | 3 | firmware to bridge | 401 | sensor readings |
-| 2, 3 | bridge to firmware | 4 | response |
+| 4 | firmware to bridge | variable | analog key travel |
+| 5 | firmware to bridge | 11 | Flux/module action |
+| 6 | firmware to bridge | variable | currently resolved keycodes |
+| 7 | firmware to bridge | 6 + 10 × count | tap-dance table |
+| 8 | firmware to bridge | 6 + 10 × count | combo table |
+| 2, 3, 4 | bridge to firmware | 4 | response |
 
 ### Key state (type 2)
 
@@ -89,9 +94,11 @@ State offsets are relative to byte 5:
 | `0x65` | 4 | active profile index |
 | `0x6A` | 1 | keyframe phase: 0 absent, 1 field detected, 2 IDs settling, 3 attached, 4 attached and inhibiting new presses during recovery |
 | `0x6B` | 1 | keyframe module types, 0 when none |
+| `0x6C` | 4 | QMK keymap revision |
+| `0x70` | 1 | `1` means firmware provides Vial binding tables; `0` means it does not |
 | `0x84` | 2 | keyframe module buttons, 0 when none |
 
-All other bytes are zero.
+Fields not listed here are either QMK state or reserved.
 
 ### Sensor readings (type 3)
 
@@ -105,15 +112,43 @@ readings about every 16 ms.
 | 5 | 320 | 160 × `u16`: raw 12-bit ADC reading of each Hall-effect sensor, by sensor slot |
 | 325 | 76 | zero |
 
+### Tap dances and combos (types 7 and 8)
+
+Each message is a complete snapshot for the current physical keyframe's Vial
+EEPROM. Slot indexes are zero-based and implicit in row order. The firmware
+sends both tables after the bridge first answers (and after reconnect), when
+its EEPROM revision changes, including on keyframe switches, and periodically
+to recover from framing loss or a quick bridge restart. The bridge discards
+invalid frames and does not require acknowledgements for types 7 or 8.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | type: `7` tap dance, `8` combo |
+| 1 | 4 | UART sequence number |
+| 5 | 1 | entry count, maximum 32 |
+| 6 | 10 × count | five little-endian `u16` words per entry |
+
+Tap-dance words: single tap, hold, double tap, tap-hold, tapping term in
+milliseconds. Combo words: four input keycodes (unused trailing inputs are
+zero), output keycode. Unused slots are sent too, so a deletion replaces the
+previous slot. A full 32-slot snapshot is 326 bytes before framing, below
+the 512-byte firmware limit.
+
+The new types and the capability byte are additive. Older bridges ignore
+them, while newer bridges still accept older firmware's key-state and
+resolved-key messages. If the keyboard stack cannot mirror its own
+`keyboard/tap_dances`, the daemon can still read the table over Vial when
+connected; that fallback is not needed by a complete UART 2.1 stack.
+
 ### Response (bridge to firmware)
 
-The bridge answers every key-state and sensor message:
+The bridge answers every key-state, sensor and analog message:
 
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 1 | type of the message being answered |
 | 1 | 1 | error: 0 accepted, 1 wrong length |
-| 2 | 1 | sensor mode: 1 asks the firmware to send sensor readings |
+| 2 | 1 | flags: `0x01` enables sensor readings, `0x02` enables analog reporting |
 | 3 | 1 | stress test: 1 enables the firmware's stress test |
 
 The firmware applies the sensor-mode and stress-test flags of every

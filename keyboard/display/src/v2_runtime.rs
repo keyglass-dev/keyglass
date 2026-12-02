@@ -6,6 +6,7 @@
 //! OpenGL ES 2.0 presentation with zero-copy `rkmpp` 1080p NV12 video refraction.
 
 use crate::action_catalog::{OfflineActions, OFFLINE_ACTIONS_ORIGIN};
+use keyglass_bus::schema::{ComboEntry, TapDanceEntry, VialTable};
 use keyglass_bus::{
     apply_remote_frame, topics, AnalogKeyFrame, AnalogKeySample, Broker, FluxActionEvent,
     FrameLayout, HostConnectionState, KeyEvent, KeyEventKind, KeyboardGeometry, KeyboardState,
@@ -17,12 +18,14 @@ use keyglass_compositor::{
     WAVE2D_W,
 };
 use keyglass_modules::{KeyGlowShape, ModuleRegistry, ModuleRuntime, WaveFieldParams};
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+const BINDING_CACHE_ORIGIN: &str = "keyboard:binding-cache";
 const HOST_PING_INTERVAL: Duration = Duration::from_secs(2);
 const HOST_LINK_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -349,6 +352,9 @@ pub struct KeyboardV2Display {
     last_host_seen: Option<Instant>,
     last_host_ping: Option<Instant>,
     resolved_keys_cache_path: PathBuf,
+    /// Unknown at startup; once the UART heartbeat arrives it distinguishes legacy firmware.
+    firmware_has_binding_tables: Option<bool>,
+    replay_legacy_tap_dances: bool,
     /// Debounced resolved-keys cache payload written off-thread after 2.5s of stability
     /// (never stalls the display render thread with synchronous eMMC writes on Fn/layer taps!).
     pending_resolved_cache: Option<(std::time::Instant, String)>,
@@ -555,6 +561,20 @@ fn hash_draw_list(cmds: &[keyglass_modules::DrawCommand]) -> u64 {
     h.finish()
 }
 
+fn persist_display_json(path: &Path, bytes: &[u8]) {
+    let temp = path.with_extension("json.tmp");
+    let result = (|| {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&temp, bytes)?;
+        std::fs::rename(&temp, path)
+    })();
+    if let Err(err) = result {
+        eprintln!("could not persist {}: {err}", path.display());
+    }
+}
+
 fn file_mtime(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
@@ -595,11 +615,10 @@ impl KeyboardV2Display {
             },
             PublishOptions::retained(),
         );
-        let mut runtime =
+        let runtime =
             ModuleRuntime::new(broker.clone(), geometry.clone()).with_media_dir(media_dir);
         let discovered = registry.discover();
         let saved = registry.load_state();
-        runtime.sync_modules(&discovered, &saved.modules);
 
         let sdf_grid = KeySdfGrid::build(&geometry);
         let overlay_rgba = vec![0u8; (DISPLAY_WIDTH_PX * DISPLAY_HEIGHT_PX * 4) as usize];
@@ -659,6 +678,8 @@ impl KeyboardV2Display {
             last_host_seen: None,
             last_host_ping: None,
             resolved_keys_cache_path,
+            firmware_has_binding_tables: None,
+            replay_legacy_tap_dances: false,
             pending_resolved_cache: None,
             dt_sec: 0.016,
             background_shaders: Vec::new(),
@@ -686,12 +707,23 @@ impl KeyboardV2Display {
         };
         this.load_persisted_prefs();
         this.load_cached_resolved_keys();
+        this.load_cached_binding_table::<TapDanceEntry>(topics::KEYBOARD_TAP_DANCES);
+        this.load_cached_binding_table::<ComboEntry>(topics::KEYBOARD_COMBOS);
+        // Make the standalone data available to on_init before any module paints a face.
+        this.runtime.sync_modules(&discovered, &saved.modules);
         this
     }
 
     fn load_persisted_prefs(&mut self) {
         if let Ok(raw) = std::fs::read_to_string(&self.prefs_path) {
             if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(names) = doc.get("layer_names").filter(|value| value.is_object()) {
+                    let _ = self.broker.publish(
+                        topics::KEYBOARD_LAYER_NAMES,
+                        names.clone(),
+                        PublishOptions::retained(),
+                    );
+                }
                 if let Some(p) = doc.get("parallax") {
                     let s = crate::layout::ParallaxConfig::from_json(p);
                     self.apply_parallax_settings(&s);
@@ -727,6 +759,78 @@ impl KeyboardV2Display {
         }
     }
 
+    fn binding_cache_path(&self, topic: &str) -> PathBuf {
+        self.prefs_path.with_file_name(match topic {
+            topics::KEYBOARD_TAP_DANCES => "tap_dances.json",
+            topics::KEYBOARD_COMBOS => "combos.json",
+            _ => unreachable!("not a firmware binding table"),
+        })
+    }
+
+    fn load_cached_binding_table<T: DeserializeOwned + Serialize>(&self, topic: &str) {
+        if let Ok(raw) = std::fs::read(self.binding_cache_path(topic)) {
+            if let Ok(table) = serde_json::from_slice::<VialTable<T>>(&raw) {
+                if usize::from(table.count) == table.entries.len() && table.count <= 32 {
+                    let _ = self.broker.publish_typed(
+                        topic,
+                        &table,
+                        PublishOptions::retained().with_origin(BINDING_CACHE_ORIGIN),
+                    );
+                }
+            }
+        }
+    }
+
+    fn handle_binding_table<T: DeserializeOwned + Serialize>(&mut self, topic: &str, ipc: Value) {
+        let Ok(table) = serde_json::from_value::<VialTable<T>>(ipc) else {
+            return;
+        };
+        if usize::from(table.count) != table.entries.len() || table.count > 32 {
+            return;
+        }
+        self.firmware_has_binding_tables = Some(true);
+        let Ok(data) = serde_json::to_value(&table) else {
+            return;
+        };
+        let previous = self.broker.get_retained(topic);
+        // Promote a disk cache to a live keyboard-origin observation, even if unchanged.
+        if previous
+            .as_ref()
+            .is_some_and(|m| m.origin.as_deref() == Some("keyboard") && m.payload == data)
+        {
+            return;
+        }
+        let _ = self.broker.publish(topic, data, PublishOptions::retained());
+        if let Ok(bytes) = serde_json::to_vec(&table) {
+            let path = self.binding_cache_path(topic);
+            if std::fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+                persist_display_json(&path, &bytes);
+            }
+        }
+    }
+
+    fn observe_binding_capability(&mut self, supported: bool) {
+        if self.firmware_has_binding_tables == Some(supported) {
+            return;
+        }
+        self.firmware_has_binding_tables = Some(supported);
+        if !supported {
+            // The initial host replay may have arrived before the UART heartbeat.
+            self.replay_legacy_tap_dances = true;
+            // Do not keep definitions from a previously installed firmware active on a legacy
+            // keyboard. An attached daemon may now supply just the old Vial tap-dance fallback.
+            for topic in [topics::KEYBOARD_TAP_DANCES, topics::KEYBOARD_COMBOS] {
+                if self.broker.get_retained(topic).is_some_and(|m| {
+                    matches!(m.origin.as_deref(), Some("keyboard" | BINDING_CACHE_ORIGIN))
+                }) {
+                    let _ = self
+                        .broker
+                        .publish(topic, Value::Null, PublishOptions::retained());
+                }
+            }
+        }
+    }
+
     fn persist_prefs_field(&self, key: &str, val: &serde_json::Value) {
         let mut doc = std::fs::read_to_string(&self.prefs_path)
             .ok()
@@ -736,7 +840,7 @@ impl KeyboardV2Display {
             obj.insert(key.to_string(), val.clone());
         }
         if let Ok(txt) = serde_json::to_string_pretty(&doc) {
-            let _ = std::fs::write(&self.prefs_path, txt);
+            persist_display_json(&self.prefs_path, txt.as_bytes());
         }
     }
 
@@ -748,6 +852,8 @@ impl KeyboardV2Display {
             "profiles/#".to_string(),
             topics::SYSTEM_ACTIONS.to_string(),
             "keyboard/attachments".to_string(),
+            topics::KEYBOARD_LAYER_NAMES.to_string(),
+            topics::KEYBOARD_TAP_DANCES.to_string(), // fallback for older firmware/bridge
             "layout/#".to_string(),
             "display/parallax".to_string(),
             "display/power".to_string(),
@@ -756,12 +862,46 @@ impl KeyboardV2Display {
             "keys/providers/ability-deck".to_string(),
             "keys/providers/streamdeck".to_string(),
         ];
-        self.mirror.build_subscribe_if_changed(&extra, force)
+        let replay = std::mem::take(&mut self.replay_legacy_tap_dances);
+        self.mirror
+            .build_subscribe_if_changed(&extra, force || replay)
     }
 
     pub fn on_mirror_frame(&mut self, frame: PeerBusFrame) -> Vec<PeerBusFrame> {
         let mut replay_after_timeout = false;
         match &frame {
+            PeerBusFrame::Publish {
+                source_node, topic, ..
+            } if source_node == self.mirror.remote_node()
+                && (topic == topics::KEYBOARD_COMBOS
+                    || (topic == topics::KEYBOARD_TAP_DANCES
+                        && self.firmware_has_binding_tables != Some(false))) =>
+            {
+                // Live firmware and its provisional local cache always take precedence. Allow
+                // the legacy daemon fallback only once the heartbeat confirms the legacy stack.
+                return Vec::new();
+            }
+            PeerBusFrame::Publish {
+                source_node,
+                topic,
+                payload,
+                ..
+            } if source_node == self.mirror.remote_node()
+                && topic == topics::KEYBOARD_LAYER_NAMES =>
+            {
+                if payload.is_object()
+                    && self
+                        .broker
+                        .get_retained(topic)
+                        .is_none_or(|m| m.payload != *payload)
+                {
+                    self.persist_prefs_field("layer_names", payload);
+                    let _ = self
+                        .broker
+                        .publish(topic, payload.clone(), PublishOptions::retained());
+                }
+                return Vec::new();
+            }
             PeerBusFrame::Publish {
                 source_node,
                 topic,
@@ -794,10 +934,11 @@ impl KeyboardV2Display {
     }
 
     fn is_keyboard_publishable(frame: &PeerBusFrame) -> bool {
-        // These two retained topics can have local fallback values, but the keyboard must
-        // never send them back and overwrite the host's authoritative registry/state.
-        !matches!(frame, PeerBusFrame::Publish { topic, .. }
-            if topic == topics::SYSTEM_ACTIONS || topic == topics::HOST_CONNECTION)
+        // Do not echo local fallbacks/config copies back over authoritative host topics or
+        // advertise a provisional disk cache as a live firmware observation.
+        !matches!(frame, PeerBusFrame::Publish { topic, origin, .. }
+            if matches!(topic.as_str(), topics::SYSTEM_ACTIONS | topics::HOST_CONNECTION | topics::KEYBOARD_LAYER_NAMES)
+                || origin.as_deref() == Some(BINDING_CACHE_ORIGIN))
     }
 
     /// USB may remain enumerated after keyglassd stops, so an open local bridge socket is not
@@ -890,6 +1031,12 @@ impl KeyboardV2Display {
             Some("key_analog") => self.handle_key_analog(&val, now_ms),
             Some("flux_action") => self.handle_flux_action(&val),
             Some("resolved_keys") => self.handle_resolved_keys(&val),
+            Some("tap_dances") => self.handle_binding_table::<TapDanceEntry>(
+                topics::KEYBOARD_TAP_DANCES,
+                val["data"].clone(),
+            ),
+            Some("combos") => self
+                .handle_binding_table::<ComboEntry>(topics::KEYBOARD_COMBOS, val["data"].clone()),
             Some("bus_frame") => {
                 if let Some(frame_val) = val.get("frame") {
                     if let Ok(frame) = serde_json::from_value::<WireFrame>(frame_val.clone()) {
@@ -903,6 +1050,7 @@ impl KeyboardV2Display {
     }
 
     fn handle_key_state(&mut self, val: &Value, now_ms: u64) {
+        self.observe_binding_capability(val["binding_tables"].as_bool() == Some(true));
         // Ignore stale or duplicate UART key_state packets (prevents phantom double-triggers!)
         if let Some(seq) = val.get("seq").and_then(|v| v.as_u64()).map(|v| v as u32) {
             if let Some(prev_seq) = self.last_key_seq {
@@ -989,6 +1137,10 @@ impl KeyboardV2Display {
             active_actuation_mode: val
                 .get("active_actuation_mode")
                 .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
+            platform_code: val
+                .get("platform_code")
+                .and_then(Value::as_u64)
                 .unwrap_or(0) as u32,
             num_lock: val
                 .get("num_lock")

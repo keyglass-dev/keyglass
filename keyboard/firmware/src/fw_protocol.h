@@ -68,7 +68,16 @@ enum fw_uart_msg_type {
     FW_UART_MSG_ANALOG = 4,
     FW_UART_MSG_FLUX_ACTION = 5,
     FW_UART_MSG_RESOLVED_KEYS = 6,
+    FW_UART_MSG_TAP_DANCES = 7,
+    FW_UART_MSG_COMBOS = 8,
 };
+
+/* A whole table fits in one HDLC payload: type, u32 sequence, u8 count, then five u16s per entry. */
+#define FW_UART_BINDING_TABLE_HEADER_LEN 6U
+#define FW_UART_BINDING_TABLE_ENTRY_LEN  10U
+#define FW_UART_BINDING_TABLE_MAX_COUNT  32U
+#define FW_UART_BINDING_TABLE_MAX_LEN                                                                                  \
+    (FW_UART_BINDING_TABLE_HEADER_LEN + FW_UART_BINDING_TABLE_MAX_COUNT * FW_UART_BINDING_TABLE_ENTRY_LEN)
 
 #define FW_UART_MSG_UPDATE_LEN     139U
 #define FW_UART_MSG_QC_LEN         401U

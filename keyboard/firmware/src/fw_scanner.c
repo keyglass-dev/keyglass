@@ -1078,6 +1078,7 @@ void fw_runtime_build_msg_update(fw_runtime_t *rt, uint32_t timestamp_ms, uint8_
         st[0x56U] = qs.caps_word_active ? 1U : 0U;
         wr_le32(st + 0x57U, qs.default_layer_state);
         wr_le32(st + 0x6CU, qs.keymap_revision);
+        st[0x70U] = 1U; /* Vial binding snapshots available. */
     }
     st[0x5CU] = rt->host_state_status;
     wr_le32(st + 0x5DU, rt->language_code);
@@ -1114,6 +1115,25 @@ size_t fw_runtime_build_msg_resolved_keys(fw_runtime_t *rt, uint8_t *out_buf, si
         dst += 3U;
     }
     return needed;
+}
+
+size_t fw_runtime_build_msg_binding_table(fw_runtime_t *rt, enum fw_uart_msg_type type, uint8_t *out_buf, size_t cap) {
+    if (!rt || !out_buf || !rt->qmk_enabled || cap < FW_UART_BINDING_TABLE_MAX_LEN ||
+        (type != FW_UART_MSG_TAP_DANCES && type != FW_UART_MSG_COMBOS))
+        return 0U;
+
+    uint16_t entries[FW_UART_BINDING_TABLE_MAX_COUNT][5];
+    size_t count = fw_qmk_read_binding_table(type, entries, FW_UART_BINDING_TABLE_MAX_COUNT);
+    out_buf[0] = (uint8_t)type;
+    wr_le32(out_buf + 1U, ++rt->uart_tx_seq);
+    out_buf[5] = (uint8_t)count;
+    uint8_t *dst = out_buf + FW_UART_BINDING_TABLE_HEADER_LEN;
+    for (size_t index = 0U; index < count; index++) {
+        for (size_t field = 0U; field < 5U; field++, dst += 2U) {
+            wr_le16(dst, entries[index][field]);
+        }
+    }
+    return (size_t)(dst - out_buf);
 }
 
 void fw_runtime_build_msg_qc(fw_runtime_t *rt, uint8_t out_buf[FW_UART_MSG_QC_LEN]) {

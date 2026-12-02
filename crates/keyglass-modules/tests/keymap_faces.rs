@@ -453,3 +453,49 @@ fn custom_position_names_still_follow_the_layer_zero_map() {
     assert_eq!(display.face(0)["label"], "Named position");
     assert_eq!(display.face(1)["label"], "b");
 }
+
+#[test]
+fn battery_powered_faces_show_the_firmware_dance_and_combo_without_host_topics() {
+    let bus = Broker::new("keyboard");
+    retained(&bus, "keyboard/state", json!({"platform_code": 2}));
+    retained(
+        &bus,
+        "keyboard/resolved_keys",
+        json!({"keys":[
+            {"keycode":0x5702,"source_layer":0}, {"keycode":4,"source_layer":0},
+            {"keycode":5,"source_layer":0}, {"keycode":0xe3,"source_layer":0}
+        ]}),
+    );
+    retained(
+        &bus,
+        "keyboard/tap_dances",
+        json!({"count":1,"entries":[dance(2, 41, 0x7e20)]}),
+    );
+    retained(
+        &bus,
+        "keyboard/combos",
+        json!({"count":1,"entries":[
+            {"index":0,"keys":[4,5,0,0],"output":41}
+        ]}),
+    );
+    // The actual keyboard obtains this from its synced on-disk action catalog.
+    retained(
+        &bus,
+        "system/actions",
+        json!({"slots":{"32":{
+            "action_id":"doom.play","short_label":"DOOM","dispatch":"keyboard"
+        }}}),
+    );
+    let mut display = Display::start(bus.clone());
+    let escape = display.face(0);
+    assert_eq!(escape["label"], "Esc");
+    assert_eq!(escape["corners"]["tr"]["text"], "DOOM");
+    assert!(escape["host_unavailable"].is_null());
+    assert_eq!(display.face(1)["corners"]["br"]["text"], "Combo");
+    assert_eq!(display.face(2)["corners"]["br"]["text"], "Combo");
+    assert_eq!(display.face(3)["icon"], "kbd_cmd");
+
+    retained(&bus, "keyboard/combos", json!({"count":0,"entries":[]}));
+    assert!(display.face(1)["corners"]["br"].is_null());
+    assert_eq!(display.face(0)["corners"]["tr"]["text"], "DOOM");
+}

@@ -1,9 +1,10 @@
 use crate::protocol::{
     FW_MSG_QC_DATA_LEN, FW_MSG_UPDATE_LEN, FW_UART_DEFAULT_DEV, FW_UART_FLAG_ANALOG_MODE,
-    FW_UART_FLAG_QC_MODE, FW_UART_MSG_ANALOG, FW_UART_MSG_FLUX_ACTION, FW_UART_MSG_QC_DATA,
-    FW_UART_MSG_RESOLVED_KEYS, FW_UART_MSG_UPDATE,
+    FW_UART_FLAG_QC_MODE, FW_UART_MSG_ANALOG, FW_UART_MSG_COMBOS, FW_UART_MSG_FLUX_ACTION,
+    FW_UART_MSG_QC_DATA, FW_UART_MSG_RESOLVED_KEYS, FW_UART_MSG_TAP_DANCES, FW_UART_MSG_UPDATE,
 };
 use crate::simple_hdlc::{simple_hdlc_encode, SimpleHdlcDecoder};
+use keyglass_bus::schema::{ComboEntry, TapDanceEntry, VialTable};
 use std::os::unix::io::RawFd;
 
 // Key-state message (type 2), laid out in docs/protocol/uart.md. Offsets are within the state
@@ -33,6 +34,7 @@ const ST_ACTIVE_PROFILE: usize = 0x65;
 const ST_KEYFRAME_ATTACH_STATE: usize = 0x6A;
 const ST_MODULE_TYPES: usize = 0x6B;
 const ST_QMK_KEYMAP_REV: usize = 0x6C;
+const ST_QMK_BINDING_TABLES: usize = 0x70;
 const ST_MODULE_BUTTONS: usize = 0x84;
 
 const QC_SENSOR_COUNT: usize = 198;
@@ -41,6 +43,14 @@ const MAX_TX_BACKLOG: usize = 1024;
 
 fn le_u32(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+fn replace_table<T: PartialEq>(old: &mut Option<VialTable<T>>, new: VialTable<T>) -> bool {
+    if old.as_ref() == Some(&new) {
+        return false;
+    }
+    *old = Some(new);
+    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +100,9 @@ pub struct FirmwareUartState {
     pub last_flux_action: FluxActionFrame,
     pub resolved_keymap_revision: u32,
     pub resolved_keys: Vec<ResolvedKeyFrameEntry>,
+    pub has_binding_tables: bool,
+    pub tap_dances: Option<VialTable<TapDanceEntry>>,
+    pub combos: Option<VialTable<ComboEntry>>,
     pub language_code: u32,
     pub platform_code: u32,
     pub active_profile: u32,
@@ -128,6 +141,9 @@ impl Default for FirmwareUartState {
             last_flux_action: FluxActionFrame::default(),
             resolved_keymap_revision: 0,
             resolved_keys: Vec::new(),
+            has_binding_tables: false,
+            tap_dances: None,
+            combos: None,
             language_code: 0,
             platform_code: 0,
             active_profile: 0,
@@ -367,6 +383,11 @@ impl UartBridge {
                 s.qmk_default_layer_bitfield = 1;
                 s.qmk_keymap_revision = 0;
             }
+            s.has_binding_tables = s.qmk_state_valid && st[ST_QMK_BINDING_TABLES] == 1;
+            if !s.has_binding_tables {
+                s.tap_dances = None;
+                s.combos = None;
+            }
             s.host_state_status = st[ST_HOST_LEDS];
             s.language_code = le_u32(st, ST_LANGUAGE);
             s.platform_code = le_u32(st, ST_PLATFORM);
@@ -453,6 +474,65 @@ impl UartBridge {
                 });
             }
             on_update(&self.state, msg_type);
+            return 0;
+        }
+        if matches!(msg_type, FW_UART_MSG_TAP_DANCES | FW_UART_MSG_COMBOS) {
+            let Some(count) = payload.get(5).copied() else {
+                return -1;
+            };
+            if count > 32 || payload.len() != 6 + usize::from(count) * 10 {
+                return -1;
+            }
+            let words = payload[6..]
+                .chunks_exact(10)
+                .enumerate()
+                .map(|(index, entry)| {
+                    let word = |at| u16::from_le_bytes([entry[at], entry[at + 1]]);
+                    (index as u8, [word(0), word(2), word(4), word(6), word(8)])
+                });
+            let changed = if msg_type == FW_UART_MSG_TAP_DANCES {
+                replace_table(
+                    &mut self.state.tap_dances,
+                    VialTable {
+                        count,
+                        entries: words
+                            .map(
+                                |(
+                                    index,
+                                    [on_tap, on_hold, on_double_tap, on_tap_hold, tapping_term_ms],
+                                )| {
+                                    TapDanceEntry {
+                                        index,
+                                        on_tap,
+                                        on_hold,
+                                        on_double_tap,
+                                        on_tap_hold,
+                                        tapping_term_ms,
+                                    }
+                                },
+                            )
+                            .collect(),
+                    },
+                )
+            } else {
+                replace_table(
+                    &mut self.state.combos,
+                    VialTable {
+                        count,
+                        entries: words
+                            .map(|(index, [k0, k1, k2, k3, output])| ComboEntry {
+                                index,
+                                keys: [k0, k1, k2, k3],
+                                output,
+                            })
+                            .collect(),
+                    },
+                )
+            };
+            if changed {
+                self.state.seq = le_u32(payload, 1);
+                on_update(&self.state, msg_type);
+            }
             return 0;
         }
         -1

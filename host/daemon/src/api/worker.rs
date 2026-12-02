@@ -153,6 +153,11 @@ impl FirmwareSync {
         if self.session != session {
             *self = Self {
                 session,
+                // Let the normal mirror replay firmware-owned tables before probing Vial. A
+                // legacy bridge/display won't announce a table, so fall back after the grace.
+                tap_dance_retry_after: device
+                    .bridge_link_generation()
+                    .map(|_| Instant::now() + Duration::from_secs(2)),
                 ..Default::default()
             };
         }
@@ -221,6 +226,17 @@ impl FirmwareSync {
                 }
             }
         }
+        use keyglass_bus::topics::KEYBOARD_TAP_DANCES;
+        let keyboard_owns_dances =
+            |msg: &keyglass_bus::BusMessage| msg.origin.as_deref() == Some("peer:keyboard");
+        if v2
+            .broker
+            .get_retained(KEYBOARD_TAP_DANCES)
+            .as_ref()
+            .is_some_and(keyboard_owns_dances)
+        {
+            return;
+        }
         let revision = v2.tap_dance_revision.load(Ordering::Acquire);
         if self.tap_dance_revision != Some(revision)
             && self
@@ -229,12 +245,17 @@ impl FirmwareSync {
         {
             match crate::usb::vial::read_tap_dances(|cmd| device.vial_xfer(cmd)) {
                 Ok(snapshot) => {
-                    let _ = v2.broker.publish(
-                        "keyboard/tap_dances",
+                    // The USB mirror may have delivered the keyboard's own snapshot while
+                    // Vial was in flight. Check ownership atomically with the fallback publish.
+                    let published = v2.broker.publish_if(
+                        KEYBOARD_TAP_DANCES,
                         snapshot,
                         keyglass_bus::PublishOptions::retained(),
+                        |retained| !retained.is_some_and(keyboard_owns_dances),
                     );
-                    self.tap_dance_revision = Some(revision);
+                    if matches!(published, Ok(Some(_))) {
+                        self.tap_dance_revision = Some(revision);
+                    }
                     self.tap_dance_retry_after = None;
                 }
                 Err(_) => {
