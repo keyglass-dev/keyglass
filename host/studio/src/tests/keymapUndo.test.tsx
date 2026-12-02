@@ -45,10 +45,8 @@ async function bindToDoom(keyIndex: number) {
   fireEvent.click(keyButton(keyIndex));
   await screen.findByText(`Key ${keyIndex}`);
   fireEvent.click(screen.getByRole("tab", { name: "Module Action" }));
+  // A click puts the action on the key, replacing what it did.
   fireEvent.click(await screen.findByRole("button", { name: /Play \/ Exit DOOM/ }));
-  // Binding an action asks how the key triggers it; "instead" is what the key does now.
-  const ask = await screen.findByRole("region", { name: "Bind Play / Exit DOOM" });
-  fireEvent.click(within(ask).getByRole("button", { name: /^Bind to / }));
 }
 
 describe("undo", () => {

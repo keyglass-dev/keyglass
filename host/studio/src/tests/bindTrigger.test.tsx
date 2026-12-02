@@ -52,10 +52,10 @@ async function openEditor(setup: (kb: FakeVialKeyboard) => void = () => {}, kb =
   return kb;
 }
 
-/** Picks Play / Exit DOOM in Module Action and returns the "how is it triggered" question. */
+/** Right-clicks Play / Exit DOOM in Module Action and returns the "how is it triggered" question. */
 async function chooseDoom() {
   fireEvent.click(screen.getByRole("tab", { name: "Module Action" }));
-  fireEvent.click(await screen.findByRole("button", { name: /Play \/ Exit DOOM/ }));
+  fireEvent.contextMenu(await screen.findByRole("button", { name: /Play \/ Exit DOOM/ }));
   return screen.findByRole("region", { name: "Bind Play / Exit DOOM" });
 }
 
@@ -207,7 +207,18 @@ describe("bind an action to keys pressed together", () => {
 });
 
 describe("bind an action instead of what a key does", () => {
-  it("is still one choice away, and Cancel changes nothing", async () => {
+  it("a left click puts the action on the key straight away, with Undo", async () => {
+    const kb = await openEditor();
+    fireEvent.click(screen.getByRole("tab", { name: "Module Action" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Play \/ Exit DOOM/ }));
+    await waitFor(() => expect(kb.keymap[0][0][0]).toBe(DOOM));
+    expect(screen.queryByRole("region", { name: "Bind Play / Exit DOOM" })).toBeNull();
+    const done = await toast("Esc on macOS → Play / Exit DOOM");
+    fireEvent.click(within(done).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(kb.keymap[0][0][0]).toBe(KC_ESC));
+  });
+
+  it("a right click offers the other ways, still with 'instead' first, and Cancel changes nothing", async () => {
     const kb = await openEditor();
     let ask = await chooseDoom();
     fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));

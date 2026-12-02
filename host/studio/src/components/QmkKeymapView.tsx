@@ -15,7 +15,7 @@ import {
 } from "../api/vialProtocol";
 import { type ExternalChange, useKeymap } from "../hooks/useKeymap";
 import { KeyboardSurface, type SurfaceKeyGeom } from "./KeyboardSurface";
-import { ActionPicker, categoryFor, type PickerCategory } from "./keymap/ActionPicker";
+import { ActionPicker, type PickerCategory } from "./keymap/ActionPicker";
 import { BindTriggerCard } from "./keymap/BindTriggerCard";
 import { type BindTrigger, type ComboPartner, planBind } from "./keymap/bindTrigger";
 import { ComboEditor } from "./keymap/ComboEditor";
@@ -574,8 +574,8 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
 
   /** Chooses an action to bind; the person then says how the selected key triggers it. */
   const chooseBindAction = useCallback((kc: number, name: string) => {
+    setComboPartners([]);
     setPendingBind({ keycode: kc, name });
-    setEditorMode("action");
   }, []);
   const cancelBind = useCallback(() => {
     setPendingBind(null);
@@ -590,6 +590,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
     boundFromModule.current = bindActionId;
     const action = Object.values(actionsBySlot).find((a) => a.action_id === bindActionId);
     if (action) {
+      setEditorMode("action");
       chooseBindAction(action.keycode, action.label || action.short_label || action.action_id);
       return;
     }
@@ -655,7 +656,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
       e.dataTransfer.setData("text/plain", label);
       e.dataTransfer.effectAllowed = "copy";
     },
-    title: `Click to bind to Key ${selectedKey}, or drag onto any keycap above`,
+    title: `Click to put this on Key ${selectedKey} · right-click for more ways (when held, double-tapped, together with another key) · or drag onto any keycap`,
   });
 
   const handleDropOnKey = useCallback(
@@ -665,19 +666,13 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
       try {
         const parsed = JSON.parse(raw) as { kc?: number; label?: string };
         if (typeof parsed.kc !== "number") return;
-        if (categoryFor(parsed.kc) === "action") {
-          // Dropping an action on a key asks how that key should trigger it.
-          setComboPartners([]);
-          setSelectedKey(keyIndex);
-          chooseBindAction(parsed.kc, parsed.label ?? actionWords(parsed.kc, describeCtx));
-        } else {
-          void assignKeycode(parsed.kc, parsed.label, keyIndex);
-        }
+        // Dropping replaces what the key does, like a click; right-click a choice for other ways.
+        void assignKeycode(parsed.kc, parsed.label, keyIndex);
       } catch {
         // ignore invalid drop payload
       }
     },
-    [assignKeycode, chooseBindAction, describeCtx],
+    [assignKeycode],
   );
 
   // Live "Press any key..." capture mode
@@ -1310,7 +1305,7 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
                   className={`kg-seg-btn ${editorMode === m ? "is-active" : ""}`}
                   onClick={() => {
                     setEditorMode(m);
-                    if (m !== "action") cancelBind();
+                    cancelBind();
                   }}
                 >
                   {lbl}
@@ -1344,9 +1339,11 @@ export const QmkKeymapView: React.FC<QmkKeymapViewProps> = ({
               label="Key binding"
               value={pickerCategory === "action" && pendingBind ? pendingBind.keycode : currentKeycode}
               category={pickerCategory}
-              onPick={(kc, lbl) =>
-                pickerCategory === "action" ? chooseBindAction(kc, lbl) : void assignKeycode(kc, lbl)
-              }
+              onPick={(kc, lbl) => {
+                cancelBind();
+                void assignKeycode(kc, lbl);
+              }}
+              onPickWithOptions={(kc, lbl) => chooseBindAction(kc, lbl)}
               actionsBySlot={actionsBySlot}
               layerCount={shownLayers}
               layerName={layerDisplayName}

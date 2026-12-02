@@ -71,6 +71,8 @@ export interface ActionPickerProps {
   label: string;
   value: number;
   onPick: (kc: number, label: string) => void;
+  /** Right-click on a choice: offer the other ways to bind it (when held, double-tapped, combo). */
+  onPickWithOptions?: (kc: number, label: string) => void;
   actionsBySlot: Record<number, ActionSlotInfo>;
   layerCount: number;
   layerName: (layer: number) => string;
@@ -87,6 +89,7 @@ export const ActionPicker: React.FC<ActionPickerProps> = ({
   label,
   value,
   onPick,
+  onPickWithOptions,
   actionsBySlot,
   layerCount,
   layerName,
@@ -120,6 +123,14 @@ export const ActionPicker: React.FC<ActionPickerProps> = ({
   const layers = Math.max(1, layerCount);
   const actions = useMemo(() => bindableActions(actionsBySlot), [actionsBySlot]);
 
+  const withOptions = (kc: number, text: string) =>
+    onPickWithOptions
+      ? (e: React.MouseEvent) => {
+          e.preventDefault();
+          onPickWithOptions(kc, text);
+        }
+      : undefined;
+
   const chip = (kc: number, text: string, extra?: { wide?: boolean; sub?: string; color?: string; title?: string }) => (
     <button
       key={kc}
@@ -129,6 +140,7 @@ export const ActionPicker: React.FC<ActionPickerProps> = ({
       title={extra?.title}
       {...chipProps?.(kc, text)}
       onClick={() => onPick(kc, text)}
+      onContextMenu={withOptions(kc, text)}
     >
       <span style={extra?.color ? { color: extra.color } : undefined}>{text}</span>
       {extra?.sub && <small className="kg-muted">{extra.sub}</small>}
@@ -178,6 +190,11 @@ export const ActionPicker: React.FC<ActionPickerProps> = ({
             </button>
           ))}
         </div>
+      )}
+      {onPickWithOptions && (
+        <p className="kg-muted" style={{ margin: "4px 0 8px", fontSize: 12 }}>
+          Click to put it on the key. Right-click for more ways: when held, double-tapped, or together with another key.
+        </p>
       )}
 
       {category === "key" && (
@@ -247,6 +264,7 @@ export const ActionPicker: React.FC<ActionPickerProps> = ({
               disabled={(mods & 0x0f) === 0}
               {...((mods & 0x0f) !== 0 ? chipProps?.(shortcut, shortcutLabel) : {})}
               onClick={() => onPick(shortcut, shortcutLabel)}
+              onContextMenu={withOptions(shortcut, shortcutLabel)}
             >
               Use {(mods & 0x0f) !== 0 ? shortcutLabel : "shortcut"}
             </button>
