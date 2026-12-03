@@ -753,22 +753,27 @@ pub fn await_factory(svc: &UpdateService, job: &mut JobRecord, i: usize) -> Resu
             disarmed_streak = 0;
             return false;
         }
-        // Factory `garfield` does not implement `STAT_FILE` (105), so verify absence positively
-        // using `GET_FILE` (101) and `GET_FILE_LIST` (100). Transient USB I/O failures must NEVER
-        // count as "disarmed": if `RESCUE_DIR` itself was deleted (`rm -rf`), confirm the bridge
-        // file server is actually answering `ACK` by reading `factory-restore/manifest.sha256`.
-        if svc.device.get_file(device_paths::RESCUE_ARMED).is_ok() {
-            disarmed_streak = 0;
-            return false;
-        }
+        // Factory `garfield` does not implement `STAT_FILE` (105), and its file listings omit
+        // directories. Accept a listing without `armed`, or explicit bridge NAKs for BOTH the
+        // marker and deleted rescue directory plus an ACK for the staged manifest. Generic
+        // transport errors must never become evidence of cleanup, even if a later read works.
+        let bridge_nak = |error: &str| error.starts_with("Device returned NAK (");
+        let armed_error = match svc.device.get_file(device_paths::RESCUE_ARMED) {
+            Ok(_) => {
+                disarmed_streak = 0;
+                return false;
+            }
+            Err(error) => error,
+        };
         let positively_disarmed = match svc.device.list_files(device_paths::RESCUE_DIR) {
             Ok(entries) => !entries
                 .iter()
                 .any(|(name, _)| name == "armed" || name.ends_with("/armed")),
-            Err(_) => {
+            Err(error) if bridge_nak(&armed_error) && bridge_nak(&error) => {
                 let manifest = format!("{}/manifest.sha256", device_paths::FACTORY_RESTORE_DIR);
                 svc.device.get_file(&manifest).is_ok()
             }
+            Err(_) => false,
         };
         if !positively_disarmed {
             disarmed_streak = 0;

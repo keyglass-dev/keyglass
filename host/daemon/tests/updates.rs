@@ -231,6 +231,9 @@ struct Kb {
     /// What flashing firmware fails with, while set.
     flash_error: Option<String>,
     saved_plans: Vec<serde_json::Value>,
+    /// Simulate failed rescue-marker reads/listings even while unrelated files remain readable.
+    /// Each flag selects an explicit device NAK rather than a transport failure.
+    rescue_probe_errors: Option<(bool, bool)>,
     /// The firmware's press-refinement storage, kept across firmware flashes.
     press: keyglassd::usb::press_refinement::FirmwareStore,
 }
@@ -410,13 +413,17 @@ impl DeviceSink for MockKeyboard {
         Ok(out)
     }
     fn get_file(&self, path: &str) -> Result<Vec<u8>, String> {
-        self.kb
-            .lock()
-            .unwrap()
-            .files
-            .get(path)
-            .cloned()
-            .ok_or_else(|| "NAK".into())
+        let g = self.kb.lock().unwrap();
+        if path == "/home/root/.keyglass/rescue/armed" {
+            if let Some((nak, _)) = g.rescue_probe_errors {
+                return Err(if nak {
+                    "Device returned NAK (type=0, packets=0, bytes=0)".into()
+                } else {
+                    "USB read timed out".into()
+                });
+            }
+        }
+        g.files.get(path).cloned().ok_or_else(|| "NAK".into())
     }
     fn put_file(&self, path: &str, data: &[u8]) -> Result<(), String> {
         let mut g = self.kb.lock().unwrap();
@@ -437,6 +444,18 @@ impl DeviceSink for MockKeyboard {
         Ok(self.kb.lock().unwrap().files.contains_key(path))
     }
     fn list_files(&self, dir: &str) -> Result<Vec<(String, u64)>, String> {
+        {
+            let g = self.kb.lock().unwrap();
+            if dir == "/home/root/.keyglass/rescue" {
+                if let Some((_, nak)) = g.rescue_probe_errors {
+                    return Err(if nak {
+                        "Device returned NAK (type=0, packets=0, bytes=0)".into()
+                    } else {
+                        "USB read timed out".into()
+                    });
+                }
+            }
+        }
         let prefix = format!("{dir}/");
         Ok(self
             .kb
@@ -1896,6 +1915,47 @@ async fn converting_and_resetting_to_factory_round_trips_the_persisted_keymap() 
     );
     drop(g);
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn factory_firmware_waits_for_positive_rescue_cleanup_even_when_manifest_is_readable() {
+    for (marker_nak, directory_nak, should_succeed) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        let tmp = temp_dir("rescue_cleanup");
+        let k = keys();
+        let site = tmp.join("site");
+        std::fs::create_dir_all(&site).unwrap();
+        let (url, _, _, _) = factory_site(&k, &site, true);
+        let kb = MockKeyboard::new(KEYGLASS_1_0_0);
+        factory_keyboard_behaviour(&kb);
+        {
+            let mut g = kb.kb.lock().unwrap();
+            g.fw_keymap = Some(default_keymap_blob());
+            g.rescue_probe_errors = Some((marker_nak, directory_nak));
+        }
+        let mut cfg = config(&tmp.join("data"), file_url(&site), None, &k);
+        cfg.factory_container_url = Some(url);
+        let d = daemon(kb.clone(), cfg).await;
+        let id = start_job(&d, "/v1/conversion/restore", r#"{"confirm":true}"#).await;
+        let job = wait_job(&d, &id).await;
+        assert_eq!(job["state"] == "succeeded", should_succeed, "{job}");
+        let g = kb.kb.lock().unwrap();
+        assert!(g
+            .files
+            .contains_key("/home/root/.keyglass/factory-restore/manifest.sha256"));
+        assert_eq!(
+            g.writes.iter().any(|w| w.starts_with("flash")),
+            should_succeed,
+            "firmware reboot needs positive rescue cleanup, not unrelated readable files: {:?}",
+            g.writes
+        );
+        drop(g);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 
 #[tokio::test]
