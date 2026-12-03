@@ -2,8 +2,8 @@ Package: keyglass-bridge
 Version: 1.0.0
 Architecture: aarch64
 Maintainer: Keyglass Contributors
-Conflicts: garfield
-Replaces: garfield
+Conflicts: garfield, openflux-bridge
+Replaces: garfield, openflux-bridge
 Description: Keyglass keyboard USB gadget, UART bridge, and display IPC daemon
 Section: utils
 Priority: optional

@@ -434,7 +434,7 @@ if [ -z "$ROOT" ]; then
     umount -l "/dev/ffs-keyglass" 2>/dev/null || true
 fi
 
-opkg remove keyglass-display keyglass-bridge 2>/dev/null || true
+opkg remove keyglass-display keyglass-bridge openflux-display openflux-bridge 2>/dev/null || true
 
 if ! opkg install --force-downgrade --force-reinstall "$BRIDGE_IPK" "$DISPLAY_IPK"; then
     echo "ERROR: factory package install failed; reinstating rescued Keyglass bridge" >&2
