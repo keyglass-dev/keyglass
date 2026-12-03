@@ -324,6 +324,15 @@ impl KeyboardUsbClient {
         self.transact(FIRMWARE_TARGET, FW_CMD_GET_KEYMAP, &[], 5000)
     }
 
+    /// Flashes the attached keyboard while binding its application and bootloader identities
+    /// within this client's USB context. Windows assigns synthetic bus numbers per context,
+    /// so a path captured here must never be compared against a different context's numbers.
+    pub fn flash_uf2(&self, bytes: &[u8]) -> Result<String, String> {
+        crate::usb::picoboot::flash_uf2_live(&self.ctx, bytes, || {
+            self.enter_firmware_bootloader().map_err(|e| e.to_string())
+        })
+    }
+
     pub fn enter_firmware_bootloader(&self) -> Result<(u8, Vec<u8>), UsbError> {
         let devs = self
             .ctx

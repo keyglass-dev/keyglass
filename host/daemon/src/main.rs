@@ -986,11 +986,7 @@ impl DeviceSink for UsbDeviceSink {
         let bytes =
             std::fs::read(&expanded).map_err(|e| format!("read {}: {e}", expanded.display()))?;
         let client = self.client()?;
-        keyglassd::usb::picoboot::flash_uf2_live(&bytes, || {
-            client
-                .enter_firmware_bootloader()
-                .map_err(|e| e.to_string())
-        })
+        client.flash_uf2(&bytes)
     }
 
     fn get_file(&self, path: &str) -> Result<Vec<u8>, String> {

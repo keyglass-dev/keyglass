@@ -397,7 +397,10 @@ impl Drop for PicobootSession {
     }
 }
 
-pub fn flash_uf2_live(
+/// Uses the same context that captures the firmware path in `enter_bootloader`: Windows
+/// synthetic bus numbers are not portable between independently initialized USB contexts.
+pub(crate) fn flash_uf2_live(
+    ctx: &rusb::Context,
     uf2_bytes: &[u8],
     enter_bootloader: impl FnOnce() -> Result<(u8, Vec<u8>), String>,
 ) -> Result<String, String> {
@@ -406,7 +409,6 @@ pub fn flash_uf2_live(
 
     let plan = parse_uf2_image(uf2_bytes)?;
     let expected_sha = format!("{:x}", Sha256::digest(&plan.image));
-    let ctx = rusb::Context::new().map_err(|e| format!("libusb init: {e}"))?;
 
     // Snapshot any pre-existing RPI-RP2 volumes BEFORE rebooting the keyboard into BOOTSEL so
     // the Windows mass-storage fallback NEVER flashes an unrelated Raspberry Pi Pico!
@@ -433,12 +435,12 @@ pub fn flash_uf2_live(
     };
 
     let boot_deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
-    while std::time::Instant::now() < boot_deadline && !is_bound_picoboot_present(&ctx) {
+    while std::time::Instant::now() < boot_deadline && !is_bound_picoboot_present(ctx) {
         std::thread::sleep(std::time::Duration::from_millis(120));
     }
 
     let write_addr = RP2040_FLASH_BASE + plan.flash_offset;
-    let lfs_sha = match PicobootSession::open_at_path(&ctx, fw_bus, &fw_ports) {
+    let lfs_sha = match PicobootSession::open_at_path(ctx, fw_bus, &fw_ports) {
         Ok(mut pb) => {
             let res = (|| -> Result<String, String> {
                 let _ = pb.cmd(PC_EXCLUSIVE_ACCESS, &[2], &[], 0)?;
@@ -490,7 +492,10 @@ pub fn flash_uf2_live(
         }
     };
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    // Windows may need extra time to bind the composite device after a UF2 mass-storage
+    // reboot, especially when switching between factory and Keyglass firmware descriptors.
+    let reconnect_wait = if cfg!(target_os = "windows") { 20 } else { 8 };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(reconnect_wait);
     while std::time::Instant::now() < deadline {
         if let Ok(devs) = ctx.devices() {
             if devs.iter().any(|d| {
@@ -551,12 +556,20 @@ fn flash_uf2_via_windows_rp2_volume(
         }
         if let Some(&ch) = newly_mounted.first() {
             let dst = std::path::PathBuf::from(format!("{ch}:\\keyglass-firmware.uf2"));
-            std::fs::write(&dst, uf2_bytes).map_err(|e| {
-                format!(
-                    "PICOBOOT unavailable ({picoboot_err}); failed writing UF2 to {}: {e}",
-                    dst.display()
-                )
-            })?;
+            // Finish flushing Windows' filesystem cache before waiting for the RP2040's
+            // reboot; a successful buffered write alone does not mean the UF2 reached it.
+            use std::io::Write;
+            std::fs::File::create(&dst)
+                .and_then(|mut file| {
+                    file.write_all(uf2_bytes)?;
+                    file.sync_all()
+                })
+                .map_err(|e| {
+                    format!(
+                        "PICOBOOT unavailable ({picoboot_err}); failed writing/flushing UF2 to {}: {e}",
+                        dst.display()
+                    )
+                })?;
             return Ok("uf2-mass-storage".to_string());
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
