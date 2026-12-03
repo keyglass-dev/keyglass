@@ -12,7 +12,8 @@ use crate::lua_runtime::ModuleRuntime;
 use crate::registry::{DiscoveredModule, ModuleInstanceState};
 use keyglass_bus::{
     topics, Broker, FrameLayout, HostConnectionState, KeyEvent, KeyEventKind, KeyboardGeometry,
-    KeyboardState, PublishOptions, SystemMetrics,
+    KeyboardState, MediaNowPlaying, PublishOptions, ResolvedKeyEntry, ResolvedKeysState,
+    SystemMetrics, WeatherState,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -66,6 +67,15 @@ pub fn validate_module_behavior(
         if !p.is_file() {
             errors.push(format!(
                 "declared shader entrypoint missing: {}",
+                p.display()
+            ));
+        }
+    }
+    if let Some(kb_bin_rel) = &m.entrypoints.keyboard_bin {
+        let p = discovered.path.join(kb_bin_rel);
+        if !p.is_file() {
+            errors.push(format!(
+                "declared keyboard_bin entrypoint missing: {}",
                 p.display()
             ));
         }
@@ -194,14 +204,37 @@ fn seed_canonical_fixtures(broker: &Broker, geometry: &KeyboardGeometry) {
         json!({ "app_id": "com.apple.Safari", "process_name": "Safari", "window_title": "Keyglass" }),
         PublishOptions::retained(),
     );
-    let _ = broker.publish(
-        "host/media/now_playing",
-        json!({ "title": "Track", "artist": "Artist", "playing": true, "progress_sec": 42, "duration_sec": 180 }),
+    let _ = broker.publish_typed(
+        topics::HOST_MEDIA_NOW_PLAYING,
+        &MediaNowPlaying {
+            playing: true,
+            title: "Track".into(),
+            artist: "Artist".into(),
+            album: String::new(),
+            position_sec: 42.0,
+            length_sec: 180.0,
+            track_id: String::new(),
+            art_base64: String::new(),
+        },
         PublishOptions::retained(),
     );
-    let _ = broker.publish(
-        "host/weather/current",
-        json!({ "temp_c": 18.5, "condition": "Clear", "city": "Denver", "high_c": 22.0, "low_c": 9.0, "hourly": [] }),
+    let _ = broker.publish_typed(
+        topics::HOST_WEATHER_CURRENT,
+        &WeatherState {
+            city: "Denver".into(),
+            temp: 18.5,
+            high: 22.0,
+            low: 9.0,
+            condition: "Clear".into(),
+            is_day: true,
+            celsius: true,
+            ready: true,
+            aqi: Some(25),
+            sunrise: "06:30".into(),
+            sunset: "19:45".into(),
+            utc_offset_sec: Some(-25200),
+            hourly: Vec::new(),
+        },
         PublishOptions::retained(),
     );
     let _ = broker.publish(
@@ -222,16 +255,25 @@ fn seed_canonical_fixtures(broker: &Broker, geometry: &KeyboardGeometry) {
         }),
         PublishOptions::retained(),
     );
-    let _ = broker.publish(
-        "keyboard/resolved_keys",
-        json!({
-            "active_layer": 0,
-            "keys": [
-                { "keycode": 0x29, "source_layer": 0 },
-                { "keycode": 0x04, "source_layer": 0 },
-                { "keycode": 0x5221, "source_layer": 0 }
-            ]
-        }),
+    let _ = broker.publish_typed(
+        topics::KEYBOARD_RESOLVED_KEYS,
+        &ResolvedKeysState {
+            keymap_revision: 1,
+            keys: vec![
+                ResolvedKeyEntry {
+                    keycode: 0x29,
+                    source_layer: 0,
+                },
+                ResolvedKeyEntry {
+                    keycode: 0x04,
+                    source_layer: 0,
+                },
+                ResolvedKeyEntry {
+                    keycode: 0x5221,
+                    source_layer: 0,
+                },
+            ],
+        },
         PublishOptions::retained(),
     );
 }

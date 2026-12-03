@@ -102,6 +102,50 @@ impl PairedUsbTransport for KeyboardUsbClient {
     }
 }
 
+struct MuxAwareTransport<'a> {
+    client: &'a KeyboardUsbClient,
+    mux: Option<Arc<keyglassd::usb::v2_mux::V2UsbMux>>,
+}
+
+impl PairedUsbTransport for MuxAwareTransport<'_> {
+    fn stat_file(&self, remote_path: &str) -> Result<bool, String> {
+        if let Some(ref m) = self.mux {
+            return m.stat_file(remote_path);
+        }
+        PairedUsbTransport::stat_file(self.client, remote_path)
+    }
+    fn get_file(&self, remote_path: &str) -> Result<Vec<u8>, String> {
+        if let Some(ref m) = self.mux {
+            return m.get_file(remote_path);
+        }
+        PairedUsbTransport::get_file(self.client, remote_path)
+    }
+    fn put_file(&self, remote_path: &str, data: &[u8]) -> Result<(), String> {
+        if let Some(ref m) = self.mux {
+            return m.put_file(remote_path, data);
+        }
+        PairedUsbTransport::put_file(self.client, remote_path, data)
+    }
+    fn delete_file(&self, remote_path: &str) -> Result<(), String> {
+        if let Some(ref m) = self.mux {
+            return m.delete_file(remote_path);
+        }
+        PairedUsbTransport::delete_file(self.client, remote_path)
+    }
+    fn get_keymap(&self) -> Result<Vec<u8>, String> {
+        PairedUsbTransport::get_keymap(self.client)
+    }
+    fn send_keymap(&self, blob: &[u8]) -> Result<(), String> {
+        PairedUsbTransport::send_keymap(self.client, blob)
+    }
+    fn get_profile_settings(&self) -> Result<Vec<u8>, String> {
+        PairedUsbTransport::get_profile_settings(self.client)
+    }
+    fn send_profile_settings(&self, transfer_bytes: &[u8]) -> Result<(), String> {
+        PairedUsbTransport::send_profile_settings(self.client, transfer_bytes)
+    }
+}
+
 fn parse_nul_listing(listing: &str) -> Vec<&str> {
     listing
         .split('\0')
@@ -295,6 +339,23 @@ fn execute_atomic_save(
                     return Err(format!(
                         "put_file({}): {e} (firmware keymap rolled back cleanly)",
                         device_paths::KEYMAP_JSON
+                    ));
+                }
+                Err(_) if prev_bridge_km.is_none() => {
+                    // No prior keymap.json existed; if stat confirms it's still absent, roll back firmware cleanly.
+                    if matches!(transport.stat_file(device_paths::KEYMAP_JSON), Ok(false)) {
+                        if let Err(rb_err) = transport.send_keymap(prev_fw) {
+                            return Err(format!(
+                                "PARTIAL_SAVE_MISMATCH: bridge keymap.json failed ({e}) and the firmware rollback failed ({rb_err}); pull or save again"
+                            ));
+                        }
+                        return Err(format!(
+                            "put_file({}): {e} (firmware keymap rolled back cleanly)",
+                            device_paths::KEYMAP_JSON
+                        ));
+                    }
+                    return Err(format!(
+                        "PARTIAL_SAVE_UNKNOWN: bridge keymap.json write failed ({e}) and readback failed or differed; pull or save again"
                     ));
                 }
                 Ok(_) | Err(_) => {
@@ -710,20 +771,15 @@ impl DeviceSink for UsbDeviceSink {
                             .and_then(|c| c.get_firmware_version().ok());
                         obj.insert("firmware".into(), serde_json::json!(fw));
                     }
-                    // Read real installed display version stamp and ensure canonical `keyglass-display <ver>` prefix
-                    let raw_disp = m
+                    // Read the Keyglass-written display version stamp when present; only prepend
+                    // `keyglass-display ` for that Keyglass stamp, never for a factory display version.
+                    let stamp_disp = m
                         .get_file("/home/root/.keyglass/versions/display")
                         .ok()
                         .and_then(|b| String::from_utf8(b).ok())
                         .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| {
-                            obj.get("display")
-                                .and_then(|x| x.as_str())
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty())
-                        });
-                    if let Some(disp) = raw_disp {
+                        .filter(|s| !s.is_empty());
+                    if let Some(disp) = stamp_disp {
                         let canon_disp = if disp.starts_with("keyglass-display ") {
                             disp
                         } else {
@@ -798,7 +854,11 @@ impl DeviceSink for UsbDeviceSink {
 
     fn save_config_dir(&self, save_plan: &serde_json::Value) -> Result<(), String> {
         let client = self.client()?;
-        execute_atomic_save(client, save_plan)
+        let transport = MuxAwareTransport {
+            client,
+            mux: self.active_mux(),
+        };
+        execute_atomic_save(&transport, save_plan)
     }
 
     fn pull_config_dir(&self) -> Result<serde_json::Value, String> {
@@ -857,24 +917,42 @@ impl DeviceSink for UsbDeviceSink {
         let versions = self.versions();
         if let Some(m) = self.active_mux() {
             // Backup directly over the live OFV2 mux without contending for the legacy v1 USB lock!
-            let out_path = std::path::Path::new(out_dir);
-            std::fs::create_dir_all(out_path).map_err(|e| format!("mkdir backup: {e}"))?;
+            let out_path = keyglassd::api::assets::expand_home_path(out_dir);
+            std::fs::create_dir_all(&out_path).map_err(|e| format!("mkdir backup: {e}"))?;
             let mut saved = 0usize;
             for name in [
-                "state.json",
+                "modules_state.json",
+                "profiles.json",
                 "display_prefs.json",
                 "sync_meta.json",
                 "resolved_keys.json",
+                "state.json",
             ] {
                 let remote = format!("/home/root/keyglass/v2/{name}");
                 if let Ok(bytes) = m.get_file(&remote) {
-                    if std::fs::write(out_path.join(name), bytes).is_ok() {
-                        saved += 1;
-                    }
+                    std::fs::write(out_path.join(name), bytes)
+                        .map_err(|e| format!("write {name}: {e}"))?;
+                    saved += 1;
+                }
+            }
+            if let Some(client) = self.client.as_ref() {
+                if let Ok(km) = client.get_keymap() {
+                    std::fs::write(out_path.join("firmware_keymap.bin"), km)
+                        .map_err(|e| format!("write firmware_keymap.bin: {e}"))?;
+                    saved += 1;
+                }
+                if let Ok(ps) = client.get_profile_settings() {
+                    std::fs::write(out_path.join("firmware_profile_settings.bin"), ps)
+                        .map_err(|e| format!("write firmware_profile_settings.bin: {e}"))?;
+                    saved += 1;
                 }
             }
             if let Ok(vj) = serde_json::to_vec_pretty(&versions) {
-                let _ = std::fs::write(out_path.join("versions.json"), vj);
+                std::fs::write(out_path.join("versions.json"), vj)
+                    .map_err(|e| format!("write versions.json: {e}"))?;
+            }
+            if saved == 0 {
+                return Err("No keyboard configuration files could be backed up".into());
             }
             return Ok(format!(
                 "Backed up {saved} Keyglass keyboard config files + versions to {}",
@@ -930,10 +1008,8 @@ impl DeviceSink for UsbDeviceSink {
         }
         let client = self.client()?;
         let raw = client.get_file_list(dir).map_err(|e| e.to_string())?;
-        Ok(raw
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
+        Ok(parse_nul_listing(&raw)
+            .into_iter()
             .map(|name| (name.to_string(), 0))
             .collect())
     }
@@ -981,8 +1057,9 @@ impl DeviceSink for UsbDeviceSink {
 
     fn confirm_bridge_install(&self) -> Result<(), String> {
         if let Some(m) = self.active_mux() {
-            let _ = m.delete_file(device_paths::BRIDGE_ROLLBACK_ARMED);
-            return Ok(());
+            return m
+                .delete_file(device_paths::BRIDGE_ROLLBACK_ARMED)
+                .map_err(|e| format!("delete rollback armed sentinel: {e}"));
         }
         let client = self.client()?;
         // DELETE_FILE succeeds when the file is already gone and fails only on real errors.

@@ -7,6 +7,7 @@ use keyglass_bus::KeyboardGeometry;
 use keyglass_modules::{DrawCommand, TextAlign};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 pub struct Canvas2D {
@@ -15,11 +16,11 @@ pub struct Canvas2D {
     /// Straight-alpha RGBA8 pixels (`width * height * 4`).
     pub rgba: Vec<u8>,
     is_clean: bool,
-    cached_legends: Option<Vec<u8>>,
+    cached_legends: Option<(usize, Vec<u8>)>,
     clip: Option<(i32, i32, i32, i32)>,
     font: Option<Font>,
     glyph_cache: HashMap<(char, u16), (fontdue::Metrics, Vec<u8>)>,
-    image_cache: HashMap<String, (Option<SystemTime>, RgbaImage)>,
+    image_cache: HashMap<String, (Option<SystemTime>, Arc<RgbaImage>)>,
 }
 
 impl Canvas2D {
@@ -46,9 +47,13 @@ impl Canvas2D {
         self.clip = None;
     }
 
-    /// Blits the cached keycap rims + legends layer (building it once on first call).
+    /// Blits the cached keycap rims + legends layer (building it once per key count).
     pub fn blit_cached_default_key_legends(&mut self, geom: &KeyboardGeometry, labels: &[&str]) {
-        if self.cached_legends.is_none() {
+        if self
+            .cached_legends
+            .as_ref()
+            .is_none_or(|(klen, _)| *klen != geom.keys.len())
+        {
             let saved = std::mem::replace(
                 &mut self.rgba,
                 vec![0u8; (self.width as usize) * (self.height as usize) * 4],
@@ -58,9 +63,9 @@ impl Canvas2D {
             self.draw_default_key_legends(geom, labels);
             let baked = std::mem::replace(&mut self.rgba, saved);
             self.is_clean = prev_clean;
-            self.cached_legends = Some(baked);
+            self.cached_legends = Some((geom.keys.len(), baked));
         }
-        if let Some(ref baked) = self.cached_legends {
+        if let Some((_, ref baked)) = self.cached_legends {
             if self.is_clean {
                 self.rgba.copy_from_slice(baked);
             } else {
@@ -95,12 +100,11 @@ impl Canvas2D {
         for cmd in commands {
             match cmd {
                 DrawCommand::Clip { x, y, w, h } => {
-                    self.clip = Some((
-                        (*x).floor() as i32,
-                        (*y).floor() as i32,
-                        (*x + *w).ceil() as i32,
-                        (*y + *h).ceil() as i32,
-                    ));
+                    let x0 = ((*x).floor() as i32).clamp(0, self.width as i32);
+                    let y0 = ((*y).floor() as i32).clamp(0, self.height as i32);
+                    let x1 = ((*x + *w).ceil() as i32).clamp(x0, self.width as i32);
+                    let y1 = ((*y + *h).ceil() as i32).clamp(y0, self.height as i32);
+                    self.clip = Some((x0, y0, x1, y1));
                 }
                 DrawCommand::ClearClip => self.clip = None,
                 DrawCommand::Rect { x, y, w, h, color } => {
@@ -621,14 +625,17 @@ impl Canvas2D {
             let m = *m;
             let gx = (pen_x + m.xmin as f32).round() as i32;
             let gy = (baseline_y - m.height as f32 - m.ymin as f32).round() as i32;
-            let (clip_x0, clip_y0, clip_x1, clip_y1) =
+            let (cx0, cy0, cx1, cy1) =
                 self.clip
                     .unwrap_or((0, 0, self.width as i32, self.height as i32));
+            let clip_x0 = cx0.clamp(0, self.width as i32);
+            let clip_y0 = cy0.clamp(0, self.height as i32);
+            let clip_x1 = cx1.clamp(clip_x0, self.width as i32);
+            let clip_y1 = cy1.clamp(clip_y0, self.height as i32);
             let row_start = (clip_y0 - gy).max(0) as usize;
             let row_end = (clip_y1 - gy).min(m.height as i32).max(0) as usize;
             let col_start = (clip_x0 - gx).max(0) as usize;
             let col_end = (clip_x1 - gx).min(m.width as i32).max(0) as usize;
-            let bmp_ptr = bitmap.as_ptr();
             let bmp_w = m.width;
 
             self.is_clean = false;
@@ -637,7 +644,7 @@ impl Canvas2D {
                 let dst_row = py * w_usize;
                 let src_row = row * bmp_w;
                 for col in col_start..col_end {
-                    let cov = unsafe { *bmp_ptr.add(src_row + col) } as u32;
+                    let cov = bitmap[src_row + col] as u32;
                     if cov < 3 {
                         continue;
                     }
@@ -686,14 +693,18 @@ impl Canvas2D {
         if needs_load {
             if let Ok(img) = image::open(Path::new(path)) {
                 self.image_cache
-                    .insert(path.to_string(), (mtime, img.to_rgba8()));
+                    .insert(path.to_string(), (mtime, Arc::new(img.to_rgba8())));
             } else if !self.image_cache.contains_key(path) {
                 return;
             }
         }
-        let Some((_, img)) = self.image_cache.get(path).cloned() else {
+        let Some((_, img)) = self.image_cache.get(path) else {
             return;
         };
+        let img = Arc::clone(img);
+        if img.width() == 0 || img.height() == 0 {
+            return;
+        }
         let (x0, y0, x1, y1) = self.bounds(x, y, x + w, y + h);
         let iw = img.width() as f32;
         let ih = img.height() as f32;

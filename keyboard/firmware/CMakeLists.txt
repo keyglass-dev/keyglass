@@ -91,8 +91,17 @@ target_include_directories(keyglass_qmk PRIVATE
     ${QMK_DIR}/platforms
 )
 
+# Defined before both targets: the QMK library and the firmware must agree on struct layouts.
+set(FW_VERSION "${KEYGLASS_FIRMWARE_VERSION}")
+if(DEFINED KEYGLASS_VERSION AND NOT "${KEYGLASS_VERSION}" STREQUAL "")
+    set(FW_VERSION "${KEYGLASS_VERSION}")
+endif()
+
+option(FW_ENABLE_PRESS_REFINEMENT "Run installed press-refinement data in the scan loop" ON)
+
 target_compile_definitions(keyglass_qmk PRIVATE
-    FW_PROJECT_VERSION="${KEYGLASS_FIRMWARE_VERSION}"
+    FW_PROJECT_VERSION="${FW_VERSION}"
+    FW_ENABLE_PRESS_REFINEMENT=$<BOOL:${FW_ENABLE_PRESS_REFINEMENT}>
     QMK_KEYBOARD_H="keyglass_qmk.h"
     KEYMAP_C="fw_qmk_keymap.c"
 )
@@ -137,12 +146,6 @@ target_include_directories(keyglass_firmware PRIVATE
     ${LFS_DIR}
 )
 
-set(FW_VERSION "${KEYGLASS_FIRMWARE_VERSION}")
-if(DEFINED KEYGLASS_VERSION AND NOT "${KEYGLASS_VERSION}" STREQUAL "")
-    set(FW_VERSION "${KEYGLASS_VERSION}")
-endif()
-
-option(FW_ENABLE_PRESS_REFINEMENT "Run installed press-refinement data in the scan loop" ON)
 target_compile_definitions(keyglass_firmware PRIVATE
     FW_PROJECT_VERSION="${FW_VERSION}"
     # Reserve all of core 0's SCRATCH_Y bank. The MPU protects the low 32 bytes.

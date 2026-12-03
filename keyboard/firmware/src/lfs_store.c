@@ -202,13 +202,26 @@ static int lfs_write_file(const char *name, const uint8_t *buf, size_t len) {
     if (strcmp(name, "factory_calibration_info") == 0 || strcmp(name, "factory_scaling_factors") == 0) {
         return -1;
     }
+    char tmp[64];
+    int n = snprintf(tmp, sizeof(tmp), "%s.tmp", name);
+    if (n <= 0 || (size_t)n >= sizeof(tmp)) {
+        return -1;
+    }
     lfs_file_t f;
-    if (lfs_file_open(&g_lfs, &f, name, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC) != LFS_ERR_OK) {
+    if (lfs_file_open(&g_lfs, &f, tmp, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC) != LFS_ERR_OK) {
         return -1;
     }
     lfs_ssize_t wr = lfs_file_write(&g_lfs, &f, buf, (lfs_size_t)len);
     int rc = lfs_file_close(&g_lfs, &f);
-    return (wr == (lfs_ssize_t)len && rc == LFS_ERR_OK) ? 0 : -1;
+    if (wr != (lfs_ssize_t)len || rc != LFS_ERR_OK) {
+        (void)lfs_remove(&g_lfs, tmp);
+        return -1;
+    }
+    if (lfs_rename(&g_lfs, tmp, name) != LFS_ERR_OK) {
+        (void)lfs_remove(&g_lfs, tmp);
+        return -1;
+    }
+    return 0;
 }
 
 void fw_lfs_load_boot_state(fw_runtime_t *rt) {

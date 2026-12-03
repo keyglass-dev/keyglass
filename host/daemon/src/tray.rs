@@ -442,6 +442,7 @@ fn windows_tray_loop(
             if owns_icon {
                 DestroyIcon(hicon);
             }
+            DestroyWindow(hwnd);
             return;
         }
         SetTimer(hwnd, RUNNING_TIMER_ID, RUNNING_POLL_MS, std::ptr::null());

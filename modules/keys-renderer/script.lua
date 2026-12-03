@@ -13,6 +13,7 @@ local caps_lock = false
 local active_layer = 0
 local active_app = { app_id = "", process_name = "", window_title = "", profile_name = "" }
 local active_profile = { index = 0, id = "", name = "" }
+local has_v2_profile = false
 local anim_t = 0.0
 local needs_redraw = true
 local has_animated_rule = false
@@ -75,16 +76,16 @@ local KEYCODE_TO_INDEX = {
   KC_V = 64, V = 64, KC_B = 65, B = 65, KC_N = 66, N = 66, KC_M = 67, M = 67,
   KC_COMM = 68, [","] = 68, KC_DOT = 69, ["."] = 69, KC_SLSH = 70, ["/"] = 70,
   KC_RSFT = 71, KC_UP = 72, UP = 72, KC_PGDN = 73, PGDN = 73,
-  KC_LCTL = 74, KC_LALT = 75, KC_LGUI = 76, KC_SPC = 78, SPACE = 78,
-  KC_RGUI = 79, KC_RALT = 80, KC_RCTL = 81, KC_LEFT = 82, LEFT = 82, KC_DOWN = 83, DOWN = 83, KC_RGHT = 84, RIGHT = 84,
+  KC_LCTL = 74, KC_LGUI = 75, KC_LALT = 76, KC_GLOBE = 77, KC_SPC = 78, SPACE = 78,
+  KC_RALT = 79, KC_RCTL = 81, KC_LEFT = 82, LEFT = 82, KC_DOWN = 83, DOWN = 83, KC_RGHT = 84, RIGHT = 84,
 }
 
 -- Dynamic modifier map (rebuilt live from `keyboard/keymap` so remapped Cmd/Ctrl/Opt/Fn work!)
 local MOD_KEYS = {
   [60] = "shift", [71] = "shift",
-  [74] = "cmd",   [75] = "alt",
-  [76] = "ctrl",  [77] = "ctrl",
-  [79] = "fn",    [80] = "alt", [81] = "ctrl",
+  [74] = "ctrl",  [75] = "cmd",
+  [76] = "alt",
+  [79] = "alt",   [80] = "fn", [81] = "ctrl",
 }
 
 -- Canonical keyCode aliases (maps both QMK short names & Flux long names to canonical key)
@@ -371,9 +372,8 @@ local function same(a, b)
   return tostring(a) == tostring(b)
 end
 
-local function bus_cond_holds(c, wanted_topics)
+local function bus_cond_holds(c)
   if type(c) ~= "table" or type(c.topic) ~= "string" or #c.topic == 0 then return false end
-  if wanted_topics then wanted_topics[c.topic] = true end
   local v = bus_value(c.topic, c.path)
   if c.exists ~= nil then return (v ~= nil) == (c.exists == true) end
   if v == nil then return false end
@@ -393,9 +393,17 @@ local function bus_cond_holds(c, wanted_topics)
   return true
 end
 
-local bus_cond_holds_ref = bus_cond_holds
+local read_local_clock = clock and clock.local_time
 
-local wanted_topics_ref = nil  -- topics conditions referenced during the current resolve
+local function current_local_date()
+  if read_local_clock then
+    local unix_sec, offset = read_local_clock()
+    if type(unix_sec) == "number" and type(offset) == "number" then
+      return os.date("!*t", unix_sec + offset)
+    end
+  end
+  return os.date("*t")
+end
 
 local function when_matches(when, ki)
   if type(when) ~= "table" then return true end
@@ -414,7 +422,7 @@ local function when_matches(when, ki)
     uses_clock = true
     local h1, m1, h2, m2 = string.match(tostring(when.time), "^%s*(%d+):(%d+)%s*%-%s*(%d+):(%d+)%s*$")
     if not h1 then return false, "time" end
-    local t = os.date("*t")
+    local t = current_local_date()
     local now = t.hour * 60 + t.min
     local a, b = tonumber(h1) * 60 + tonumber(m1), tonumber(h2) * 60 + tonumber(m2)
     local inside = (a <= b) and (now >= a and now < b) or (a > b and (now >= a or now < b))
@@ -427,15 +435,17 @@ local function when_matches(when, ki)
     if type(c) == "number" then
       if idle_ms < c then return false, "idle" end
     elseif type(c) == "table" then
-      if c.gt ~= nil and not (idle_ms > tonumber(c.gt)) then return false, "idle" end
-      if c.lt ~= nil and not (idle_ms < tonumber(c.lt)) then return false, "idle" end
+      local gt = tonumber(c.gt)
+      local lt = tonumber(c.lt)
+      if c.gt ~= nil and not (gt and idle_ms > gt) then return false, "idle" end
+      if c.lt ~= nil and not (lt and idle_ms < lt) then return false, "idle" end
     end
   end
   if when.host ~= nil and (when.host == true) ~= host_connected then return false, "host" end
-  if when.bus ~= nil and bus_cond_holds_ref then
+  if when.bus ~= nil then
     local list = (type(when.bus) == "table" and when.bus.topic == nil) and when.bus or { when.bus }
     for _, c in ipairs(list) do
-      if not bus_cond_holds_ref(c, wanted_topics_ref) then return false, "bus " .. tostring(c.topic) end
+      if not bus_cond_holds(c) then return false, "bus " .. tostring(c.topic) end
     end
   end
   if when.app and #tostring(when.app) > 0 then
@@ -613,11 +623,24 @@ function on_event(topic, payload)
       active_app = payload
       needs_redraw = true
     end
-  elseif topic == "host/profile/active" then
+  elseif topic == "profiles/active" then
     payload = type(payload) == "table" and payload or {}
-    if active_profile.id ~= payload.id or active_profile.name ~= payload.name then
-      active_profile = payload
+    local pid = tostring(payload.profile_id or payload.id or "")
+    local pname = tostring(payload.profile_name or payload.name or "")
+    has_v2_profile = (#pid > 0 or #pname > 0)
+    if active_profile.id ~= pid or active_profile.name ~= pname then
+      active_profile = { id = pid, name = pname }
       needs_redraw = true
+    end
+  elseif topic == "host/profile/active" then
+    if not has_v2_profile then
+      payload = type(payload) == "table" and payload or {}
+      local pid = tostring(payload.id or "")
+      local pname = tostring(payload.name or "")
+      if active_profile.id ~= pid or active_profile.name ~= pname then
+        active_profile = { index = payload.index or 0, id = pid, name = pname }
+        needs_redraw = true
+      end
     end
   end
 end
@@ -628,8 +651,9 @@ function on_update(dt)
   if uses_clock then
     clock_tick = clock_tick + dt
     if clock_tick >= 1.0 then
-      clock_tick = 0
-      idle_ms = idle_ms + 1000 -- advanced locally between keyboard/state reports
+      local secs = math.floor(clock_tick)
+      clock_tick = clock_tick - secs
+      idle_ms = idle_ms + secs * 1000 -- advanced locally between keyboard/state reports
       needs_redraw = true
     end
   end
@@ -1067,8 +1091,16 @@ end
 -- Names and action labels can contain accented characters. Clip whole glyphs, not UTF-8
 -- bytes: an incomplete character cannot be passed back through ctx:text's string API.
 local function fit_label(text, limit)
-  if #text <= limit or utf8.len(text) <= limit then return text end
-  return text:sub(1, utf8.offset(text, limit) - 1) .. "."
+  if limit < 1 then return "" end
+  if #text <= limit then return text end
+  local ulen = utf8 and utf8.len(text)
+  if not ulen then
+    return text:sub(1, math.max(0, limit - 1)) .. "."
+  end
+  if ulen <= limit then return text end
+  local cut = utf8.offset(text, limit)
+  if not cut then return text:sub(1, math.max(0, limit - 1)) .. "." end
+  return text:sub(1, cut - 1) .. "."
 end
 
 -- One inset corner slot. `item` is text, or { text | icon | dot = true | dot = "on"/"off", color }.
@@ -1221,8 +1253,6 @@ end
 -- { base, bucket, spec, user, prio, ord, mode, rule, topic, conds, ... } (see `sort_matches`).
 local function collect_matches(mod_mask, only_key, explain)
   local per_key = {}
-  local wanted = {}
-  wanted_topics_ref = wanted
   local prov_topics = {}
   for t, _ in pairs(providers) do table.insert(prov_topics, t) end
   table.sort(prov_topics)
@@ -1271,8 +1301,7 @@ local function collect_matches(mod_mask, only_key, explain)
       end
     end
   end
-  wanted_topics_ref = nil
-  return per_key, wanted
+  return per_key
 end
 
 -- The fold order (earlier applies first, later wins): base rules by priority; then the rest by
@@ -1290,12 +1319,16 @@ local function sort_matches(lst)
   end)
 end
 
--- Topics that any rule's `when.bus` mentions, matched or not (so subscriptions don't churn as
--- modifiers or layers change).
-local function wanted_bus_topics()
+-- Topics that any rule's `when.bus` mentions, plus whether any rule uses clock/idle/held
+-- conditions, regardless of short-circuit evaluation order.
+local function scan_provider_needs()
   local wanted = {}
+  local any_clock, any_held = false, false
   local function scan(when)
-    if type(when) ~= "table" or when.bus == nil then return end
+    if type(when) ~= "table" then return end
+    if when.time ~= nil or when.idle_ms ~= nil then any_clock = true end
+    if when.held ~= nil then any_held = true end
+    if when.bus == nil then return end
     local list = (type(when.bus) == "table" and when.bus.topic == nil) and when.bus or { when.bus }
     for _, c in ipairs(list) do
       if type(c) == "table" and type(c.topic) == "string" and #c.topic > 0 then wanted[c.topic] = true end
@@ -1311,7 +1344,7 @@ local function wanted_bus_topics()
       end
     end
   end
-  return wanted
+  return wanted, any_clock, any_held
 end
 
 -- Apply availability after provider composition so a face replacement cannot hide it and
@@ -1340,10 +1373,10 @@ local function apply_availability(ki, face)
 end
 
 local function resolve_faces(mod_mask)
-  uses_held = false
-  uses_clock = false
+  local wanted, any_clock, any_held = scan_provider_needs()
+  uses_held = any_held
+  uses_clock = any_clock
   local per_key = collect_matches(mod_mask)
-  local wanted = wanted_bus_topics()
   local faces = {}
   for ki, lst in pairs(per_key) do
     if #lst > 1 then sort_matches(lst) end
@@ -1554,7 +1587,8 @@ function on_render(ctx, stage)
       local col = parse_hex(rule.color, default_col)
       local legend_alpha = rule.host_unavailable == true and 0.62 or 1.0
       local on_cd = (tonumber(rule.cd) or 0) > 0 and ((tonumber(rule.max_charges) or 0) == 0 or (tonumber(rule.charges) or 0) == 0)
-      local ult_ready = (rule.ult_pct ~= nil and tonumber(rule.ult_pct) >= 100)
+      local ult_num = tonumber(rule.ult_pct)
+      local ult_ready = (ult_num ~= nil and ult_num >= 100)
       if on_cd or ult_ready then has_animated_rule = true end
       local pulse = ult_ready and (0.55 + 0.45 * math.sin(anim_t * 7.5)) or 0.0
 
@@ -1696,8 +1730,8 @@ function on_render(ctx, stage)
       end
 
       -- Ultimate radial ring
-      if rule.ult_pct ~= nil and not rule.host_unavailable then
-        local pct = math.floor(tonumber(rule.ult_pct) + 0.5)
+      if ult_num ~= nil and not rule.host_unavailable then
+        local pct = math.floor(ult_num + 0.5)
         ctx:arc(vx, vy - 11, 21, -90, -90 + (pct / 100.0) * 360.0, 2.8, { col[1], col[2], col[3], 0.92 })
         if pct < 100 then
           draw_corner(ctx, "tr", { text = string.format("%d%%", pct), color = "#fff0a6" }, rx, ry, r, col)
@@ -1711,7 +1745,7 @@ function on_render(ctx, stage)
       if tr == nil and (tonumber(rule.max_charges) or 0) > 0 then
         tr = { text = tostring(rule.charges or 0) }
       end
-      if rule.ult_pct == nil or math.floor(tonumber(rule.ult_pct) + 0.5) >= 100 then
+      if ult_num == nil or math.floor(ult_num + 0.5) >= 100 then
         draw_corner(ctx, "tr", tr, rx, ry, r, col, legend_alpha)
       end
       local tl = corners.tl

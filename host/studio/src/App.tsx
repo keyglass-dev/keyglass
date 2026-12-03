@@ -213,7 +213,11 @@ const Studio: React.FC<AppProps> = ({
       try {
         const sd = await v2Client.getStreamDeckState();
         const wsPort = sd.ws_port ?? 0;
-        if (!alive || wsPort <= 0) return;
+        if (!alive) return;
+        if (wsPort <= 0) {
+          setHtmlSdPlugins((prev) => (prev.length === 0 ? prev : []));
+          return;
+        }
         const needed = new Set(sd.buttons.map((b) => b.plugin_id));
         const htmlPlugs = sd.plugins.flatMap((p) =>
           needed.has(p.id) && typeof p.code_path === "string" && /\.(html?|HTML?)$/.test(p.code_path)
@@ -984,7 +988,19 @@ const Studio: React.FC<AppProps> = ({
                   status={status}
                   settings={config.settings}
                   onChangeSettings={(settings) => void pushConfigPatch({ settings })}
-                  onRestoreDefaults={() => void client.getDefaultConfig().then((d) => setConfig(d))}
+                  onRestoreDefaults={() =>
+                    void client.getDefaultConfig().then((d) => {
+                      setConfig(d);
+                      // Theme, font and layout settings only: the keymap lives on the keyboard and
+                      // is changed through the keymap editor, never by a settings reset.
+                      return pushConfigPatch({
+                        appearance: d.appearance,
+                        settings: d.settings,
+                        mosaic: d.mosaic,
+                        explicitReset: true,
+                      } as Record<string, unknown>);
+                    })
+                  }
                 />
               </>
             )}
@@ -1059,6 +1075,7 @@ const Studio: React.FC<AppProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="kg-sync-conflict-title"
+          tabIndex={-1}
           style={{
             position: "fixed",
             inset: 0,

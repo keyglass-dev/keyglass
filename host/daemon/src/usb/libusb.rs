@@ -51,56 +51,113 @@ impl<'a, C: UsbContext> UsbEndpointIo for RusbEndpoint<'a, C> {
 #[cfg(unix)]
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-#[cfg(unix)]
-struct UsbLockGuard {
+/// Cross-platform per-PID USB lock shared by `KeyboardUsbClient` (v1/firmware bulk) and
+/// `V2UsbMux` (OFV2 bridge stream). Combines an in-process atomic lock (instant mutual exclusion
+/// on Windows, where WinUSB opens devices exclusively and two handles in one process would
+/// otherwise fail with `ERROR_ACCESS_DENIED`) with a cross-process OS file lock (`flock` /
+/// `LockFileEx` via `File::try_lock()`).
+pub(crate) struct UsbLockGuard {
+    in_proc: std::sync::Arc<std::sync::atomic::AtomicBool>,
     _file: std::fs::File,
 }
 
-#[cfg(unix)]
-impl UsbLockGuard {
-    fn acquire(pid: u16) -> Result<Self, UsbError> {
-        use std::os::unix::io::AsRawFd;
-        let path = format!("/tmp/keyglass_usb_{pid:04x}.lock");
-        use std::fs::OpenOptions;
+impl Drop for UsbLockGuard {
+    fn drop(&mut self) {
+        self.in_proc
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn in_proc_usb_slot(pid: u16) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static SLOTS: OnceLock<Mutex<HashMap<u16, Arc<AtomicBool>>>> = OnceLock::new();
+    let map = SLOTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut g = map.lock().unwrap();
+    g.entry(pid)
+        .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+        .clone()
+}
+
+fn usb_lock_path(pid: u16) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        std::path::PathBuf::from(format!("/tmp/keyglass_usb_{pid:04x}.lock"))
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::temp_dir().join(format!("keyglass_usb_{pid:04x}.lock"))
+    }
+}
+
+fn open_usb_lock_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::fs::OpenOptions;
+    let mut opts = OpenOptions::new();
+    opts.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
         use std::os::unix::fs::OpenOptionsExt;
         // The lock is a fixed name shared with other tools; a link planted there isn't followed.
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
-            .map_err(|e| UsbError::Io(format!("lock open {path}: {e}")))?;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    opts.open(path)
+}
+
+impl UsbLockGuard {
+    /// Non-blocking attempt to acquire the per-PID USB lock. Returns `Ok(None)` if busy.
+    pub(crate) fn try_acquire(pid: u16) -> Result<Option<Self>, UsbError> {
+        use std::sync::atomic::Ordering;
+        let in_proc = in_proc_usb_slot(pid);
+        if in_proc
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return Ok(None);
+        }
+        let path = usb_lock_path(pid);
+        let file = match open_usb_lock_file(&path) {
+            Ok(f) => f,
+            Err(e) => {
+                in_proc.store(false, Ordering::Release);
+                return Err(UsbError::Io(format!("lock open {}: {e}", path.display())));
+            }
+        };
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self {
+                in_proc,
+                _file: file,
+            })),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                in_proc.store(false, Ordering::Release);
+                Ok(None)
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                in_proc.store(false, Ordering::Release);
+                Err(UsbError::Io(format!("lock {}: {e}", path.display())))
+            }
+        }
+    }
+
+    /// Acquires the per-PID USB lock, waiting up to `LOCK_WAIT` if another connection holds it.
+    pub(crate) fn acquire(pid: u16) -> Result<Self, UsbError> {
         // Another holder (usually this daemon's own OFV2 session, which keeps the bridge lock
         // for as long as it's connected) can hold the lock indefinitely; waiting on it forever
         // would hang whatever asked (an update check, a backup). Give up after a short wait.
         let deadline = std::time::Instant::now() + LOCK_WAIT;
+        let path = usb_lock_path(pid);
         loop {
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if rc == 0 {
-                return Ok(Self { _file: file });
-            }
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::EWOULDBLOCK) {
-                return Err(UsbError::Io(format!("flock {path}: {err}")));
+            if let Some(guard) = Self::try_acquire(pid)? {
+                return Ok(guard);
             }
             if std::time::Instant::now() >= deadline {
                 return Err(UsbError::Io(format!(
-                    "the keyboard is busy ({path} is held by another connection)"
+                    "the keyboard is busy ({} is held by another connection)",
+                    path.display()
                 )));
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-    }
-}
-
-#[cfg(not(unix))]
-struct UsbLockGuard;
-#[cfg(not(unix))]
-impl UsbLockGuard {
-    fn acquire(_pid: u16) -> Result<Self, UsbError> {
-        Ok(Self)
     }
 }
 
@@ -150,9 +207,16 @@ impl KeyboardUsbClient {
         for d in devs.iter() {
             if let Ok(desc) = d.device_descriptor() {
                 if desc.vendor_id() == KEYBOARD_VID && desc.product_id() == target.pid {
-                    let h = d
-                        .open()
-                        .map_err(|e| UsbError::Io(format!("open 0x{:04x}: {e}", target.pid)))?;
+                    let h = d.open().map_err(|e| {
+                        if matches!(e, rusb::Error::Access) {
+                            UsbError::Io(format!(
+                                "open 0x{:04x}: {e} (close any other app using the keyboard, such as the Flux app, and check USB permissions/WinUSB driver)",
+                                target.pid
+                            ))
+                        } else {
+                            UsbError::Io(format!("open 0x{:04x}: {e}", target.pid))
+                        }
+                    })?;
                     handle = Some(h);
                     break;
                 }
@@ -420,7 +484,7 @@ impl KeyboardUsbClient {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod lock_tests {
     use super::{UsbLockGuard, LOCK_WAIT};
 

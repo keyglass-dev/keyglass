@@ -484,12 +484,15 @@ pub async fn v2_request(
     if m == reqwest::Method::GET {
         st.get_api(&path).await
     } else {
-        // A keymap import, or undoing one, writes and reads back every key it changes.
-        let timeout = if (path.starts_with("/v2/modules/") && path.ends_with("/binding-layout"))
+        // Long-running writes, downloads, media imports, and keyboard syncs need >20s.
+        let timeout = if (path.starts_with("/v2/modules/")
+            && (path.ends_with("/binding-layout") || path.ends_with("/migrate")))
             || path.starts_with("/v2/keymap/")
             || matches!(
                 path.as_str(),
                 "/v2/keyboard/adopt"
+                    | "/v2/keyboard/sync"
+                    | "/v2/media/import"
                     | "/v2/modules/inspect"
                     | "/v2/modules/install"
                     | "/v2/setup/check-modules"
@@ -535,7 +538,12 @@ pub async fn v2_streamdeck_pi_url(
     btn_id: String,
     action_uuid: String,
 ) -> Result<String, CommandError> {
-    if plugin_id.contains("..") || rel_path.contains("..") || plugin_id.contains('/') {
+    if plugin_id.is_empty()
+        || plugin_id.contains("..")
+        || rel_path.contains("..")
+        || plugin_id.contains(['/', '\\', '?', '#', '\0'])
+        || rel_path.contains(['\\', '?', '#', '\0'])
+    {
         return Err(CommandError::local("invalid plugin path"));
     }
     let tok_path = st.data_dir.join("config/streamdeck_asset_token.txt");
@@ -569,7 +577,12 @@ pub async fn v2_streamdeck_plugin_url(
     rel_path: String,
     ws_port: u16,
 ) -> Result<String, CommandError> {
-    if plugin_id.contains("..") || rel_path.contains("..") || plugin_id.contains('/') {
+    if plugin_id.is_empty()
+        || plugin_id.contains("..")
+        || rel_path.contains("..")
+        || plugin_id.contains(['/', '\\', '?', '#', '\0'])
+        || rel_path.contains(['\\', '?', '#', '\0'])
+    {
         return Err(CommandError::local("invalid plugin path"));
     }
     let tok_path = st.data_dir.join("config/streamdeck_asset_token.txt");

@@ -74,10 +74,23 @@ impl ManagedSocket {
                 Err(e) => return Err(e),
             }
         }
-        let _ = match self {
-            ManagedSocket::Plain(s) => s.flush(),
-            ManagedSocket::Tls(s) => s.flush(),
-        };
+        loop {
+            let step = match self {
+                ManagedSocket::Plain(s) => s.flush(),
+                ManagedSocket::Tls(s) => s.flush(),
+            };
+            match step {
+                Ok(()) => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "flush timed out"));
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(e) => return Err(e),
+            }
+        }
         Ok(written)
     }
 
@@ -241,9 +254,18 @@ pub fn install_net_table(lua: &Lua, net_state: Arc<Mutex<ModuleNetState>>) -> ml
                     return Ok(res);
                 }
             };
-            let method =
-                reqwest::Method::from_bytes(method_str.trim().to_ascii_uppercase().as_bytes())
-                    .unwrap_or(reqwest::Method::GET);
+            let method = match reqwest::Method::from_bytes(
+                method_str.trim().to_ascii_uppercase().as_bytes(),
+            ) {
+                Ok(m) => m,
+                Err(_) => {
+                    let res = lua.create_table()?;
+                    res.set("ok", false)?;
+                    res.set("status", 0)?;
+                    res.set("error", format!("invalid HTTP method: {method_str}"))?;
+                    return Ok(res);
+                }
+            };
             let mut rb = client.request(method, &url);
             if let Ok(hdrs) = req.get::<Table>("headers") {
                 for pair in hdrs.pairs::<String, String>().flatten() {
@@ -335,13 +357,10 @@ pub fn install_net_table(lua: &Lua, net_state: Arc<Mutex<ModuleNetState>>) -> ml
                     Ok(it) => it.collect(),
                     Err(e) => return lua_err_pair(lua, &format!("resolve {addr_str}: {e}")),
                 };
-                let Some(first_addr) = addrs.first().copied() else {
-                    return lua_err_pair(lua, &format!("no addresses resolved for {addr_str}"));
-                };
                 let timeout = Duration::from_millis(timeout_ms);
                 let mut last_err = None;
                 let mut connected_sock = None;
-                for addr in addrs.iter().copied().chain(std::iter::once(first_addr)).take(addrs.len()) {
+                for &addr in &addrs {
                     match TcpStream::connect_timeout(&addr, timeout) {
                         Ok(s) => {
                             connected_sock = Some(s);

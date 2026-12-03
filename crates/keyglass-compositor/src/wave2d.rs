@@ -95,6 +95,13 @@ impl WaveField2D {
     }
 
     pub fn apply_impulse(&mut self, imp: &WaveImpulseCmd) {
+        if !imp.x.is_finite()
+            || !imp.y.is_finite()
+            || !imp.radius.is_finite()
+            || !imp.force.is_finite()
+        {
+            return;
+        }
         if self.pending_drops.len() >= MAX_DROPS_PER_STEP {
             self.pending_drops.remove(0);
         }
@@ -199,8 +206,13 @@ impl WaveField2D {
         }
 
         let damp = params.damping.clamp(0.92, 0.996);
-        self.accum_sec =
-            (self.accum_sec + dt_sec.clamp(0.0, 0.1)).min(STEP_DT * MAX_STEPS_PER_FRAME as f32);
+        let speed = if params.speed.is_finite() && params.speed > 0.0 {
+            params.speed.clamp(0.25, 2.5)
+        } else {
+            1.0
+        };
+        self.accum_sec = (self.accum_sec + dt_sec.clamp(0.0, 0.1) * speed)
+            .min(STEP_DT * MAX_STEPS_PER_FRAME as f32);
 
         let mut steps = 0usize;
         while self.accum_sec >= STEP_DT && steps < MAX_STEPS_PER_FRAME {

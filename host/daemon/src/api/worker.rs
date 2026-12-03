@@ -513,6 +513,7 @@ fn spawn_macos_focus_watcher(state: Arc<ApiState>, running: Arc<AtomicBool>) {
                                 payload,
                                 keyglass_bus::PublishOptions::retained().with_origin("focus-watch"),
                             );
+                            state.v2.evaluate_profiles();
                         }
                     }
                 }
@@ -2436,35 +2437,42 @@ pub fn reconcile_tick_with_state(
     }
     let mut live_json = build_live_data_json(&hw, &media, weather_snap.as_ref());
     {
-        let profile_pack = {
+        let (km_layout_opt, profile_pack) = {
             let g = state.inner.lock().unwrap();
-            // Mirror the real active hardware keymap onto the host v2 bus so Studio preview
-            // matches your exact remapped keys (e.g. Cmd on key 74, Fn on key 79).
             let layout_key = g
                 .keymap
                 .get("selectedFrameLayoutType")
                 .and_then(|v| v.as_str())
                 .unwrap_or("ansi");
-            if let Some(km_layout) = g.keymap.get("keymaps").and_then(|m| m.get(layout_key)) {
-                let changed = state
-                    .v2
-                    .broker
-                    .get_retained("keyboard/keymap")
-                    .map(|m| &m.payload != km_layout)
-                    .unwrap_or(true);
-                if changed {
-                    let _ = state.v2.broker.publish(
-                        "keyboard/keymap",
-                        km_layout.clone(),
-                        keyglass_bus::PublishOptions::retained(),
-                    );
-                }
-            }
-            g.profiles
+            let km_layout = g
+                .keymap
+                .get("keymaps")
+                .and_then(|m| m.get(layout_key))
+                .cloned();
+            let pack = g
+                .profiles
                 .get(desired_profile)
                 .and_then(|p| p.shortcut_pack.clone())
-                .unwrap_or_default()
+                .unwrap_or_default();
+            (km_layout, pack)
         };
+        // Mirror the real active hardware keymap onto the host v2 bus (outside `state.inner` lock)
+        // so Studio preview matches your exact remapped keys.
+        if let Some(km_layout) = km_layout_opt {
+            let changed = state
+                .v2
+                .broker
+                .get_retained("keyboard/keymap")
+                .map(|m| m.payload != km_layout)
+                .unwrap_or(true);
+            if changed {
+                let _ = state.v2.broker.publish(
+                    "keyboard/keymap",
+                    km_layout,
+                    keyglass_bus::PublishOptions::retained(),
+                );
+            }
+        }
         // Focus-watch owns foreground app changes in OFV2; the legacy USB probe need not run.
         let focus = state
             .v2

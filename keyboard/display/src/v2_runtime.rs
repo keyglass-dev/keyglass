@@ -195,12 +195,6 @@ impl OverlayRasterWorker {
                         if !req.under_key_draws.is_empty() {
                             canvas.execute(&req.under_key_draws);
                         }
-                        if !req.has_custom_keys_renderer {
-                            canvas.blit_cached_default_key_legends(
-                                &req.geometry,
-                                DEFAULT_ANSI_LABELS,
-                            );
-                        }
                         if !req.world_overlay_draws.is_empty() {
                             canvas.execute(&req.world_overlay_draws);
                         }
@@ -375,7 +369,7 @@ pub struct KeyboardV2Display {
     last_tiles_ms: u64,
     last_bitmap: [u8; 32],
     last_key_seq: Option<u32>,
-    last_key_press_ms: [u64; 256],
+    last_key_press_mono: [Option<std::time::Instant>; 256],
     last_input_ms: u64,
     last_input_mono: std::time::Instant,
     last_state_mtime: Option<SystemTime>,
@@ -699,7 +693,7 @@ impl KeyboardV2Display {
             last_tiles_ms: 0,
             last_bitmap: [0u8; 32],
             last_key_seq: None,
-            last_key_press_ms: [0u64; 256],
+            last_key_press_mono: [None; 256],
             last_input_ms: keyglass_bus::now_unix_ms(),
             last_input_mono: std::time::Instant::now(),
             last_state_mtime,
@@ -1078,20 +1072,29 @@ impl KeyboardV2Display {
                 };
                 *slot = b;
             }
+            let mut applied_bitmap = self.last_bitmap;
+            let mono_now = std::time::Instant::now();
             for k in 0..self.geometry.keys.len().min(256) {
                 let was = (self.last_bitmap[k >> 3] & (1 << (k & 7))) != 0;
                 let now = (next[k >> 3] & (1 << (k & 7))) != 0;
                 if was != now {
-                    // 35ms per-key re-press refractory guard prevents micro-bounce double/triple rings
-                    // when a Hall-effect key hovers near the actuation edge.
-                    if now && now_ms.saturating_sub(self.last_key_press_ms[k]) < 35 {
+                    // 35ms per-key monotonic refractory guard prevents micro-bounce double/triple
+                    // rings without breaking if wall clock steps backward, and leaves the skipped
+                    // bit unset so no orphan Release event is emitted on key-up.
+                    if now
+                        && self.last_key_press_mono[k]
+                            .is_some_and(|prev| mono_now.duration_since(prev).as_millis() < 35)
+                    {
                         continue;
                     }
                     if now {
-                        self.last_key_press_ms[k] = now_ms;
+                        self.last_key_press_mono[k] = Some(mono_now);
+                        applied_bitmap[k >> 3] |= 1 << (k & 7);
+                    } else {
+                        applied_bitmap[k >> 3] &= !(1 << (k & 7));
                     }
                     self.last_input_ms = now_ms;
-                    self.last_input_mono = std::time::Instant::now();
+                    self.last_input_mono = mono_now;
                     if let Some(key) = self.geometry.key(k as u16) {
                         let ev = KeyEvent {
                             key_index: k as u16,
@@ -1125,7 +1128,7 @@ impl KeyboardV2Display {
                     }
                 }
             }
-            self.last_bitmap = next;
+            self.last_bitmap = applied_bitmap;
         }
 
         let ks = KeyboardState {
@@ -1619,6 +1622,7 @@ impl KeyboardV2Display {
                 self.apply_parallax_settings(&s);
                 self.persist_prefs_field("parallax", &val);
                 self.last_keys_hash = 0;
+                self.last_tiles_hash = 0;
                 self.keys_cache_lru.clear();
                 self.overlay_dirty = true;
             }
@@ -1771,8 +1775,6 @@ impl KeyboardV2Display {
         if let Some(band) = self.overlay_worker.take_ready(&mut self.overlay_rgba, None) {
             self.overlay_dirty = true;
             self.overlay_dirty_band = band;
-        } else {
-            self.overlay_dirty = false;
         }
         self.last_physics_us = t_phys.elapsed().as_micros() as u64;
     }

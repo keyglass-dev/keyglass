@@ -221,7 +221,12 @@ fn cmd_extract(img_path: &Path, out_dir: &Path) -> i32 {
         let name = unsafe { CStr::from_ptr(info.name.as_ptr().cast()) }
             .to_string_lossy()
             .into_owned();
-        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        if name.is_empty()
+            || name.contains('/')
+            || name.contains('\\')
+            || name == "."
+            || name == ".."
+        {
             continue;
         }
         let Some(cpath) = c_path(&format!("/{name}")) else {

@@ -390,7 +390,13 @@ fn index(a: IndexArgs) -> Result<()> {
         None
     } else {
         let p = PathBuf::from(&a.previous);
-        Some(Index::parse(&read(&p)?).map_err(|e| format!("{}: {e}", p.display()))?)
+        let raw = read(&p)?;
+        let parsed = if a.allow_unsigned {
+            Index::parse_with(&raw, false)
+        } else {
+            Index::parse(&raw)
+        };
+        Some(parsed.map_err(|e| format!("{}: {e}", p.display()))?)
     };
 
     let mut releases: BTreeMap<(Component, semver::Version), Release> = BTreeMap::new();
@@ -536,6 +542,12 @@ fn index(a: IndexArgs) -> Result<()> {
         },
     };
 
+    if a.expires_days == 0 || a.expires_days > 3650 {
+        return Err(format!(
+            "--expires-days {} must be between 1 and 3650",
+            a.expires_days
+        ));
+    }
     let issued = now();
     let mut by_channel: BTreeMap<Channel, Vec<Release>> = BTreeMap::new();
     for r in releases.into_values() {
@@ -545,7 +557,7 @@ fn index(a: IndexArgs) -> Result<()> {
         schema: Index::SCHEMA,
         sequence: previous.as_ref().map_or(1, |p| p.sequence + 1),
         issued,
-        expires: issued + time::Duration::days(i64::from(a.expires_days.max(1))),
+        expires: issued + time::Duration::days(i64::from(a.expires_days)),
         key_id,
         releases: by_channel,
         key_statements: statements,
@@ -743,6 +755,10 @@ fn open_source(location: &str, limit: u64) -> Result<Box<dyn std::io::Read>> {
         ))
     } else {
         let f = fs::File::open(location).map_err(|e| format!("{location}: {e}"))?;
+        let len = f.metadata().map_err(|e| format!("{location}: {e}"))?.len();
+        if len > limit {
+            return Err(format!("{location}: {len} bytes exceeds limit of {limit}"));
+        }
         Ok(Box::new(std::io::Read::take(f, limit)))
     }
 }
@@ -866,7 +882,10 @@ fn bundle(a: BundleArgs) -> Result<()> {
                 let mut src = open_source(&location, art.size + 1)?;
                 let mut dst =
                     fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-                std::io::copy(&mut src, &mut dst).map_err(|e| format!("{location}: {e}"))?;
+                if let Err(e) = std::io::copy(&mut src, &mut dst) {
+                    let _ = fs::remove_file(&part);
+                    return Err(format!("{location}: {e}"));
+                }
             }
             let file = fs::File::open(&part).map_err(|e| format!("{}: {e}", part.display()))?;
             if let Err(e) = trust::verify_artifact(file, art, verified.trusted_keys()) {
@@ -874,6 +893,14 @@ fn bundle(a: BundleArgs) -> Result<()> {
                 return Err(format!("{}: {e}", r.label()));
             }
             let dest = a.output.join(&art.name);
+            if dest.exists() {
+                let _ = fs::remove_file(&part);
+                return Err(format!(
+                    "{}: duplicate bundled artifact name {}",
+                    r.label(),
+                    art.name
+                ));
+            }
             fs::rename(&part, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         }
         eprintln!("bundled {} ({} artifacts)", r.label(), r.artifacts.len());

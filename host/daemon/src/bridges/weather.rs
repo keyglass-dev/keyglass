@@ -109,9 +109,9 @@ impl WeatherBridge {
             city.trim()
         };
         let mut g = self.shared.lock().unwrap();
-        let config_changed = g.desired_city != city_clean
-            || g.desired_celsius != celsius
-            || g.last_attempted_city.is_empty();
+        let config_changed = g.last_attempt.is_none()
+            || g.desired_city != city_clean
+            || g.desired_celsius != celsius;
         if config_changed {
             g.desired_city = city_clean.to_string();
             g.desired_celsius = celsius;
@@ -141,11 +141,12 @@ impl WeatherBridge {
             thread::spawn(move || {
                 let fetched = (fetcher_cl)(&target_city, celsius);
                 let mut sg = shared_cl.lock().unwrap();
-                sg.in_flight = false;
                 if sg.generation != spawn_gen {
-                    // A newer city or unit change superseded this fetch; discard it.
+                    // A newer city or unit change superseded this fetch; discard it without
+                    // clearing the newer fetch's `in_flight` flag.
                     return;
                 }
+                sg.in_flight = false;
                 if let Some(snap) = fetched {
                     sg.consecutive_failures = 0;
                     sg.snapshot = Some(snap);

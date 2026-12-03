@@ -79,6 +79,8 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
   const [activeMatch, setActiveMatch] = useState<ProfileMatchDiagnostics | null>(null);
   const [selectedId, setSelectedId] = useState<string>(initialSelectedId || "default");
   const [overrideModId, setOverrideModId] = useState<string>("bg-media");
+  const [appsDraft, setAppsDraft] = useState<string>("");
+  const [appsEditing, setAppsEditing] = useState(false);
   const notify = useNotify();
   const [refreshFailed, setRefreshFailed] = useState(false);
 
@@ -121,9 +123,17 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
   }, []);
 
   useEffect(() => {
-    void loadAll();
-    const id = window.setInterval(() => void loadAll(), 2500);
-    return () => window.clearInterval(id);
+    let alive = true;
+    const tick = async () => {
+      if (!alive) return;
+      await loadAll();
+    };
+    void tick();
+    const id = window.setInterval(() => void tick(), 2500);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
   }, [loadAll]);
 
   const persist = async (nextManual: string | null, nextProfiles: ProfileEntry[], note?: string) => {
@@ -198,7 +208,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
       parent: "default",
       enabled: true,
       match_apps: [],
-      match_hosts: [host.host_name || host.host_id],
+      match_hosts: [host.host_id],
       match_os: [host.os],
       tags: [],
       qmk_layer: null,
@@ -648,15 +658,27 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
                       type="text"
                       style={{ width: "100%" }}
                       placeholder="e.g. com.blizzard.worldofwarcraft, Code, Cursor"
-                      value={selected.match_apps.join(", ")}
-                      onChange={(e) =>
-                        updateProfile(selected.id, {
-                          match_apps: e.target.value
-                            .split(",")
-                            .map((s) => s.trim())
-                            .filter(Boolean),
-                        })
-                      }
+                      value={appsEditing ? appsDraft : selected.match_apps.join(", ")}
+                      onFocus={() => {
+                        setAppsDraft(selected.match_apps.join(", "));
+                        setAppsEditing(true);
+                      }}
+                      onChange={(e) => setAppsDraft(e.target.value)}
+                      onBlur={() => {
+                        setAppsEditing(false);
+                        const parsed = appsDraft
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        if (parsed.join(", ") !== selected.match_apps.join(", ")) {
+                          updateProfile(selected.id, { match_apps: parsed });
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.currentTarget.blur();
+                        }
+                      }}
                     />
                     {selected.match_apps.some(isStudioToken) && (
                       <div style={{ fontSize: 11, color: "#fbbf24" }}>
@@ -837,7 +859,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
                     background: "rgba(255,255,255,0.025)",
                   }}
                 >
-                  {targetOverrideMod.manifest.settings.slice(0, 6).map((field) => {
+                  {targetOverrideMod.manifest.settings.map((field) => {
                     const ovVal = selected.module_overrides?.[targetOverrideMod.id]?.[field.key];
                     const hasOv = ovVal !== undefined;
                     const displayVal = hasOv

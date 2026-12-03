@@ -441,7 +441,7 @@ uint8_t fw_runtime_base_layer(const fw_runtime_t *rt) {
         return rt->layer_override;
     uint8_t def_layer = 0U;
     uint32_t mask = rt->active_layer_bitfield ? rt->active_layer_bitfield : 1U;
-    while (def_layer < 7U && ((mask >> def_layer) & 1U) == 0U) {
+    while (def_layer < 15U && ((mask >> def_layer) & 1U) == 0U) {
         def_layer++;
     }
     return def_layer;

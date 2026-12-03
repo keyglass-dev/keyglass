@@ -175,16 +175,11 @@ impl VialHidRelay {
                 Ok(VIAL_RAW_EPSIZE) => return Ok(rx),
                 Ok(_) => {
                     inner.dev = None;
-                    if attempt == 0 {
-                        continue;
-                    }
+                    // Do not re-send after write succeeded: mutating Vial commands must not fire twice.
                     return Err("Vial HID response incomplete or timed out".to_string());
                 }
                 Err(e) => {
                     inner.dev = None;
-                    if attempt == 0 {
-                        continue;
-                    }
                     return Err(format!("Vial HID read failed: {e}"));
                 }
             }
@@ -507,11 +502,8 @@ impl ModuleActionsMap {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, text).map_err(|e| e.to_string())
+        crate::updates::source::write_durably(path, text.as_bytes())
     }
 
     /// Reconcile enabled modules' `[[actions]]`, plus the runtime actions declared by

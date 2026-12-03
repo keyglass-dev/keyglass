@@ -469,6 +469,13 @@ export const GlassKeyboardCanvas: React.FC<GlassKeyboardCanvasProps> = ({
 
     return () => {
       window.cancelAnimationFrame(rafId);
+      gl.deleteTexture(texVideo);
+      gl.deleteTexture(texOverlay);
+      gl.deleteTexture(texGlass);
+      gl.deleteBuffer(quad);
+      gl.deleteProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
       glRef.current = null;
     };
   }, []);
@@ -568,10 +575,18 @@ export const GlassKeyboardCanvas: React.FC<GlassKeyboardCanvasProps> = ({
     };
   }, [previewTick]);
 
-  // Kick WKWebView video playback reliably whenever videoUrl updates
+  // Kick WKWebView video playback reliably whenever videoUrl updates, and clear playback when removed
   useEffect(() => {
     const v = videoRef.current;
-    if (!v || !videoUrl) return;
+    if (!v) return;
+    if (!videoUrl) {
+      if (v.hasAttribute("src")) {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      }
+      return;
+    }
     v.src = videoUrl;
     v.load();
     void v.play().catch(() => {});

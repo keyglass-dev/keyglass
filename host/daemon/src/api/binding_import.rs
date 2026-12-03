@@ -192,17 +192,25 @@ async fn run_hook(root: &FsPath, hook: &FsPath, contents: String) -> Result<(), 
     let mut stderr = child
         .stderr
         .take()
-        .ok_or("Could not open import diagnostics")?
-        .take(8192);
+        .ok_or("Could not open import diagnostics")?;
     let (status, write, result) = tokio::join!(
         child.wait(),
         async move { stdin.write_all(contents.as_bytes()).await },
         async move {
+            // Drain stderr completely so a verbose importer never hits SIGPIPE, keeping the first 8 KiB.
             let mut diagnostics = Vec::new();
-            stderr
-                .read_to_end(&mut diagnostics)
-                .await
-                .map(|_| diagnostics)
+            let mut buf = [0u8; 2048];
+            loop {
+                let n = stderr.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                if diagnostics.len() < 8192 {
+                    let take = (8192 - diagnostics.len()).min(n);
+                    diagnostics.extend_from_slice(&buf[..take]);
+                }
+            }
+            Ok::<Vec<u8>, std::io::Error>(diagnostics)
         }
     );
     if !status.map_err(|e| e.to_string())?.success() {

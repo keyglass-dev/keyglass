@@ -745,9 +745,9 @@ class KeymapSection:
         keycodes_offset = macro_section_words
         actuations_offset = keycodes_offset + (self.num_keys * self.num_layers)
         words = [
-            self.num_actuation_modes,
-            self.num_keys,
             self.num_layers,
+            self.num_keys,
+            self.num_actuation_modes,
             len(self.macros),
             len(self.macros),
             keycodes_offset,
@@ -864,7 +864,7 @@ def decode_keymap_blob(data: bytes) -> FirmwareKeymapBlob:
     for idx in range(num_keymaps):
         if pos + 7 > len(words):
             raise ValueError(f"Truncated keymap[{idx}] header at word {pos}")
-        n_act, n_keys, n_layers, n_macros, _n_macros_again, keycodes_off, actuations_off = words[pos : pos + 7]
+        n_layers, n_keys, n_act, n_macros, _n_macros_again, keycodes_off, actuations_off = words[pos : pos + 7]
         pos += 7
         if n_keys == 0 or n_keys > 512 or n_layers > 64 or n_act > 64 or n_macros > 512:
             raise ValueError(
@@ -986,7 +986,8 @@ def decode_actuation_modes(blob: FirmwareKeymapBlob) -> list[dict[str, Any]]:
             ov = {str(k): actuation_entry_json(w) for k, w in enumerate(sec.actuation_tables[idx]) if w != first}
             if ov:
                 mixed = True
-                scoped["iso" if sec.num_keys == 87 else "ansi"] = ov
+                layout_key = "iso" if sec.num_keys == 87 else ("jis" if sec.num_keys == 90 else "ansi")
+                scoped[layout_key] = ov
         name = {0: "Typing", 1: "Gaming"}.get(idx, f"Mode {idx + 1}")
         mode = actuation_entry_json(first)
         mode.update(

@@ -305,8 +305,8 @@ fn handle_list_files(payload: &[u8], hooks: &mut dyn CommandHooks) {
             continue;
         }
         let Ok(meta) = std::fs::metadata(ent.path()) else {
-            bridge_send_response(hooks, RESP_NAK, &[]);
-            return;
+            // Skip dangling symlinks or vanished entries instead of failing the entire directory.
+            continue;
         };
         if meta.is_file() {
             let entry = format!("{}:{}\0", meta.len(), name_s);

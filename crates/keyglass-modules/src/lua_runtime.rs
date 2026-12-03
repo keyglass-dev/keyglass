@@ -455,14 +455,19 @@ impl UserData for RenderCtxHandle {
                 Option<Table>,
                 Option<Table>,
             )| {
-                let full_path = if Path::new(&rel_path).is_absolute() {
-                    rel_path
-                } else {
-                    this.module_dir
-                        .join(rel_path)
-                        .to_string_lossy()
-                        .into_owned()
-                };
+                let p = Path::new(&rel_path);
+                if rel_path.trim().is_empty()
+                    || rel_path.contains('\0')
+                    || !p
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Err(mlua::Error::RuntimeError(
+                        "ctx:shader path must be a relative path inside the module directory"
+                            .into(),
+                    ));
+                }
+                let full_path = this.module_dir.join(p).to_string_lossy().into_owned();
                 let to_vec4 = |t: Option<Table>| -> [f32; 4] {
                     match t {
                         Some(t) => [
@@ -638,10 +643,11 @@ fn system_time_zone() -> jiff::tz::TimeZone {
         // The keyboard bridge atomically replaces this link. Follow it immediately, even
         // in a running display process (libc and Jiff both cache the system zone).
         if let Ok(path) = std::fs::read_link("/etc/localtime") {
-            let name = path
-                .strip_prefix("/usr/share/zoneinfo")
-                .ok()
-                .and_then(Path::to_str);
+            let s = path.to_string_lossy();
+            let name = s
+                .split_once("zoneinfo/")
+                .map(|(_, rest)| rest.trim_start_matches('/'))
+                .filter(|rest| !rest.is_empty());
             if let Some(tz) = name.and_then(|name| TimeZone::get(name).ok()) {
                 return tz;
             }
@@ -673,6 +679,8 @@ impl LoadedLuaModule {
             | StdLib::OS;
         let lua = Lua::new_with(stdlib, LuaOptions::default())
             .expect("failed to initialize sandboxed Lua 5.4 VM");
+        // Cap per-module Lua heap so a runaway allocation cannot OOM the daemon or display.
+        let _ = lua.set_memory_limit(64 * 1024 * 1024);
 
         // Strip dangerous globals, C loaders, bytecode loading & OS functions immediately after VM creation.
         {
@@ -691,12 +699,33 @@ impl LoadedLuaModule {
                         Option<LuaValue>,
                     )| {
                         match env {
-                            Some(e) => orig_load.call::<LuaValue>((chunk, chunkname, "t", e)),
-                            None => orig_load.call::<LuaValue>((chunk, chunkname, "t")),
+                            Some(e) => {
+                                orig_load.call::<mlua::MultiValue>((chunk, chunkname, "t", e))
+                            }
+                            None => orig_load.call::<mlua::MultiValue>((chunk, chunkname, "t")),
                         }
                     },
                 ) {
                     let _ = g.set("load", safe_load);
+                }
+            }
+            // Prevent `pcall` / `xpcall` from swallowing watchdog deadline aborts to keep looping.
+            for call_name in ["pcall", "xpcall"] {
+                if let Ok(orig_call) = g.get::<Function>(call_name) {
+                    let dl_chk = deadline.clone();
+                    if let Ok(safe_call) = lua.create_function(move |_, args: mlua::MultiValue| {
+                        let res = orig_call.call::<mlua::MultiValue>(args)?;
+                        if let Some(dl) = *dl_chk.lock().unwrap() {
+                            if std::time::Instant::now() > dl {
+                                return Err(mlua::Error::RuntimeError(
+                                    "module exceeded execution budget (aborted by watchdog)".into(),
+                                ));
+                            }
+                        }
+                        Ok(res)
+                    }) {
+                        let _ = g.set(call_name, safe_call);
+                    }
                 }
             }
             if let Ok(pkg) = g.get::<Table>("package") {
@@ -1074,7 +1103,18 @@ impl LoadedLuaModule {
         let mod_id = self.discovered.manifest.id.clone();
         let mod_dir = self.discovered.path.to_string_lossy().into_owned();
         let slot_pos = self.instance.effective_slot_pos();
-        let slot_span = self.instance.slot_span.unwrap_or(1.0).clamp(0.5, 4.0);
+        let default_span = self
+            .discovered
+            .manifest
+            .top_bar
+            .as_ref()
+            .map(|t| t.default_span)
+            .unwrap_or(1.0);
+        let slot_span = self
+            .instance
+            .slot_span
+            .unwrap_or(default_span)
+            .clamp(0.5, 4.0);
         let fallback_hdr = geometry.read().unwrap().header_rect;
 
         // Merge manifest defaults with instance overrides.
@@ -1256,7 +1296,7 @@ impl LoadedLuaModule {
                                 return lua.to_value(&compute_rect(hx, hy, hw, hh, count, gap, sw));
                             }
                         }
-                        let gap = 20.0_f32;
+                        let gap = 89.4_f32;
                         let sw = (fallback_hdr.w - gap * 3.0) / 4.0;
                         return lua.to_value(&compute_rect(
                             fallback_hdr.x,
@@ -1825,9 +1865,11 @@ impl ModuleRuntime {
             .collect();
         for id in ids {
             if let Some(old) = self.modules.remove(&id) {
+                self.tiles_dirty = true;
                 let mut dm = old.discovered.clone();
                 let inst = old.instance.clone();
                 drop(old);
+                self.broker.purge_origin(&format!("module:{id}"));
                 if let Ok(fresh_manifest) = crate::manifest::ModuleManifest::load_from_dir(&dm.path)
                 {
                     dm.manifest = fresh_manifest;
@@ -1849,9 +1891,11 @@ impl ModuleRuntime {
 
     pub fn reload_module(&mut self, id: &str) -> bool {
         if let Some(old) = self.modules.remove(id) {
+            self.tiles_dirty = true;
             let mut dm = old.discovered.clone();
             let inst = old.instance.clone();
             drop(old);
+            self.broker.purge_origin(&format!("module:{id}"));
             if let Ok(fresh) = crate::manifest::ModuleManifest::load_from_dir(&dm.path) {
                 dm.manifest = fresh;
             }
@@ -2021,6 +2065,7 @@ impl ModuleRuntime {
             self.last_tile_render_ms = now_ms;
         }
 
+        let mut render_crashed: Vec<String> = Vec::new();
         for stage in stage_order {
             if stage == CompositorStage::Tile && !render_tiles_now {
                 let mut s = scene.lock().unwrap();
@@ -2039,12 +2084,13 @@ impl ModuleRuntime {
                 CompositorStage::Tile => "tile",
                 CompositorStage::WorldOverlay => "world_overlay",
             };
-            let prev_streams_len = if stage == CompositorStage::Tile {
-                scene.lock().unwrap().stream_overlays.len()
+            let (prev_streams_len, prev_top_fade) = if stage == CompositorStage::Tile {
+                let s = scene.lock().unwrap();
+                (s.stream_overlays.len(), s.top_fade)
             } else {
-                0
+                (0, 0.0)
             };
-            for loaded in self.modules.values_mut() {
+            for (id, loaded) in self.modules.iter_mut() {
                 if !loaded.healthy || !loaded.discovered.manifest.stages.contains(&stage) {
                     continue;
                 }
@@ -2063,15 +2109,28 @@ impl ModuleRuntime {
                     loaded.last_step_us += t0.elapsed().as_micros() as u64;
                     if let Err(e) = render_res {
                         loaded.record_error(format!("on_render({stage_name}) error: {e}"));
+                        render_crashed.push(id.clone());
                     }
                 }
             }
             if stage == CompositorStage::Tile {
                 let s = scene.lock().unwrap();
                 self.cached_tile_draws = s.tile_draws.clone();
-                self.cached_tile_top_fade = s.top_fade;
+                self.cached_tile_top_fade = if s.top_fade > prev_top_fade {
+                    s.top_fade
+                } else {
+                    0.0
+                };
                 self.cached_tile_streams = s.stream_overlays[prev_streams_len..].to_vec();
             }
+        }
+        if !render_crashed.is_empty() {
+            for cid in render_crashed {
+                self.broker.purge_origin(&format!("module:{cid}"));
+            }
+            let mut s = scene.lock().unwrap();
+            s.has_custom_keys_renderer = self.has_role("keys_renderer");
+            s.has_custom_dock = self.has_role("top_bar_dock");
         }
 
         for loaded in self.modules.values_mut() {

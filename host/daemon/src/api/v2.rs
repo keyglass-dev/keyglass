@@ -644,12 +644,7 @@ impl V2State {
             let cfg_dir = base.join("config");
             let _ = std::fs::create_dir_all(&cfg_dir);
             let p = cfg_dir.join("streamdeck_asset_token.txt");
-            let _ = std::fs::write(&p, format!("{tok}\n"));
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
-            }
+            let _ = crate::api::tls::write_owner_only_file(&p, format!("{tok}\n").as_bytes(), true);
             tok
         };
         let state = Arc::new(Self {
@@ -2355,12 +2350,18 @@ async fn create_module(
         .scaffold_local(&body.id, body.category, body.name.as_deref())
     {
         Ok(dm) => {
+            if let Some(s) = body.slot {
+                if s > 3 {
+                    return err_resp(StatusCode::BAD_REQUEST, "slot must be between 0 and 3");
+                }
+            }
             if body.enable || body.slot.is_some() {
                 let mut saved = state.v2.registry.load_state();
                 if let Some(s) = body.slot {
                     for (other_id, other) in saved.modules.iter_mut() {
                         if other_id != &body.id && other.slot == Some(s) {
                             other.slot = None;
+                            other.slot_pos = None;
                         }
                     }
                 }
@@ -2368,6 +2369,7 @@ async fn create_module(
                 e.enabled = body.enable || e.enabled;
                 if let Some(s) = body.slot {
                     e.slot = Some(s);
+                    e.slot_pos = Some(s as f32);
                 }
                 let _ = state.v2.registry.save_state(&saved);
                 state.v2.sync_all();
@@ -2829,9 +2831,10 @@ async fn serve_media_file_api(
         return err_resp(StatusCode::NOT_FOUND, format!("media not found: {fname}"))
             .into_response();
     };
-    let Ok(bytes) = std::fs::read(&path) else {
-        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "failed to read media").into_response();
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "failed to stat media").into_response();
     };
+    let total = meta.len() as usize;
     let lower = fname.to_ascii_lowercase();
     let mime = if lower.ends_with(".mp4") {
         "video/mp4"
@@ -2846,39 +2849,85 @@ async fn serve_media_file_api(
     } else {
         "application/octet-stream"
     };
-    let total = bytes.len();
     let allow_origin = headers
         .get("origin")
         .and_then(|v| v.to_str().ok())
+        .filter(|o| ApiState::is_trusted_origin(Some(o)))
         .unwrap_or("tauri://localhost");
 
     if let Some(range_hdr) = headers.get("range").and_then(|v| v.to_str().ok()) {
         if let Some(spec) = range_hdr.strip_prefix("bytes=") {
-            let mut parts = spec.split('-');
-            let start = parts
-                .next()
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(0)
-                .min(total.saturating_sub(1));
-            let end = parts
-                .next()
-                .and_then(|s| s.parse::<usize>().ok())
-                .map(|e| e.min(total.saturating_sub(1)))
-                .unwrap_or_else(|| total.saturating_sub(1));
-            if start <= end && total > 0 {
-                let slice = bytes[start..=end].to_vec();
+            let spec = spec.split(',').next().unwrap_or(spec).trim();
+            let mut parts = spec.splitn(2, '-');
+            let start_s = parts.next().unwrap_or("").trim();
+            let end_s = parts.next().unwrap_or("").trim();
+            let parsed_range: Option<(usize, usize)> = if total == 0 {
+                None
+            } else if start_s.is_empty() {
+                // Suffix range: bytes=-N
+                end_s.parse::<usize>().ok().and_then(|n| {
+                    if n == 0 {
+                        None
+                    } else {
+                        let start = total.saturating_sub(n);
+                        Some((start, total - 1))
+                    }
+                })
+            } else {
+                start_s.parse::<usize>().ok().and_then(|start| {
+                    if start >= total {
+                        None
+                    } else if end_s.is_empty() {
+                        Some((start, total - 1))
+                    } else {
+                        end_s
+                            .parse::<usize>()
+                            .ok()
+                            .map(|e| (start, e.min(total - 1)))
+                            .filter(|(s, e)| s <= e)
+                    }
+                })
+            };
+            let Some((start, end)) = parsed_range else {
                 return axum::http::Response::builder()
-                    .status(StatusCode::PARTIAL_CONTENT)
-                    .header("Content-Type", mime)
-                    .header("Accept-Ranges", "bytes")
-                    .header("Content-Length", slice.len().to_string())
-                    .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header("Content-Range", format!("bytes */{total}"))
                     .header("Access-Control-Allow-Origin", allow_origin)
-                    .body(axum::body::Body::from(slice))
+                    .body(axum::body::Body::empty())
                     .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-            }
+            };
+            let len = (end - start) + 1;
+            let read_res = tokio::task::spawn_blocking(move || {
+                use std::io::{Read, Seek, SeekFrom};
+                let mut f = std::fs::File::open(&path)?;
+                f.seek(SeekFrom::Start(start as u64))?;
+                let mut buf = Vec::with_capacity(len.min(8 * 1024 * 1024));
+                f.take(len as u64).read_to_end(&mut buf)?;
+                Ok::<Vec<u8>, std::io::Error>(buf)
+            })
+            .await;
+            let Ok(Ok(slice)) = read_res else {
+                return err_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "failed to read media range",
+                )
+                .into_response();
+            };
+            return axum::http::Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header("Content-Type", mime)
+                .header("Accept-Ranges", "bytes")
+                .header("Content-Length", slice.len().to_string())
+                .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+                .header("Access-Control-Allow-Origin", allow_origin)
+                .body(axum::body::Body::from(slice))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
         }
     }
+
+    let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(&path)).await else {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "failed to read media").into_response();
+    };
 
     axum::http::Response::builder()
         .status(StatusCode::OK)
@@ -2979,8 +3028,14 @@ async fn reload_module_api(
     State(state): State<Arc<ApiState>>,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
-    let ok = state.v2.runtime.lock().unwrap().reload_module(&id);
-    if !ok {
+    let ok_rt = state.v2.runtime.lock().unwrap().reload_module(&id);
+    let ok_host = state
+        .v2
+        .host_logic_runtime
+        .lock()
+        .unwrap()
+        .reload_module(&id);
+    if !ok_rt && !ok_host {
         state.v2.sync_all_with_reason("reload", Some(&id));
     } else {
         state.v2.notify_modules_changed("reload", Some(&id));
@@ -2993,28 +3048,49 @@ async fn get_module_logs_api(
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
     let mut logs = state.v2.runtime.lock().unwrap().module_logs(&id);
+    logs.extend(state.v2.host_logic_runtime.lock().unwrap().module_logs(&id));
     logs.extend(state.v2.host_procs.lock().unwrap().logs(&id));
     logs.sort_by_key(|l| l.timestamp_ms);
     (StatusCode::OK, Json(json!({ "id": id, "logs": logs })))
 }
 
 async fn get_all_logs_api(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
-    let statuses = state.v2.runtime.lock().unwrap().statuses();
+    let mut seen_ids: std::collections::BTreeSet<String> = state
+        .v2
+        .runtime
+        .lock()
+        .unwrap()
+        .statuses()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    for s in state.v2.host_logic_runtime.lock().unwrap().statuses() {
+        seen_ids.insert(s.id);
+    }
+    for id in state.v2.host_procs.lock().unwrap().running_ids() {
+        seen_ids.insert(id);
+    }
     let mut entries = Vec::new();
-    for s in statuses {
-        let rt_logs = state.v2.runtime.lock().unwrap().module_logs(&s.id);
-        for l in rt_logs {
+    for id in seen_ids {
+        for l in state.v2.runtime.lock().unwrap().module_logs(&id) {
             entries.push(json!({
-                "module_id": s.id,
+                "module_id": id,
                 "timestamp_ms": l.timestamp_ms,
                 "level": l.level,
                 "message": l.message,
             }));
         }
-        let host_logs = state.v2.host_procs.lock().unwrap().logs(&s.id);
-        for l in host_logs {
+        for l in state.v2.host_logic_runtime.lock().unwrap().module_logs(&id) {
             entries.push(json!({
-                "module_id": s.id,
+                "module_id": id,
+                "timestamp_ms": l.timestamp_ms,
+                "level": l.level,
+                "message": l.message,
+            }));
+        }
+        for l in state.v2.host_procs.lock().unwrap().logs(&id) {
+            entries.push(json!({
+                "module_id": id,
                 "timestamp_ms": l.timestamp_ms,
                 "level": l.level,
                 "message": l.message,
@@ -3311,7 +3387,7 @@ async fn simulate_physics_burst(State(state): State<Arc<ApiState>>) -> impl Into
                 velocity_um_s: vel,
                 color: None,
             };
-            let _ = state.v2.broker.publish_typed(
+            let _ = state.v2.preview_broker.publish_typed(
                 topics::INPUT_KEYS_EVENT,
                 &ev,
                 PublishOptions::default(),
@@ -3321,7 +3397,7 @@ async fn simulate_physics_burst(State(state): State<Arc<ApiState>>) -> impl Into
             ));
         }
     }
-    let _ = state.v2.broker.publish_typed(
+    let _ = state.v2.preview_broker.publish_typed(
         topics::INPUT_KEYS_ANALOG,
         &AnalogKeyFrame {
             timestamp_ms: now_ms,
@@ -3368,15 +3444,20 @@ async fn render_preview_frame(
     state.v2.sync_live_to_preview();
     let mut rt = state.v2.runtime.lock().unwrap();
     let _ = rt.check_hot_reload();
+    let req_w = body.width.clamp(320, 1920);
+    let req_h = body.height.clamp(180, 1080);
     let mut comp_guard = state.v2.compositor.lock().unwrap();
-    if comp_guard.is_none() {
+    if comp_guard
+        .as_ref()
+        .is_none_or(|c| c.dimensions() != (req_w, req_h))
+    {
         let font = load_font_bytes();
         match Compositor::new_headless(
             state.v2.geometry.clone(),
             font.as_deref(),
             CompositorOptions {
-                width: body.width.clamp(320, 1920),
-                height: body.height.clamp(180, 1080),
+                width: req_w,
+                height: req_h,
                 draw_default_legends: true,
             },
         ) {
@@ -3484,6 +3565,15 @@ async fn keyboard_upload_media(
     let Some(fname) = fname else {
         return err_resp(StatusCode::BAD_REQUEST, "invalid file name");
     };
+    if fname.is_empty()
+        || fname == "."
+        || fname == ".."
+        || fname.contains('/')
+        || fname.contains('\\')
+        || fname.contains('\0')
+    {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid file name");
+    }
     let remote = format!("/home/root/keyglass/media/{fname}");
     let device = state.device.clone();
     let res = tokio::task::spawn_blocking(move || {
@@ -3512,6 +3602,10 @@ async fn keyboard_sideload(
     State(state): State<Arc<ApiState>>,
     Json(body): Json<KeyboardSideloadBody>,
 ) -> impl IntoResponse {
+    if let Err(r) = state.check_keyboard_free() {
+        return err_resp(StatusCode::CONFLICT, r.message);
+    }
+    let _lease = state.lifecycle.hold("v2-sideload-ipk");
     let ipk = body.ipk_path.clone();
     let device = state.device.clone();
     let res = tokio::task::spawn_blocking(move || device.sideload_ipk(&ipk))
@@ -3533,6 +3627,10 @@ async fn keyboard_flash_uf2(
     State(state): State<Arc<ApiState>>,
     Json(body): Json<KeyboardFlashUf2Body>,
 ) -> impl IntoResponse {
+    if let Err(r) = state.check_keyboard_free() {
+        return err_resp(StatusCode::CONFLICT, r.message);
+    }
+    let _lease = state.lifecycle.hold("v2-flash-uf2");
     let uf2 = body.uf2_path.clone();
     let device = state.device.clone();
     let res = tokio::task::spawn_blocking(move || device.flash_uf2(&uf2))
@@ -4075,13 +4173,20 @@ fn sync_with_inputs(
     inputs.file(&sd_btns_path);
     if let Ok(raw) = std::fs::read_to_string(&sd_btns_path) {
         if let Ok(doc) = serde_json::from_str::<StreamDeckButtonsFile>(&raw) {
-            let media_dir = default_data_dir().join("media");
+            let media_dir = kb_state_path
+                .parent()
+                .and_then(|v2_dir| v2_dir.parent())
+                .map(|data_dir| data_dir.join("media"))
+                .unwrap_or_else(|| default_data_dir().join("media"));
             for b in &doc.buttons {
                 if let Some(ref fname) = b.icon_media {
-                    let clean = std::path::Path::new(fname)
+                    let Some(clean) = std::path::Path::new(fname)
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .unwrap_or(fname);
+                        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+                    else {
+                        continue;
+                    };
                     let lp = media_dir.join(clean);
                     inputs.file(&lp);
                     if lp.is_file() {
@@ -4159,15 +4264,21 @@ fn sync_with_inputs(
         }
     }
 
-    // Sync user-edited custom shortcuts (from Studio's Shortcuts tab) if present
-    if let Some(cfg_dir) = kb_state_path
-        .parent()
-        .and_then(|v2_dir| v2_dir.parent())
-        .map(|data_dir| data_dir.join("config"))
-    {
-        let cs = cfg_dir.join("custom_shortcuts.json");
-        inputs.file(&cs);
-        if cs.is_file() {
+    // Sync user-edited custom shortcuts (Studio writes `assets/custom_shortcuts.json`;
+    // also honor legacy `config/custom_shortcuts.json` when present).
+    if let Some(data_dir) = kb_state_path.parent().and_then(|v2_dir| v2_dir.parent()) {
+        let primary = data_dir.join("assets").join("custom_shortcuts.json");
+        let legacy = data_dir.join("config").join("custom_shortcuts.json");
+        inputs.file(&primary);
+        inputs.file(&legacy);
+        let chosen = if primary.is_file() {
+            Some(primary)
+        } else if legacy.is_file() {
+            Some(legacy)
+        } else {
+            None
+        };
+        if let Some(cs) = chosen {
             if let Ok(bytes) = std::fs::read(&cs) {
                 acc.put_if_changed("/home/root/keyglass/v2/custom_shortcuts.json", &bytes)?;
             }
@@ -4279,6 +4390,9 @@ async fn ingest_media_stream(
     body: axum::body::Body,
 ) -> impl IntoResponse {
     use futures_util::StreamExt;
+    if name.is_empty() || name.len() > 128 || name.contains(['/', '\\', '+', '#', '\0']) {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid stream name");
+    }
     let ctype = headers
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -4296,11 +4410,19 @@ async fn ingest_media_stream(
     let mut chunks: u64 = 0;
 
     if is_jpeg {
+        const MAX_JPEG_BYTES: usize = 2 * 1024 * 1024;
         let mut frame = Vec::new();
-        while let Some(Ok(chunk)) = data_stream.next().await {
-            if frame.len() + chunk.len() <= 2 * 1024 * 1024 {
-                frame.extend_from_slice(&chunk);
+        while let Some(item) = data_stream.next().await {
+            let Ok(chunk) = item else {
+                return err_resp(StatusCode::BAD_REQUEST, "truncated jpeg body");
+            };
+            if frame.len() + chunk.len() > MAX_JPEG_BYTES {
+                return err_resp(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "jpeg frame exceeds 2 MiB limit",
+                );
             }
+            frame.extend_from_slice(&chunk);
         }
         if !frame.is_empty() {
             total_bytes = frame.len() as u64;
@@ -4312,16 +4434,44 @@ async fn ingest_media_stream(
         );
     }
 
-    // Continuous streaming H.264 Annex-B body!
-    // Only advertise `active: true` once real video bytes actually arrive (prevents flashing
-    // when an upstream RTSP/YouTube source is offline and ffmpeg exits with 0 bytes!).
-    let mut announced_live = false;
+    // Ensure `FLAG_STREAM_CLOSE` and `active: false` are ALWAYS sent even if the HTTP client
+    // disconnects and Axum drops this future mid-stream.
+    struct StreamCloseGuard {
+        state: Arc<ApiState>,
+        name: String,
+        codec: keyglass_bus::MediaCodec,
+        announced_live: bool,
+    }
+    impl Drop for StreamCloseGuard {
+        fn drop(&mut self) {
+            if self.announced_live {
+                let _ = self.state.device.send_media_frame(
+                    &self.name,
+                    self.codec,
+                    &[],
+                    keyglass_bus::FLAG_STREAM_CLOSE,
+                );
+                let _ = self.state.v2.broker.publish(
+                    format!("modules/streams/{}", self.name),
+                    json!({ "active": false, "codec": "closed", "name": self.name }),
+                    PublishOptions::retained().with_origin("host-stream"),
+                );
+            }
+        }
+    }
+
+    let mut guard = StreamCloseGuard {
+        state: Arc::clone(&state),
+        name: name.clone(),
+        codec,
+        announced_live: false,
+    };
 
     while let Some(item) = data_stream.next().await {
         match item {
             Ok(chunk) if !chunk.is_empty() => {
-                if !announced_live {
-                    announced_live = true;
+                if !guard.announced_live {
+                    guard.announced_live = true;
                     let _ = state.v2.broker.publish(
                         format!("modules/streams/{name}"),
                         json!({ "active": true, "codec": "h264", "name": name }),
@@ -4340,17 +4490,7 @@ async fn ingest_media_stream(
         }
     }
 
-    // Stream ended or closed -> only send close if we ever actually went live!
-    if announced_live {
-        let _ = state
-            .device
-            .send_media_frame(&name, codec, &[], keyglass_bus::FLAG_STREAM_CLOSE);
-        let _ = state.v2.broker.publish(
-            format!("modules/streams/{name}"),
-            json!({ "active": false, "codec": "closed", "name": name }),
-            PublishOptions::retained().with_origin("host-stream"),
-        );
-    }
+    drop(guard);
 
     (
         StatusCode::OK,
@@ -4542,12 +4682,18 @@ fn streamdeck_root(state: &ApiState) -> PathBuf {
 fn copy_dir_recursive_safe(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for entry in std::fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let p = entry.path();
         let name = entry.file_name();
         let target = dst.join(&name);
-        if p.is_dir() {
+        if ft.is_dir() {
             copy_dir_recursive_safe(&p, &target)?;
-        } else if p.is_file() {
+        } else if ft.is_file() {
             std::fs::copy(&p, &target).map_err(|e| e.to_string())?;
         }
     }
@@ -4804,11 +4950,23 @@ async fn import_streamdeck_plugin_api(
                 )
             }
         };
-        let tmp_extract =
-            std::env::temp_dir().join(format!("keyglass-sd-{}", keyglass_bus::now_unix_ms()));
+        const MAX_SD_ZIP_ENTRIES: usize = 4096;
+        const MAX_SD_ZIP_BYTES: u64 = 64 * 1024 * 1024;
+        if archive.len() > MAX_SD_ZIP_ENTRIES {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "plugin archive contains too many entries",
+            );
+        }
+        let tmp_extract = std::env::temp_dir().join(format!(
+            "keyglass-sd-{}-{}",
+            std::process::id(),
+            keyglass_bus::now_unix_ms()
+        ));
         let _ = std::fs::create_dir_all(&tmp_extract);
+        let mut extracted_bytes: u64 = 0;
         for i in 0..archive.len() {
-            let Ok(mut entry) = archive.by_index(i) else {
+            let Ok(entry) = archive.by_index(i) else {
                 continue;
             };
             let Some(enclosed) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
@@ -4816,13 +4974,41 @@ async fn import_streamdeck_plugin_api(
             };
             let out_path = tmp_extract.join(&enclosed);
             if entry.is_dir() {
-                let _ = std::fs::create_dir_all(&out_path);
+                if let Err(e) = std::fs::create_dir_all(&out_path) {
+                    let _ = std::fs::remove_dir_all(&tmp_extract);
+                    return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+                }
             } else {
                 if let Some(parent) = out_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        let _ = std::fs::remove_dir_all(&tmp_extract);
+                        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+                    }
                 }
-                if let Ok(mut out_f) = std::fs::File::create(&out_path) {
-                    let _ = std::io::copy(&mut entry, &mut out_f);
+                let remaining = MAX_SD_ZIP_BYTES.saturating_sub(extracted_bytes);
+                let mut limited = std::io::Read::take(entry, remaining.saturating_add(1));
+                let mut out_f = match std::fs::File::create(&out_path) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        let _ = std::fs::remove_dir_all(&tmp_extract);
+                        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+                    }
+                };
+                match std::io::copy(&mut limited, &mut out_f) {
+                    Ok(n) => {
+                        extracted_bytes = extracted_bytes.saturating_add(n);
+                        if extracted_bytes > MAX_SD_ZIP_BYTES {
+                            let _ = std::fs::remove_dir_all(&tmp_extract);
+                            return err_resp(
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                "plugin archive exceeds 64 MiB uncompressed limit",
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_dir_all(&tmp_extract);
+                        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+                    }
                 }
             }
         }
@@ -4984,8 +5170,6 @@ async fn put_streamdeck_buttons_api(
 #[derive(Deserialize)]
 struct SdPluginAssetQuery {
     #[serde(default)]
-    token: Option<String>,
-    #[serde(default)]
     ws_port: Option<u16>,
     #[serde(default)]
     btn_id: Option<String>,
@@ -5124,11 +5308,19 @@ async fn serve_streamdeck_plugin_asset_api(
         && (q.pi_boot == Some(1) || q.plugin_boot == Some(1))
     {
         if let Some(ws_port) = q.ws_port {
+            let safe_js_json = |val: &str| {
+                serde_json::to_string(val)
+                    .unwrap_or_else(|_| "\"\"".into())
+                    .replace("</", "<\\/")
+                    .replace("<!--", "<\\!--")
+            };
             let mut html = String::from_utf8_lossy(&bytes).into_owned();
-            if let Some(tok) = q.token.as_deref().filter(|t| !t.is_empty()) {
-                html = rewrite_sd_html_asset_urls(&html, tok);
-                let fetch_patch = format!(
-                    r#"<script>
+            // Always inject the scoped `streamdeck_asset_token`, never the caller's query token
+            // (so the first-party admin bearer token can never leak into untrusted plugin JS or Set-Cookie).
+            let sd_tok = state.v2.streamdeck_asset_token.as_str();
+            html = rewrite_sd_html_asset_urls(&html, sd_tok);
+            let fetch_patch = format!(
+                r#"<script>
 (function(){{
   var T={tok_js};
   function addTok(u){{
@@ -5141,13 +5333,12 @@ async fn serve_streamdeck_plugin_asset_api(
   XMLHttpRequest.prototype.open=function(m,u){{ var args=Array.prototype.slice.call(arguments); args[1]=addTok(u); return origOpen.apply(this,args); }};
 }})();
 </script>"#,
-                    tok_js = serde_json::to_string(tok).unwrap_or_else(|_| "\"\"".into())
-                );
-                if let Some(hpos) = html.find("<head>") {
-                    html.insert_str(hpos + 6, &fetch_patch);
-                } else {
-                    html.insert_str(0, &fetch_patch);
-                }
+                tok_js = safe_js_json(sd_tok)
+            );
+            if let Some(hpos) = html.find("<head>") {
+                html.insert_str(hpos + 6, &fetch_patch);
+            } else {
+                html.insert_str(0, &fetch_patch);
             }
             let info_json = json!({
                 "application": { "language": "en", "platform": "mac", "platformVersion": "14.0", "version": "6.5.0" },
@@ -5172,9 +5363,8 @@ window.addEventListener('load', function() {{
 }});
 </script>"#,
                     ws_port = ws_port,
-                    pid_js = serde_json::to_string(&clean_id).unwrap_or_else(|_| "\"\"".into()),
-                    info_js = serde_json::to_string(&info_json.to_string())
-                        .unwrap_or_else(|_| "\"{}\"".into()),
+                    pid_js = safe_js_json(&clean_id),
+                    info_js = safe_js_json(&info_json.to_string()),
                 )
             } else {
                 let btn_id = q.btn_id.unwrap_or_default();
@@ -5216,11 +5406,9 @@ window.addEventListener('load', function() {{
 }});
 </script>"#,
                     ws_port = ws_port,
-                    btn_id_js = serde_json::to_string(&btn_id).unwrap_or_else(|_| "\"\"".into()),
-                    info_js = serde_json::to_string(&info_json.to_string())
-                        .unwrap_or_else(|_| "\"{}\"".into()),
-                    action_info_js = serde_json::to_string(&action_info_json.to_string())
-                        .unwrap_or_else(|_| "\"{}\"".into()),
+                    btn_id_js = safe_js_json(&btn_id),
+                    info_js = safe_js_json(&info_json.to_string()),
+                    action_info_js = safe_js_json(&action_info_json.to_string()),
                 )
             };
             if let Some(pos) = html.rfind("</body>") {
@@ -5228,15 +5416,13 @@ window.addEventListener('load', function() {{
             } else {
                 html.push_str(&boot_script);
             }
-            let mut builder = axum::http::Response::builder()
+            let builder = axum::http::Response::builder()
                 .status(StatusCode::OK)
-                .header("Content-Type", mime);
-            if let Some(tok) = q.token.as_deref().filter(|t| !t.is_empty()) {
-                builder = builder.header(
+                .header("Content-Type", mime)
+                .header(
                     "Set-Cookie",
-                    format!("keyglass_sd_token={tok}; Path=/v2/streamdeck/plugin-asset/; HttpOnly; SameSite=Lax"),
+                    format!("keyglass_sd_token={sd_tok}; Path=/v2/streamdeck/plugin-asset/; HttpOnly; SameSite=Lax"),
                 );
-            }
             return builder
                 .body(axum::body::Body::from(html))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
@@ -5677,13 +5863,7 @@ async fn v2_auth_middleware(
     next: Next,
 ) -> Response {
     if let Some(origin) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
-        let allowed = origin == "tauri://localhost"
-            || origin == "https://tauri.localhost"
-            || origin.starts_with("http://localhost:")
-            || origin.starts_with("http://127.0.0.1:")
-            || origin == "http://localhost"
-            || origin == "http://127.0.0.1";
-        if !allowed {
+        if !ApiState::is_trusted_origin(Some(origin)) {
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({ "error": "cross-origin browser access to Keyglass v2 API is forbidden" })),

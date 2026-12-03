@@ -5,8 +5,10 @@ import { keymapApi } from "../api/keymapApi";
 import { installModuleUpdate, type PreparedModuleUpdate, prepareModuleUpdate, updateTitle } from "../api/moduleUpdate";
 import {
   type ActiveProfileState,
+  type DisclosureReport,
   type MediaLibraryFile,
   type ModuleUpdateInfo,
+  type UpdateDisclosureDiff,
   type V2ModuleRecord,
   v2Client,
 } from "../api/v2Client";
@@ -58,6 +60,12 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   const [busyOp, setBusyOp] = useState<string | null>(null);
   const [availUpdate, setAvailUpdate] = useState<ModuleUpdateInfo | null>(null);
   const [updateReview, setUpdateReview] = useState<PreparedModuleUpdate | null>(null);
+  const [migrateReview, setMigrateReview] = useState<{
+    dest: string;
+    inspectToken: string;
+    disclosure: DisclosureReport;
+    updateDiff?: UpdateDisclosureDiff | null;
+  } | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new manifest version means the module was just updated; check again.
   useEffect(() => {
@@ -207,15 +215,29 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   };
 
   const handleDisable = async () => {
-    await v2Client.updateModuleState(mod.id, { enabled: false });
-    await onUpdated();
+    setBusyOp("disable");
+    try {
+      await v2Client.updateModuleState(mod.id, { enabled: false });
+      await onUpdated();
+    } catch (err) {
+      notify({ kind: "error", title: `Couldn’t disable ${mod.manifest.name}.`, detail: toDaemonError(err).message });
+    } finally {
+      setBusyOp(null);
+    }
   };
 
   const handleReload = async () => {
-    await v2Client.reloadModule(mod.id);
-    await onUpdated();
-    setPreviewTick((t) => t + 1);
-    notify({ kind: "success", title: `Reloaded ${mod.manifest.name}` });
+    setBusyOp("reload");
+    try {
+      await v2Client.reloadModule(mod.id);
+      await onUpdated();
+      setPreviewTick((t) => t + 1);
+      notify({ kind: "success", title: `Reloaded ${mod.manifest.name}` });
+    } catch (err) {
+      notify({ kind: "error", title: `Couldn’t reload ${mod.manifest.name}.`, detail: toDaemonError(err).message });
+    } finally {
+      setBusyOp(null);
+    }
   };
 
   // Same flow as Settings → Updates: inspect, review when what the module may do changes, then
@@ -315,7 +337,17 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
   const handleCopyDebugInfo = async () => {
     const subs = mod.manifest.channels?.subscribes ?? [];
     const pubs = mod.manifest.channels?.publishes ?? [];
-    const recentLogs = logs
+    let currentLogs = logs;
+    if (currentLogs.length === 0) {
+      try {
+        const res = await v2Client.getModuleLogs(mod.id);
+        currentLogs = res.logs ?? [];
+        setLogs(currentLogs);
+      } catch {
+        // best-effort log fetch for debug bundle
+      }
+    }
+    const recentLogs = currentLogs
       .slice(-25)
       .map((l) => `[${l.level}] ${l.message}`)
       .join("\n");
@@ -452,23 +484,19 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
                 onClick={async () => {
                   const dest = availUpdate?.moved_to || mod.manifest.moved_to;
                   if (!dest) return;
-                  if (
-                    !window.confirm(
-                      `Migrate "${mod.manifest.name}" to:\n${dest}\n\nYour saved settings and slot placement will carry over, and the old module will be removed.`,
-                    )
-                  ) {
-                    return;
-                  }
                   setBusyOp("migrate");
                   try {
                     const insp = await v2Client.inspectModule(dest);
-                    const res = await v2Client.migrateModule(mod.id, dest, true, insp.inspect_token);
-                    await onUpdated();
-                    notify({ kind: "success", title: `Migrated ${res.old_id} → ${res.new_id}!` });
+                    setMigrateReview({
+                      dest,
+                      inspectToken: insp.inspect_token,
+                      disclosure: insp.preview.disclosure,
+                      updateDiff: insp.preview.update_diff,
+                    });
                   } catch (err) {
                     notify({
                       kind: "error",
-                      title: `Couldn’t replace ${mod.manifest.name}.`,
+                      title: `Couldn’t inspect replacement for ${mod.manifest.name}.`,
                       detail: toDaemonError(err).message,
                     });
                   } finally {
@@ -476,11 +504,39 @@ export const ModuleView: React.FC<ModuleViewProps> = ({
                   }
                 }}
               >
-                {busyOp === "migrate" ? "Migrating…" : "Migrate Now"}
+                {busyOp === "migrate" ? "Inspecting…" : "Review & Migrate"}
               </button>
             )}
           </div>
         </div>
+      )}
+
+      {migrateReview && (
+        <ModuleDisclosureReview
+          title={`Review Migration → ${migrateReview.disclosure.name}`}
+          disclosure={migrateReview.disclosure}
+          diff={migrateReview.updateDiff}
+          approveLabel="Approve & Migrate"
+          busy={busyOp === "migrate"}
+          onApprove={async () => {
+            setBusyOp("migrate");
+            try {
+              const res = await v2Client.migrateModule(mod.id, migrateReview.dest, true, migrateReview.inspectToken);
+              setMigrateReview(null);
+              await onUpdated();
+              notify({ kind: "success", title: `Migrated ${res.old_id} → ${res.new_id}!` });
+            } catch (err) {
+              notify({
+                kind: "error",
+                title: `Couldn’t replace ${mod.manifest.name}.`,
+                detail: toDaemonError(err).message,
+              });
+            } finally {
+              setBusyOp(null);
+            }
+          }}
+          onCancel={() => setMigrateReview(null)}
+        />
       )}
 
       {/* Update Banner — ONLY shown when an actual upstream update exists! */}

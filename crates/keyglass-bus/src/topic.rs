@@ -69,8 +69,11 @@ pub fn validate_pattern(pattern: &str) -> Result<(), TopicError> {
 /// - `input/keys/analog` matches `input/keys/analog`, `input/+/analog`, `input/#`, `#`
 /// - `input/keys` matches `input/keys/#` (MQTT zero-or-more trailing semantics)
 pub fn topic_matches(pattern: &str, topic: &str) -> bool {
+    if topic.is_empty() || pattern.is_empty() {
+        return false;
+    }
     if pattern == "#" {
-        return !topic.is_empty();
+        return true;
     }
     let mut pat_iter = pattern.split('/');
     let mut top_iter = topic.split('/');
@@ -81,8 +84,6 @@ pub fn topic_matches(pattern: &str, topic: &str) -> bool {
             (Some("+"), Some(_)) => continue,
             (Some(p), Some(t)) if p == t => continue,
             (None, None) => return true,
-            // Support MQTT parent-level match: `a/b/#` matches `a/b`
-            (Some(p), None) => return p == "#",
             _ => return false,
         }
     }

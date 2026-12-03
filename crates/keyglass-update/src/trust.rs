@@ -54,7 +54,7 @@ impl fmt::Debug for KeyId {
 impl FromStr for KeyId {
     type Err = ParseError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if s.len() != 16 {
+        if s.len() != 16 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(ParseError(format!("key id {s:?} must be 16 hex digits")));
         }
         let n = u64::from_str_radix(s, 16)
@@ -602,6 +602,7 @@ pub fn verify_artifact<R: Read + Seek>(
         name: name.clone(),
         reason: e.to_string(),
     };
+    data.rewind().map_err(io)?;
     let (sha, size) = sha256_hex(&mut data).map_err(io)?;
     if size != artifact.size {
         return Err(ArtifactError::Size {

@@ -300,7 +300,7 @@ pub fn read_settings(svc: &UpdateService, job: &mut JobRecord, _i: usize) -> Res
         {
             Ok(raw)
                 if serde_json::from_slice::<serde_json::Value>(&raw)
-                    .map(|v| v.is_object())
+                    .map(|v| v.is_object() || (name == device_paths::PROFILES_JSON && v.is_array()))
                     .unwrap_or(false) =>
             {
                 crate::updates::source::write_durably(&local, &raw).map_err(|e| {

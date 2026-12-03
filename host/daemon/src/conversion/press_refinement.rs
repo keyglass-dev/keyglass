@@ -279,7 +279,9 @@ pub fn obtain_payload(
             size: *size,
             sha256: Some(sha256),
         };
-        let work = store.join(format!("download-{}", std::process::id()));
+        static WORK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = WORK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let work = store.join(format!("download-{}-{seq}", std::process::id()));
         let result = factory::obtain_member(container, &member_file(refinement), &work)
             .map_err(Error::from)
             .and_then(|path| {
@@ -322,7 +324,9 @@ pub fn payload_from_file(
         })?;
     }
     let uf2 = if head.starts_with(b"PK\x03\x04") {
-        let work = store.join(format!("file-{}", std::process::id()));
+        static FILE_WORK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = FILE_WORK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let work = store.join(format!("file-{}-{seq}", std::process::id()));
         std::fs::create_dir_all(&work)
             .map_err(|e| Error::Storage(format!("create {}: {e}", work.display())))?;
         let dest = work.join("member.uf2");

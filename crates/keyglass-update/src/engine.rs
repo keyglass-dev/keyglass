@@ -859,14 +859,15 @@ impl<'a> Engine<'a> {
             return Err(Refusal::NothingToUpdate);
         }
         let mut requested: Vec<Component> = Vec::new();
+        let host_movable = request.components.contains(&Component::Host);
         for &c in &request.components {
-            if c != Component::Host {
+            if c != Component::Host && !host_movable {
                 self.check_reachable(c)?;
             }
             requested.push(c);
         }
         let mut movable: BTreeSet<Component> = Component::DEVICE.into_iter().collect();
-        if request.components.contains(&Component::Host) {
+        if host_movable {
             movable.insert(Component::Host);
         }
         self.planner(&movable).plan(&requested)

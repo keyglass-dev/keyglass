@@ -355,7 +355,7 @@ pub(super) fn from_keyboard(
     for (path, doc) in [
         (v2_dir.join("display_prefs.json"), prefs),
         (v2_dir.join("top_bar_attachments.json"), attachments),
-        (base.join("config/custom_shortcuts.json"), shortcuts),
+        (base.join("assets/custom_shortcuts.json"), shortcuts),
     ] {
         if let Some(v) = doc {
             write(

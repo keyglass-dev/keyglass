@@ -1262,7 +1262,10 @@ async fn add_generic_tile(
         }
         l as u32
     } else {
-        body.get("length").and_then(|v| v.as_i64()).unwrap_or(100) as u32
+        body.get("length")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(100)
+            .clamp(0, 100_000) as u32
     };
 
     let tile_id = title.to_string();

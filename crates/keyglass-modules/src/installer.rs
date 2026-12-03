@@ -148,9 +148,10 @@ pub fn stage_module_source(
         return stage_remote_archive(trimmed, None);
     }
 
-    // 5. GitHub shorthand `github:owner/repo[/subdir][@ref]` or Git URL (`https://...`, `git@...`)
+    // 5. GitHub shorthand `github:owner/repo[/subdir][@ref]` or Git URL (`https://...`, `git@...`, `ssh://...`)
     if trimmed.starts_with("github:")
         || trimmed.starts_with("git@")
+        || trimmed.starts_with("ssh://")
         || trimmed.starts_with("https://")
         || trimmed.starts_with("http://")
         || trimmed.ends_with(".git")
@@ -268,18 +269,29 @@ fn find_module_dir_in_tree(root: &Path, subdir: Option<&str>) -> Result<PathBuf,
 
 fn stage_remote_archive(url: &str, list_id: Option<String>) -> Result<StagedModuleSource, String> {
     let tmp = make_temp_stage_dir("dl")?;
-    let ext = if url.to_ascii_lowercase().ends_with(".zip") {
+    let clean_url = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+    let ext = if clean_url.ends_with(".zip") {
         "module.zip"
     } else {
         "module.tar.gz"
     };
     let archive_path = tmp.join(ext);
-    let out = Command::new("curl")
+    let out = match Command::new("curl")
         .args(["-fsSL", "--max-time", "45", "-o"])
         .arg(&archive_path)
         .arg(url)
         .output()
-        .map_err(|e| format!("failed to run curl: {e}"))?;
+    {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(format!("failed to run curl: {e}"));
+        }
+    };
     if !out.status.success() {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(format!(
@@ -287,10 +299,107 @@ fn stage_remote_archive(url: &str, list_id: Option<String>) -> Result<StagedModu
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    let mut staged = stage_archive(&archive_path, url, "archive", list_id)?;
+    let res = stage_archive(&archive_path, url, "archive", list_id);
     let _ = std::fs::remove_dir_all(&tmp);
+    let mut staged = res?;
     staged.origin_source = url.to_string();
     Ok(staged)
+}
+
+fn validate_archive_member_path(path_str: &str) -> Result<(), String> {
+    let p = Path::new(path_str);
+    if path_str.contains('\0') || path_str.contains('\\') || p.is_absolute() {
+        return Err(format!("unsafe archive entry path: {path_str:?}"));
+    }
+    for comp in p.components() {
+        match comp {
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                return Err(format!("unsafe archive entry path: {path_str:?}"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn verify_archive_safe(archive_path: &Path, is_zip: bool) -> Result<(), String> {
+    if is_zip {
+        // Inspect entry metadata (`unzip -Z`) to reject symlinks and path traversal before extract.
+        let list = Command::new("unzip")
+            .args(["-Z"])
+            .arg(archive_path)
+            .output()
+            .map_err(|e| format!("failed to inspect zip archive: {e}"))?;
+        if !list.status.success() {
+            return Err(format!(
+                "zip inspect failed: {}",
+                String::from_utf8_lossy(&list.stderr).trim()
+            ));
+        }
+        for line in String::from_utf8_lossy(&list.stdout).lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('l')
+                && trimmed.len() > 10
+                && trimmed.as_bytes()[1..10]
+                    .iter()
+                    .all(|b| matches!(b, b'r' | b'w' | b'x' | b'-' | b's' | b't' | b'S' | b'T'))
+            {
+                return Err(format!("refusing symlink entry in zip archive: {trimmed}"));
+            }
+        }
+        let names = Command::new("unzip")
+            .args(["-Z1"])
+            .arg(archive_path)
+            .output()
+            .map_err(|e| format!("failed to list zip entries: {e}"))?;
+        if !names.status.success() {
+            return Err(format!(
+                "zip entry list failed: {}",
+                String::from_utf8_lossy(&names.stderr).trim()
+            ));
+        }
+        for entry in String::from_utf8_lossy(&names.stdout).lines() {
+            if !entry.is_empty() {
+                validate_archive_member_path(entry)?;
+            }
+        }
+    } else {
+        let list = Command::new("tar")
+            .args(["-tvzf"])
+            .arg(archive_path)
+            .output()
+            .map_err(|e| format!("failed to inspect tar archive: {e}"))?;
+        if !list.status.success() {
+            return Err(format!(
+                "tar inspect failed: {}",
+                String::from_utf8_lossy(&list.stderr).trim()
+            ));
+        }
+        for line in String::from_utf8_lossy(&list.stdout).lines() {
+            if line.starts_with('l') || line.starts_with('h') {
+                return Err(format!("refusing link entry in tar archive: {line}"));
+            }
+        }
+        let names = Command::new("tar")
+            .args(["-tzf"])
+            .arg(archive_path)
+            .output()
+            .map_err(|e| format!("failed to list tar entries: {e}"))?;
+        if !names.status.success() {
+            return Err(format!(
+                "tar entry list failed: {}",
+                String::from_utf8_lossy(&names.stderr).trim()
+            ));
+        }
+        for entry in String::from_utf8_lossy(&names.stdout).lines() {
+            if !entry.is_empty() {
+                validate_archive_member_path(entry)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn stage_archive(
@@ -299,16 +408,18 @@ fn stage_archive(
     origin_kind: &str,
     list_id: Option<String>,
 ) -> Result<StagedModuleSource, String> {
-    let tmp = make_temp_stage_dir("arc")?;
     let lower = archive_path.to_string_lossy().to_ascii_lowercase();
-    let status = if lower.ends_with(".zip") {
+    let is_zip = lower.ends_with(".zip");
+    verify_archive_safe(archive_path, is_zip)?;
+
+    let tmp = make_temp_stage_dir("arc")?;
+    let status = if is_zip {
         Command::new("unzip")
             .args(["-qq", "-o"])
             .arg(archive_path)
             .arg("-d")
             .arg(&tmp)
             .output()
-            .map_err(|e| format!("failed to run unzip: {e}"))?
     } else {
         Command::new("tar")
             .args(["-xzf"])
@@ -316,7 +427,13 @@ fn stage_archive(
             .arg("-C")
             .arg(&tmp)
             .output()
-            .map_err(|e| format!("failed to run tar: {e}"))?
+    };
+    let status = match status {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(format!("failed to extract archive: {e}"));
+        }
     };
     if !status.status.success() {
         let _ = std::fs::remove_dir_all(&tmp);
@@ -344,9 +461,14 @@ fn stage_archive(
 }
 
 fn stage_git_source(spec: &str, list_id: Option<String>) -> Result<StagedModuleSource, String> {
-    // Parse optional `@ref` and `#subdir` (or `github:owner/repo/subdir@ref`)
+    // Parse optional `@ref` and `#subdir` (or `github:owner/repo/subdir@ref`).
+    // Ignore the `user@host:` separator in SSH URLs (`git@github.com:...`, `ssh://git@host/...`).
     let (without_ref, git_ref) = if let Some((left, r)) = spec.rsplit_once('@') {
-        if !r.contains('/') && !r.contains(':') && !left.ends_with("git") {
+        let is_ssh_user = left == "git"
+            || left.ends_with("://git")
+            || r.contains(':')
+            || (left.starts_with("ssh://") && !left[6..].contains('/'));
+        if !r.is_empty() && !is_ssh_user {
             (left, Some(r.to_string()))
         } else {
             (spec, None)
@@ -437,23 +559,13 @@ fn stage_git_source(spec: &str, list_id: Option<String>) -> Result<StagedModuleS
     })
 }
 
-/// Checks whether `have_ver` satisfies a semver `min_ver` constraint (`major.minor.patch`).
+/// Checks whether `have_ver` satisfies a semver `min_ver` constraint (honoring prerelease order).
 pub fn version_satisfies(have_ver: &str, min_ver: &str) -> bool {
-    let parse = |s: &str| -> (u64, u64, u64) {
-        let clean = s
-            .trim()
-            .trim_start_matches(['v', '>', '='])
-            .split('-')
-            .next()
-            .unwrap_or("");
-        let mut it = clean.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
-        (
-            it.next().unwrap_or(0),
-            it.next().unwrap_or(0),
-            it.next().unwrap_or(0),
-        )
-    };
-    parse(have_ver) >= parse(min_ver)
+    fn clean(s: &str) -> &str {
+        s.trim().trim_start_matches(['v', '>', '='])
+    }
+    crate::registry::ModuleRegistry::compare_versions(clean(have_ver), clean(min_ver))
+        != std::cmp::Ordering::Less
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

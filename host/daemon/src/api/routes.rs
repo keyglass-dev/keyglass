@@ -679,18 +679,19 @@ async fn put_config(
         g.appearance_rev = g.appearance_rev.wrapping_add(1);
         if explicit_reset {
             g.appearance_hydrated = true;
+            g.keyboard_documents.remove("appearance");
         }
     }
+    let mut parallax_settings_to_publish: Option<serde_json::Value> = None;
     if let Some(s) = body.get("settings") {
         g.settings = s.clone();
         g.settings_dirty = true;
         g.settings_rev = g.settings_rev.wrapping_add(1);
         if explicit_reset {
             g.settings_hydrated = true;
+            g.keyboard_documents.remove("settings");
         }
-        // Pure-v2 live optical parallax sync: publish straight onto `display/parallax` so the
-        // keyboard shifts every keycap legend in real time over OFV2 CH_BUS!
-        state.v2.publish_parallax_from_settings(s);
+        parallax_settings_to_publish = Some(s.clone());
     }
     if let Some(m) = body.get("mosaic") {
         g.mosaic = m.clone();
@@ -698,6 +699,7 @@ async fn put_config(
         g.mosaic_rev = g.mosaic_rev.wrapping_add(1);
         if explicit_reset {
             g.mosaic_hydrated = true;
+            g.keyboard_documents.remove("mosaic");
         }
     }
     if let Some(am) = body.get("actuationModes") {
@@ -759,6 +761,9 @@ async fn put_config(
         crate::codecs::keymap::keep_actuation_mode_names(&mut g.keymap, &modes);
     }
     drop(g);
+    if let Some(ref s) = parallax_settings_to_publish {
+        state.v2.publish_parallax_from_settings(s);
+    }
     if persist_needed {
         if let Err(pe) = state.persist_profiles() {
             return err_msg(
@@ -1626,7 +1631,7 @@ async fn pomodoro_action(
                     }
                 }
             }
-            found_min.unwrap_or(25) as u32 * 60
+            (found_min.unwrap_or(25).min(24 * 60) as u32).saturating_mul(60)
         };
         let snapshot = (
             g.pomo_running,

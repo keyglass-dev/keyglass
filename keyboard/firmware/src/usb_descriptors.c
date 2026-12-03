@@ -163,6 +163,9 @@ static const uint8_t desc_hid_gamepad_report[] = {
         HID_REPORT_SIZE  ( 4                                    ),
         HID_REPORT_COUNT ( 1                                    ),
         HID_INPUT        ( HID_DATA | HID_VARIABLE | HID_ABSOLUTE | HID_NULL_STATE ),
+        HID_PHYSICAL_MIN ( 0                                    ),
+        HID_PHYSICAL_MAX ( 0                                    ),
+        HID_UNIT         ( 0                                    ),
         HID_REPORT_SIZE  ( 4                                    ),
         HID_REPORT_COUNT ( 1                                    ),
         HID_INPUT        ( HID_CONSTANT                         ),
@@ -279,7 +282,7 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
 // clang-format off
 static const uint8_t desc_configuration_base[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL_BASE, 0, CONFIG_TOTAL_LEN_BASE, 0xA0, 100),
-    TUD_HID_DESCRIPTOR(ITF_NUM_HID, 0, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_kbd_report), EPNUM_HID, CFG_TUD_HID_EP_BUFSIZE, 1),
+    TUD_HID_DESCRIPTOR(ITF_NUM_HID, 0, HID_ITF_PROTOCOL_KEYBOARD, sizeof(desc_hid_kbd_report), EPNUM_HID, CFG_TUD_HID_EP_BUFSIZE, 1),
     TUD_VENDOR_DESCRIPTOR(ITF_NUM_VENDOR, 0, EPNUM_VENDOR_OUT, EPNUM_VENDOR_IN, FW_USB_PACKET_SIZE),
     TUD_CDC_DESCRIPTOR(ITF_NUM_CDC, 4, EPNUM_CDC_NOTIF, 8, EPNUM_CDC_OUT, EPNUM_CDC_IN, 64),
     TUD_HID_DESCRIPTOR(ITF_NUM_HID_VENDOR, 0, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_of_report), EPNUM_HID_VENDOR, 16, 1),
@@ -288,7 +291,7 @@ static const uint8_t desc_configuration_base[] = {
 
 static const uint8_t desc_configuration_gp[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL_GP, 0, CONFIG_TOTAL_LEN_GP, 0xA0, 100),
-    TUD_HID_DESCRIPTOR(ITF_NUM_HID, 0, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_kbd_report), EPNUM_HID, CFG_TUD_HID_EP_BUFSIZE, 1),
+    TUD_HID_DESCRIPTOR(ITF_NUM_HID, 0, HID_ITF_PROTOCOL_KEYBOARD, sizeof(desc_hid_kbd_report), EPNUM_HID, CFG_TUD_HID_EP_BUFSIZE, 1),
     TUD_VENDOR_DESCRIPTOR(ITF_NUM_VENDOR, 0, EPNUM_VENDOR_OUT, EPNUM_VENDOR_IN, FW_USB_PACKET_SIZE),
     TUD_CDC_DESCRIPTOR(ITF_NUM_CDC, 4, EPNUM_CDC_NOTIF, 8, EPNUM_CDC_OUT, EPNUM_CDC_IN, 64),
     TUD_HID_DESCRIPTOR(ITF_NUM_HID_VENDOR, 0, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_of_report), EPNUM_HID_VENDOR, 16, 1),

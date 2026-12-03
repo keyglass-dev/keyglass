@@ -225,7 +225,8 @@ local function short_layer_name(lyr)
   local name = layer_names[tostring(lyr)]
   if type(name) ~= "string" or name == "" then return nil end
   if string.lower(name):match("^fn%W") then return "Fn" end
-  if utf8.len(name) <= 6 then return name end
+  local nlen = utf8 and utf8.len(name)
+  if nlen and nlen <= 6 then return name end
 end
 
 -- Keycode blocks from Vial's quantum/keycodes.h. 0x52A0 is one-shot *mod*, not TT.
@@ -400,16 +401,17 @@ local function rule_from_binding(ki, kc, sl, lower_default, os_name)
   local r = tap or (hold and { key = ki }) or rule_from_qmk_keycode(ki, kc, sl, lower_default, os_name)
   r.sub, r.corners = nil, nil
   if hold then
-    if LAYER_OPS[dance.on_hold & 0xFFE0] then
-      local lyr = dance.on_hold & 0x1F
+    local on_hold_kc = math.tointeger(dance.on_hold)
+    if on_hold_kc and LAYER_OPS[on_hold_kc & 0xFFE0] then
+      local lyr = on_hold_kc & 0x1F
       r.sub = short_layer_name(lyr) or ("L" .. lyr)
     elseif hold.label and hold.label ~= "" then
       -- A shared icon (e.g. brightness up/down) alone need not identify the action.
       r.sub = hold.label
     elseif hold.icon then
       r.corners = { tr = { icon = hold.icon } }
-    elseif hold.label ~= "" then
-      r.sub = string.format("0x%X", dance.on_hold)
+    elseif on_hold_kc then
+      r.sub = string.format("0x%X", on_hold_kc)
     end
   end
   return r
@@ -579,10 +581,8 @@ local function publish_keymap()
   if not has_keymap and vis == "all" then
     local gui_m = os_mod_entry("gui", os_name)
     local alt_m = os_mod_entry("alt", os_name)
-    local mod_row = (os_name == "windows" or os_name == "linux") and {
-      { 74, "Ctrl", "kbd_ctrl" }, { 75, gui_m[1], gui_m[3] }, { 76, alt_m[1], alt_m[3] }, { 77, alt_m[1], alt_m[3] },
-    } or {
-      { 74, gui_m[1], gui_m[3] }, { 75, alt_m[1], alt_m[3] }, { 76, "Ctrl", "kbd_ctrl" }, { 77, "Ctrl", "kbd_ctrl" },
+    local mod_row = {
+      { 74, "Ctrl", "kbd_ctrl" }, { 75, gui_m[1], gui_m[3] }, { 76, alt_m[1], alt_m[3] }, { 77, "Globe" },
     }
     -- Complete 85-key ANSI QWERTY fallback when keyboard is unplugged so Keyglass previews
     -- always show crisp, realistic keycap legends!
@@ -762,7 +762,8 @@ function on_render(ctx, stage)
   end
 
   local pill_h = 44
-  local pill_w = math.max(96, math.min(340, 34 + (#label * 12.5)))
+  local label_chars = (utf8 and utf8.len(label)) or #label
+  local pill_w = math.max(96, math.min(340, 34 + (label_chars * 12.5)))
   local cx = nx * 1920.0
   local cy = ny * 1080.0
   local x = math.max(14, math.min(1920.0 - pill_w - 14, cx - pill_w * 0.5))

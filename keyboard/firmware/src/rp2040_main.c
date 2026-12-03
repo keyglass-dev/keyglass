@@ -646,7 +646,29 @@ int main(void) {
         }
 
         if (g_reboot_mcu && !fw_usb_tx_busy(&g_usb_tx)) {
-            sleep_ms(50);
+            if (g_language_dirty) {
+                (void)fw_lfs_save_u32("language_code", g_language_pending);
+                g_language_dirty = false;
+            }
+            if (g_rt.platform_dirty) {
+                (void)fw_lfs_save_u32("platform_code", g_rt.platform_code);
+                g_rt.platform_dirty = 0U;
+            }
+            if (g_vial_def_dirty) {
+                (void)fw_lfs_save_vial_def(g_vial_def_stage, g_vial_def_stage_len);
+                g_vial_def_dirty = false;
+            }
+            if (g_gamepad_cfg_dirty) {
+                uint8_t gp_buf[FW_GP_CONFIG_WIRE_LEN];
+                fw_gamepad_config_encode(&g_gamepad_cfg, gp_buf);
+                (void)fw_lfs_save_gamepad_cfg(gp_buf, sizeof(gp_buf));
+                g_gamepad_cfg_dirty = false;
+            }
+            (void)fw_qmk_poll_eeprom_flush(to_ms_since_boot(get_absolute_time()), 0U, true);
+            for (int i = 0; i < 40; i++) {
+                tud_task();
+                sleep_ms(1);
+            }
             reset_usb_boot(0, 0);
         }
         if (g_usb_reenumerate && !fw_usb_tx_busy(&g_usb_tx)) {

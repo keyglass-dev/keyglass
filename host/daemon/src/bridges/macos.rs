@@ -278,18 +278,42 @@ impl MacOsBridge {
                     .then(|| self.cached_mc.snap.clone());
             }
         }
-        let bin = [
+        let bin = match [
             "/opt/homebrew/bin/media-control",
             "/usr/local/bin/media-control",
             "media-control",
         ]
         .into_iter()
-        .find(|p| !p.starts_with('/') || std::path::Path::new(p).is_file())?;
+        .find(|p| !p.starts_with('/') || std::path::Path::new(p).is_file())
+        {
+            Some(b) => b,
+            None => {
+                self.cached_mc = CachedMediaControl {
+                    at: Some(Instant::now()),
+                    snap: MediaSnapshot::default(),
+                };
+                return None;
+            }
+        };
 
-        let out = output_with_timeout(Command::new(bin).arg("get"), Duration::from_millis(1500))
-            .filter(|o| o.status.success())?;
+        let Some(out) =
+            output_with_timeout(Command::new(bin).arg("get"), Duration::from_millis(1500))
+                .filter(|o| o.status.success())
+        else {
+            self.cached_mc = CachedMediaControl {
+                at: Some(Instant::now()),
+                snap: MediaSnapshot::default(),
+            };
+            return None;
+        };
         let txt = String::from_utf8_lossy(&out.stdout);
-        let v = serde_json::from_str::<serde_json::Value>(txt.trim()).ok()?;
+        let Some(v) = serde_json::from_str::<serde_json::Value>(txt.trim()).ok() else {
+            self.cached_mc = CachedMediaControl {
+                at: Some(Instant::now()),
+                snap: MediaSnapshot::default(),
+            };
+            return None;
+        };
         let title = v
             .get("title")
             .and_then(|x| x.as_str())

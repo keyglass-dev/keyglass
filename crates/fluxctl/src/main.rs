@@ -718,6 +718,8 @@ fn parse_setting_value(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
 }
 
+static CLI_DATA_DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
 fn load_daemon_token() -> Option<String> {
     if let Ok(t) = std::env::var("KEYGLASS_BUS_TOKEN") {
         let trimmed = t.trim().to_string();
@@ -725,10 +727,15 @@ fn load_daemon_token() -> Option<String> {
             return Some(trimmed);
         }
     }
-    let data = std::env::var("KEYGLASS_DATA_DIR")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
+    let data = CLI_DATA_DIR
+        .get()
+        .and_then(|d| d.clone())
+        .or_else(|| {
+            std::env::var("KEYGLASS_DATA_DIR")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
         .unwrap_or_else(default_data_dir);
     std::fs::read_to_string(data.join("config/desktop_token.txt"))
         .ok()
@@ -736,19 +743,33 @@ fn load_daemon_token() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn daemon_client(timeout_ms: u64) -> Result<reqwest::blocking::Client, String> {
+fn is_loopback_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    matches!(
+        parsed.host_str(),
+        Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+    )
+}
+
+fn daemon_client_for(url: &str, timeout_ms: u64) -> Result<reqwest::blocking::Client, String> {
     let mut headers = reqwest::header::HeaderMap::new();
-    if let Some(tok) = load_daemon_token() {
-        if let Ok(val) = reqwest::header::HeaderValue::from_str(&format!("Bearer {tok}")) {
-            headers.insert(reqwest::header::AUTHORIZATION, val);
+    let loopback = is_loopback_url(url);
+    if loopback {
+        if let Some(tok) = load_daemon_token() {
+            if let Ok(val) = reqwest::header::HeaderValue::from_str(&format!("Bearer {tok}")) {
+                headers.insert(reqwest::header::AUTHORIZATION, val);
+            }
         }
     }
-    reqwest::blocking::Client::builder()
-        .danger_accept_invalid_certs(true)
+    let mut builder = reqwest::blocking::Client::builder()
         .default_headers(headers)
-        .timeout(Duration::from_millis(timeout_ms))
-        .build()
-        .map_err(|e| e.to_string())
+        .timeout(Duration::from_millis(timeout_ms));
+    if loopback {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+    builder.build().map_err(|e| e.to_string())
 }
 
 /// Auto-discovers a live v2-capable `keyglassd` daemon from `--daemon` or `<data_dir>/config/keys.json`.
@@ -777,8 +798,10 @@ fn detect_live_daemon(cli: &Cli) -> Option<String> {
         candidates.push("https://127.0.0.1:52323".to_string());
     }
 
-    let client = daemon_client(450).ok()?;
     for base in candidates {
+        let Ok(client) = daemon_client_for(&base, 450) else {
+            continue;
+        };
         if let Ok(resp) = client.get(format!("{base}/v2/status")).send() {
             if resp.status().is_success() {
                 return Some(base);
@@ -800,7 +823,7 @@ fn daemon_json(
     body: Option<&Value>,
     timeout_ms: u64,
 ) -> Result<Value, String> {
-    let client = daemon_client(timeout_ms)?;
+    let client = daemon_client_for(url, timeout_ms)?;
     let mut req = client.request(method, url);
     if let Some(b) = body {
         req = req.json(b);
@@ -832,6 +855,7 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<(), String> {
+    let _ = CLI_DATA_DIR.set(cli.data_dir.clone());
     let reg = make_registry(&cli);
     let live_daemon = detect_live_daemon(&cli);
 
@@ -1739,6 +1763,14 @@ fn handle_modules(
             Ok(())
         }
         ModulesCmd::Slot { id, slot, clear } => {
+            if !*clear && slot.is_none() {
+                return Err("pass --slot <0-3> or --clear".into());
+            }
+            if let Some(s) = slot {
+                if *s > 3 {
+                    return Err("slot must be between 0 and 3".into());
+                }
+            }
             if let Some(base) = live {
                 let slot_val = if *clear { json!(null) } else { json!(slot) };
                 let body = json!({ "slot": slot_val });
@@ -1752,14 +1784,21 @@ fn handle_modules(
                 return Ok(());
             }
             let mut state = reg.load_state();
+            if let Some(s) = slot {
+                for (oid, other) in state.modules.iter_mut() {
+                    if oid != id && other.slot == Some(*s) {
+                        other.slot = None;
+                        other.slot_pos = None;
+                    }
+                }
+            }
             let entry = state.modules.entry(id.clone()).or_default();
             if *clear {
                 entry.slot = None;
+                entry.slot_pos = None;
             } else if let Some(s) = slot {
-                if *s > 3 {
-                    return Err("slot must be between 0 and 3".into());
-                }
                 entry.slot = Some(*s);
+                entry.slot_pos = Some(*s as f32);
             }
             reg.save_state(&state)?;
             print_out(
@@ -2269,13 +2308,22 @@ fn handle_bus(cli: &Cli, cmd: &BusCmd) -> Result<(), String> {
             Ok(())
         }
         BusCmd::Get { pattern } => {
-            let client = daemon_client(5000)?;
+            let client = daemon_client_for(&base, 5000)?;
             let resp = client
                 .get(format!("{base}/v2/bus/retained"))
                 .query(&[("pattern", pattern)])
                 .send()
                 .map_err(|e| format!("daemon request failed: {e}"))?;
+            let status = resp.status();
             let body: Value = resp.json().map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                let msg = body
+                    .get("error")
+                    .or_else(|| body.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("daemon error");
+                return Err(format!("HTTP {}: {msg}", status.as_u16()));
+            }
             print_out(
                 cli.json,
                 &body,
@@ -2288,7 +2336,7 @@ fn handle_bus(cli: &Cli, cmd: &BusCmd) -> Result<(), String> {
             count,
             timeout_ms,
         } => {
-            let client = daemon_client(12_000)?;
+            let client = daemon_client_for(&base, 12_000)?;
             let status = daemon_json(
                 reqwest::Method::GET,
                 &format!("{base}/v2/status"),
@@ -2319,7 +2367,16 @@ fn handle_bus(cli: &Cli, cmd: &BusCmd) -> Result<(), String> {
                     ])
                     .send()
                     .map_err(|e| format!("bus sub failed: {e}"))?;
+                let http_status = resp.status();
                 let body: Value = resp.json().map_err(|e| e.to_string())?;
+                if !http_status.is_success() {
+                    let msg = body
+                        .get("error")
+                        .or_else(|| body.get("message"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("daemon error");
+                    return Err(format!("HTTP {}: {msg}", http_status.as_u16()));
+                }
                 if let Some(latest) = body["latest_seq"].as_u64() {
                     since_seq = latest;
                 }
@@ -2406,6 +2463,9 @@ fn find_rule(rules: &[Value], which: &str) -> Result<usize, String> {
         if n >= 1 && n <= rules.len() {
             return Ok(n - 1);
         }
+        if let Some(idx) = rules.iter().position(|r| r["name"].as_str() == Some(which)) {
+            return Ok(idx);
+        }
         return Err(format!("no rule #{n} (there are {})", rules.len()));
     }
     rules
@@ -2422,7 +2482,10 @@ fn parse_mods_spec(spec: &str) -> Result<i64, String> {
         return Ok(0);
     }
     if let Ok(n) = s.parse::<i64>() {
-        return Ok(n);
+        if (0..=15).contains(&n) {
+            return Ok(n);
+        }
+        return Err(format!("modifier mask {n} out of range (expected 0..=15)"));
     }
     let mut mask = 0;
     for tok in s.split(|c: char| c == '+' || c == ',' || c.is_whitespace()) {
@@ -2544,7 +2607,7 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
                 ),
                 5000,
             )?;
-            let client = daemon_client(6000)?;
+            let client = daemon_client_for(&base, 6000)?;
             let started = Instant::now();
             let mut since_seq = since;
             while started.elapsed() < Duration::from_millis(4000) {
@@ -2557,7 +2620,16 @@ fn handle_keys(cli: &Cli, cmd: &KeysCmd) -> Result<(), String> {
                     ])
                     .send()
                     .map_err(|e| format!("bus poll failed: {e}"))?;
+                let http_status = resp.status();
                 let body: Value = resp.json().map_err(|e| e.to_string())?;
+                if !http_status.is_success() {
+                    let msg = body
+                        .get("error")
+                        .or_else(|| body.get("message"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("daemon error");
+                    return Err(format!("HTTP {}: {msg}", http_status.as_u16()));
+                }
                 since_seq = body["latest_seq"].as_u64().unwrap_or(since_seq);
                 for ev in body["events"].as_array().cloned().unwrap_or_default() {
                     let p = &ev["payload"];
@@ -3675,27 +3747,41 @@ fn handle_mcp_tool_call(cli: &Cli, name: &str, args: &Value) -> Result<Value, St
                                 .collect()
                         })
                         .unwrap_or_default();
-                    if let Some(cfg) = m
-                        .pointer_mut("/state/config")
-                        .and_then(|c| c.as_object_mut())
-                    {
-                        let all_keys: Vec<String> = cfg.keys().cloned().collect();
-                        for k in all_keys {
-                            let low = k.to_ascii_lowercase();
-                            let looks_secret = secret_keys.contains(&k)
-                                || low.contains("token")
-                                || low.contains("secret")
-                                || low.contains("password")
-                                || low.contains("api_key")
-                                || low.contains("apikey");
-                            if looks_secret {
-                                if let Some(slot) = cfg.get_mut(&k) {
-                                    if slot.as_str().is_some_and(|s| !s.is_empty()) {
-                                        *slot = json!("[REDACTED]");
+                    if let Some(cfg) = m.pointer_mut("/state/config") {
+                        fn redact_recursive(v: &mut Value, secret_keys: &[String]) {
+                            match v {
+                                Value::Object(map) => {
+                                    for (k, val) in map.iter_mut() {
+                                        let low = k.to_ascii_lowercase();
+                                        let looks_secret = secret_keys.iter().any(|sk| sk == k)
+                                            || low.contains("token")
+                                            || low.contains("secret")
+                                            || low.contains("password")
+                                            || low.contains("api_key")
+                                            || low.contains("apikey");
+                                        if looks_secret {
+                                            let non_empty = match val {
+                                                Value::Null => false,
+                                                Value::String(s) => !s.is_empty(),
+                                                _ => true,
+                                            };
+                                            if non_empty {
+                                                *val = json!("[REDACTED]");
+                                            }
+                                        } else {
+                                            redact_recursive(val, secret_keys);
+                                        }
                                     }
                                 }
+                                Value::Array(arr) => {
+                                    for item in arr.iter_mut() {
+                                        redact_recursive(item, secret_keys);
+                                    }
+                                }
+                                _ => {}
                             }
                         }
+                        redact_recursive(cfg, &secret_keys);
                     }
                 }
             }
@@ -3722,13 +3808,25 @@ fn handle_mcp_tool_call(cli: &Cli, name: &str, args: &Value) -> Result<Value, St
         }
         "keyglass_bus_retained" => {
             let pat = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("#");
-            let enc = pat.replace('#', "%23").replace('+', "%2B");
-            daemon_json(
-                reqwest::Method::GET,
-                &format!("{base}/v2/bus/retained?pattern={enc}"),
-                None,
-                3000,
-            )
+            let client = daemon_client_for(&base, 3000)?;
+            let resp = client
+                .get(format!("{base}/v2/bus/retained"))
+                .query(&[("pattern", pat)])
+                .send()
+                .map_err(|e| format!("daemon request failed: {e}"))?;
+            let status = resp.status();
+            let val: Value = resp
+                .json()
+                .map_err(|e| format!("invalid JSON from daemon: {e}"))?;
+            if !status.is_success() {
+                let msg = val
+                    .get("error")
+                    .or_else(|| val.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("daemon error");
+                return Err(format!("HTTP {}: {msg}", status.as_u16()));
+            }
+            Ok(val)
         }
         "keyglass_bus_publish" => {
             let topic = args

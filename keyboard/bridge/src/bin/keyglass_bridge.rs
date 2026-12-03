@@ -110,12 +110,18 @@ impl<'a> CommandHooks for LoopHooks<'a> {
 
 /// Queues the next OUT-endpoint read. A vanished endpoint drops the transfers in flight in both
 /// directions. Returns false when the reader can no longer be used and the bridge must stop.
-fn resubmit_read(aio: &mut FfsAioReader, tx_q: &mut FfsTxQueue, rx: &mut BridgeRxState) -> bool {
+fn resubmit_read(
+    aio: &mut FfsAioReader,
+    tx_q: &mut FfsTxQueue,
+    rx: &mut BridgeRxState,
+    v2_mux: &mut V2BridgeMux,
+) -> bool {
     match aio.submit() {
         Err(_) => false,
         Ok(SubmitOutcome::Disconnected) => {
             tx_q.abort_all();
             rx.reset();
+            v2_mux.on_usb_disconnect();
             true
         }
         Ok(SubmitOutcome::Submitted | SubmitOutcome::Retry) => true,
@@ -502,7 +508,7 @@ fn main() {
         }
 
         if let Some(ref mut a) = aio {
-            if !a.pending && !resubmit_read(a, &mut tx_q, &mut rx) {
+            if !a.pending && !resubmit_read(a, &mut tx_q, &mut rx, &mut v2_mux) {
                 break;
             }
         }
@@ -587,10 +593,11 @@ fn main() {
                 v2_mux.read_display_client_by_fd(cfd);
             }
         }
-        while let Some(tx_bytes) = v2_mux.pop_next_usb_tx() {
-            if !tx_q.enqueue(Some(&tx_bytes)) {
+        while let Some(tx_bytes) = v2_mux.peek_next_usb_tx() {
+            if !tx_q.enqueue(Some(tx_bytes)) {
                 break;
             }
+            let _ = v2_mux.pop_next_usb_tx();
         }
 
         if (pfds[ep_idx].revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0 {
@@ -627,7 +634,7 @@ fn main() {
                 let err = (-r_res) as i32;
                 if err == libc::EAGAIN || err == libc::EWOULDBLOCK {
                     if let Some(ref mut a) = aio {
-                        if !resubmit_read(a, &mut tx_q, &mut rx) {
+                        if !resubmit_read(a, &mut tx_q, &mut rx, &mut v2_mux) {
                             break;
                         }
                         if !a.pending {
@@ -641,7 +648,7 @@ fn main() {
                         break;
                     }
                     if let Some(ref mut a) = aio {
-                        if !resubmit_read(a, &mut tx_q, &mut rx) {
+                        if !resubmit_read(a, &mut tx_q, &mut rx, &mut v2_mux) {
                             break;
                         }
                     }
@@ -667,7 +674,7 @@ fn main() {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(1));
                 if let Some(ref mut a) = aio {
-                    if !resubmit_read(a, &mut tx_q, &mut rx) {
+                    if !resubmit_read(a, &mut tx_q, &mut rx, &mut v2_mux) {
                         break;
                     }
                 }
@@ -676,10 +683,11 @@ fn main() {
 
             let terminated = rx_chunk.len() < max_read;
             if v2_mux.try_feed_usb(&rx_chunk) {
-                while let Some(tx_bytes) = v2_mux.pop_next_usb_tx() {
-                    if !tx_q.enqueue(Some(&tx_bytes)) {
+                while let Some(tx_bytes) = v2_mux.peek_next_usb_tx() {
+                    if !tx_q.enqueue(Some(tx_bytes)) {
                         break;
                     }
+                    let _ = v2_mux.pop_next_usb_tx();
                 }
             } else {
                 let mut hooks = LoopHooks {
@@ -690,7 +698,7 @@ fn main() {
             }
             if RUNNING.load(Ordering::SeqCst) {
                 if let Some(ref mut a) = aio {
-                    if !resubmit_read(a, &mut tx_q, &mut rx) {
+                    if !resubmit_read(a, &mut tx_q, &mut rx, &mut v2_mux) {
                         break;
                     }
                 }

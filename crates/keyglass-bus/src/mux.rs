@@ -99,6 +99,10 @@ impl MuxDecoder {
         self.buf.clear();
     }
 
+    pub fn is_idle(&self) -> bool {
+        self.buf.is_empty()
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<MuxFrame> {
         self.buf.extend_from_slice(bytes);
         let mut out = Vec::new();
@@ -172,7 +176,10 @@ impl MediaCodec {
 /// Encodes a `CH_MEDIA` payload: `[codec: u8, name_len: u8, name_utf8..., data...]`.
 pub fn encode_media_payload(codec: MediaCodec, stream_name: &str, data: &[u8]) -> Vec<u8> {
     let nb = stream_name.as_bytes();
-    let nlen = nb.len().min(255);
+    let mut nlen = nb.len().min(255);
+    while nlen > 0 && !stream_name.is_char_boundary(nlen) {
+        nlen -= 1;
+    }
     let mut out = Vec::with_capacity(2 + nlen + data.len());
     out.push(codec as u8);
     out.push(nlen as u8);

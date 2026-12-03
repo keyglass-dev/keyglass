@@ -187,7 +187,13 @@ impl Release {
         }
         let mut names = BTreeSet::new();
         for a in &self.artifacts {
-            if a.name.is_empty() || a.name.contains('/') || a.name.contains('\\') {
+            if a.name.is_empty()
+                || a.name == "."
+                || a.name == ".."
+                || a.name.contains('/')
+                || a.name.contains('\\')
+                || a.name.contains('\0')
+            {
                 return Err(ManifestError(format!(
                     "{label}: invalid artifact name {:?}",
                     a.name
@@ -368,9 +374,13 @@ impl Index {
     pub const SCHEMA: u32 = 1;
 
     pub fn parse(json: &[u8]) -> Result<Self, ManifestError> {
+        Self::parse_with(json, true)
+    }
+
+    pub fn parse_with(json: &[u8], require_signatures: bool) -> Result<Self, ManifestError> {
         let index: Index =
             serde_json::from_slice(json).map_err(|e| ManifestError(format!("index.json: {e}")))?;
-        index.validate()?;
+        index.validate_with(require_signatures)?;
         Ok(index)
     }
 

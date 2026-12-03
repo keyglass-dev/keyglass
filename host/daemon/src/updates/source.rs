@@ -50,20 +50,26 @@ impl TrustStore for FileTrustStore {
 /// Writes `data` to `path` through a temporary file, flushed to disk before it replaces `path`.
 pub fn write_durably(path: &Path, data: &[u8]) -> Result<(), String> {
     use std::io::Write;
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let parent = path
         .parent()
         .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
     std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-    let tmp = path.with_extension("tmp");
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = parent.join(format!(".{fname}.tmp.{}.{seq}", std::process::id()));
     {
         let mut f =
             std::fs::File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
-        f.write_all(data)
-            .map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        f.sync_all()
-            .map_err(|e| format!("flush {}: {e}", tmp.display()))?;
+        if let Err(e) = f.write_all(data).and_then(|()| f.sync_all()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("write/flush {}: {e}", tmp.display()));
+        }
     }
-    std::fs::rename(&tmp, path).map_err(|e| format!("replace {}: {e}", path.display()))?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("replace {}: {e}", path.display()));
+    }
     if let Ok(dir) = std::fs::File::open(parent) {
         let _ = dir.sync_all();
     }

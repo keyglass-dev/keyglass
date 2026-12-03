@@ -263,3 +263,110 @@ fn mux_framing_and_subscription_driven_broker_mirroring() {
         "restarted keyboard must immediately mirror host-subscribed topics back to host"
     );
 }
+
+#[test]
+fn lwt_tombstones_origin_scoping_geometry_and_wire_safety() {
+    use keyglass_bus::{
+        decode_media_payload, encode_media_payload, BrokerMirror, MediaCodec, PeerBusFrame,
+    };
+
+    assert!(!topic_matches("+", ""));
+    assert!(!topic_matches("", ""));
+
+    // Remote LWT purge removes retained keys on the mirrored peer too.
+    let host = Broker::new("host");
+    let kb = Broker::new("keyboard");
+    let _kb_sub = kb
+        .subscribe("keys/providers/#", SubscribeOptions::default())
+        .unwrap();
+    let mut host_mirror = BrokerMirror::new(host.clone(), "keyboard");
+    let mut kb_mirror = BrokerMirror::new(kb.clone(), "host");
+
+    let sub = kb_mirror.build_subscribe_if_changed(&[], true).unwrap();
+    host_mirror.on_remote_frame(sub);
+
+    host.publish(
+        "keys/providers/demo",
+        json!({ "rules": [] }),
+        PublishOptions::retained().with_origin("module:demo"),
+    )
+    .unwrap();
+    for f in host_mirror.drain_outgoing() {
+        kb_mirror.on_remote_frame(f);
+    }
+    assert!(kb.get_retained("keys/providers/demo").is_some());
+
+    // Host module dies -> purge_origin sends retained tombstone -> keyboard clears retained entry.
+    assert_eq!(host.purge_origin("module:demo"), 1);
+    for f in host_mirror.drain_outgoing() {
+        kb_mirror.on_remote_frame(f);
+    }
+    assert!(
+        kb.get_retained("keys/providers/demo").is_none(),
+        "remote mirror must clear retained entry when origin is purged"
+    );
+
+    // Host-side mirror disconnect must not publish HOST_CONNECTION{connected:false} on host broker.
+    host_mirror.on_disconnect();
+    assert!(host.get_retained("host/connection").is_none());
+
+    // Remote peer cannot inject raw input/keys/* into local broker.
+    kb_mirror.on_remote_frame(PeerBusFrame::Publish {
+        source_node: "host".into(),
+        topic: "input/keys/event".into(),
+        payload: json!({"key_index": 1}),
+        retain: true,
+        ttl_ms: None,
+        origin: None,
+    });
+    assert!(kb.get_retained("input/keys/event").is_none());
+
+    // restore_retained never overwrites a fresher timestamp.
+    let b = Broker::new("local");
+    let newer = b
+        .publish(
+            "demo/state",
+            json!({"v": 2}),
+            PublishOptions {
+                retain: true,
+                timestamp_ms: Some(2_000_000_000_000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut older = newer.clone();
+    older.payload = json!({"v": 1});
+    older.timestamp_ms = 1_900_000_000_000;
+    assert_eq!(b.restore_retained(vec![older]), 0);
+    assert_eq!(b.get_retained("demo/state").unwrap().payload["v"], 2);
+
+    // apply_remote_frame always stamps remote_origin (prevents WS origin spoofing & loops).
+    let spoofed = WireFrame::Publish {
+        topic: "demo/ws".into(),
+        payload: json!({"ok": true}),
+        retain: true,
+        ttl_ms: None,
+        origin: Some("runtime".into()),
+    };
+    apply_remote_frame(&b, spoofed, "ws").unwrap();
+    assert_eq!(
+        b.get_retained("demo/ws").unwrap().origin.as_deref(),
+        Some("ws")
+    );
+
+    // nearest_key returns the Spacebar when point is inside Spacebar's left edge.
+    let geom = KeyboardGeometry::build(FrameLayout::Ansi);
+    let space = geom.key(78).unwrap();
+    let near_left_edge = geom
+        .nearest_key(space.rect.x + 8.0, space.center_y)
+        .unwrap();
+    assert_eq!(near_left_edge.key_index, space.key_index);
+
+    // encode_media_payload truncates multibyte UTF-8 stream names on a char boundary.
+    let long_utf8 = "é".repeat(200);
+    let enc = encode_media_payload(MediaCodec::Jpeg, &long_utf8, b"abc");
+    let (codec, name, data) = decode_media_payload(&enc).unwrap();
+    assert_eq!(codec, MediaCodec::Jpeg);
+    assert!(name.len() <= 255);
+    assert_eq!(data, b"abc");
+}

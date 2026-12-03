@@ -284,7 +284,9 @@ pub fn transact_io<I: UsbEndpointIo>(
         remaining = remaining.saturating_sub(d.len());
         raw.extend_from_slice(&d);
         if d.len() < req_len && total_received >= resp_bytes_usize {
-            zlp_consumed = true;
+            if !d.len().is_multiple_of(pkt_sz) {
+                zlp_consumed = true;
+            }
             break;
         }
     }

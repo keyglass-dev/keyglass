@@ -41,9 +41,9 @@ def _tar_gz_dir(src_dir: Path, mtime: int, executable_names: set[str] | None = N
                 info.uname = "root"
                 info.gname = "root"
                 info.mtime = mtime
-                if executable_names and path.is_file() and path.name in executable_names:
+                if executable_names and info.isreg() and path.name in executable_names:
                     info.mode = 0o755
-                if path.is_file():
+                if info.isreg():
                     with path.open("rb") as f:
                         tf.addfile(info, f)
                 else:

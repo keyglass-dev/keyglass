@@ -6,7 +6,7 @@ author = "Keyglass"
 category = "effect"
 tags = ["keys", "shortcuts", "icons", "productivity"]
 depends = [{ role = "keys_renderer", min_version = "2.3.0" }]
-stages = ["under_key"]
+stages = []
 host_requirement = "optional"
 slot_capable = false
 stackable = true

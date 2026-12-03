@@ -233,26 +233,38 @@ fn main() {
         let mut last_soc_ms: u64 = 0;
 
         // Offload 1 Hz eMMC writes (`display_heartbeat.log` + `soc_stats.json` atomic rename) to a
-        // dedicated background thread so ext4 journal flushes (~120 ms!) NEVER hitch the 60 Hz render loop!
+        // dedicated background thread so ext4 journal flushes (~120 ms!) NEVER hitch the 60 Hz render loop,
+        // while still reflecting real main-loop progress (`main_hb_sec`) so the watchdog catches freezes!
         let stat_render_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let stat_rkmpp = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let init_sec = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let main_hb_sec = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(init_sec));
         {
             let bg_log_dir = log_dir.clone();
             let bg_render_ms = stat_render_ms.clone();
             let bg_rkmpp = stat_rkmpp.clone();
+            let bg_hb_sec = main_hb_sec.clone();
             let bg_start = start;
             let _ = std::thread::Builder::new()
                 .name("keyglass-soc-stats".into())
                 .spawn(move || {
                     let mut prev_cpu: Option<(u64, u64)> = None;
+                    let mut last_written_hb = 0u64;
                     while RUNNING.load(Ordering::SeqCst) {
                         let now_sec = SystemTime::now()
                             .duration_since(UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_secs() as i64;
                         let mono_ms = bg_start.elapsed().as_millis() as u64;
-                        let hb = Path::new(&bg_log_dir).join("display_heartbeat.log");
-                        let _ = std::fs::write(&hb, format!("{now_sec}\n"));
+                        let hb_sec = bg_hb_sec.load(Ordering::Relaxed);
+                        if hb_sec != last_written_hb {
+                            last_written_hb = hb_sec;
+                            let hb = Path::new(&bg_log_dir).join("display_heartbeat.log");
+                            let _ = std::fs::write(&hb, format!("{hb_sec}\n"));
+                        }
                         write_soc_stats(
                             &bg_log_dir,
                             &mut prev_cpu,
@@ -272,7 +284,8 @@ fn main() {
         while RUNNING.load(Ordering::SeqCst) {
             let iter_start = std::time::Instant::now();
             let mono_ms = start.elapsed().as_millis() as u64;
-            let _unix_ms = keyglass_bus::now_unix_ms();
+            let unix_ms = keyglass_bus::now_unix_ms();
+            main_hb_sec.store(unix_ms / 1000, Ordering::Relaxed);
 
             // 1. Drain UART / bridge IPC lines (auto-connects to `/tmp/keyglass_bridge.sock`!)
             for line in ipc.poll_lines() {
@@ -600,6 +613,7 @@ fn main() {
                     v2.overlay_dirty,
                     rkmpp_q,
                 );
+                v2.overlay_dirty = false;
             }
 
             if mono_ms.saturating_sub(last_soc_ms) >= 1000 {

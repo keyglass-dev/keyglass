@@ -357,11 +357,18 @@ impl ModuleRegistry {
     }
 
     pub fn save_state(&self, state: &ModulesStateFile) -> Result<(), String> {
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.ensure_dirs().map_err(|e| e.to_string())?;
         let text = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
-        let tmp = self.state_path.with_extension("json.tmp");
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = self
+            .state_path
+            .with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &self.state_path).map_err(|e| e.to_string())?;
+        if let Err(e) = std::fs::rename(&tmp, &self.state_path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
         Ok(())
     }
 
@@ -455,7 +462,29 @@ impl ModuleRegistry {
         self.ensure_dirs().map_err(|e| e.to_string())?;
         let manifest = ModuleManifest::load_from_dir(source_dir).map_err(|e| e.to_string())?;
         let dest = safe_child_dir(&self.installed_dir, &manifest.id)?;
-        copy_dir_atomic(source_dir, &dest)?;
+        let existing_data = dest.join("data");
+        let preserved_data = if existing_data.is_dir() {
+            let tmp_data = self.installed_dir.join(format!(
+                ".{}.data-preserve-{}",
+                manifest.id,
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&tmp_data);
+            if std::fs::rename(&existing_data, &tmp_data).is_ok() {
+                Some(tmp_data)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let copy_res = copy_dir_atomic(source_dir, &dest);
+        if let Some(tmp_data) = preserved_data {
+            let restore_target = dest.join("data");
+            let _ = std::fs::remove_dir_all(&restore_target);
+            let _ = std::fs::rename(&tmp_data, &restore_target);
+        }
+        copy_res?;
         let origin = ModuleOrigin {
             source: source_dir.to_string_lossy().into_owned(),
             kind: "local".into(),
@@ -633,7 +662,7 @@ impl ModuleRegistry {
     /// Checks every installed module against subscribed registries (Taps) AND recorded direct
     /// upstream sources, reporting ONLY real version or content changes (`has_update == true`).
     /// Compares two SemVer-ish version strings numerically (`10.0.0 > 9.0.0`, prerelease < final).
-    fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    pub(crate) fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
         fn parse_parts(s: &str) -> (Vec<u64>, bool, String) {
             let clean = s.trim().trim_start_matches('v');
             let (core, pre) = match clean.split_once('-') {
@@ -720,11 +749,7 @@ impl ModuleRegistry {
             // 1. Check ONLY the catalog entry matching this module's recorded list/source provenance!
             let matching_entry = catalog_by_id.get(id).and_then(|cands| {
                 cands.iter().find(|(lid, _, e)| match origin.as_ref() {
-                    Some(o) => {
-                        o.list_id.as_deref() == Some(lid.as_str())
-                            || o.source == e.source
-                            || (o.list_id.is_none() && lid == "official")
-                    }
+                    Some(o) => o.list_id.as_deref() == Some(lid.as_str()) || o.source == e.source,
                     None => lid == "official",
                 })
             });
@@ -794,8 +819,12 @@ impl ModuleRegistry {
                 {
                     if let Ok(up_manifest) = ModuleManifest::load_from_dir(&staged.module_dir) {
                         let up_sha = Self::compute_dir_sha256(&staged.module_dir);
-                        let has_update =
-                            up_manifest.version != inst_manifest.version || up_sha != current_sha;
+                        let version_newer =
+                            Self::compare_versions(&up_manifest.version, &inst_manifest.version)
+                                == std::cmp::Ordering::Greater;
+                        let has_update = version_newer
+                            || (up_manifest.version == inst_manifest.version
+                                && up_sha != current_sha);
                         let host_changed = up_manifest.entrypoints.host.is_some()
                             != inst_manifest.entrypoints.host.is_some();
                         let deprecated = up_manifest.deprecated
@@ -852,7 +881,7 @@ impl ModuleRegistry {
 
     /// Previews an update for an installed module from its recorded `.keyglass-source.json`.
     pub fn preview_update(&self, id: &str) -> Result<(ModuleOrigin, InstallPreview), String> {
-        let installed_path = self.installed_dir.join(id);
+        let installed_path = safe_child_dir(&self.installed_dir, id)?;
         let origin = ModuleOrigin::load(&installed_path)
             .ok_or_else(|| format!("module {id:?} has no recorded upstream source"))?;
         let preview = self.preview_install_source(&origin.source)?;
@@ -862,7 +891,7 @@ impl ModuleRegistry {
     /// Updates an installed module in place from its recorded `.keyglass-source.json` source.
     /// Any local fork in `local_dir` remains untouched and continues to take priority.
     pub fn update_module_from_source(&self, id: &str) -> Result<DiscoveredModule, String> {
-        let installed_path = self.installed_dir.join(id);
+        let installed_path = safe_child_dir(&self.installed_dir, id)?;
         let origin = ModuleOrigin::load(&installed_path)
             .ok_or_else(|| format!("module {id:?} has no recorded upstream source"))?;
         self.install_from_source(&origin.source)
@@ -1064,41 +1093,67 @@ impl ModuleRegistry {
 }
 
 fn copy_dir_atomic(src: &Path, dest: &Path) -> Result<(), String> {
+    static COPY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let parent = dest
         .parent()
         .ok_or_else(|| format!("invalid destination {}", dest.display()))?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let staging = parent.join(format!(
-        ".staging-{}-{}",
-        dest.file_name().and_then(|n| n.to_str()).unwrap_or("mod"),
-        std::process::id()
-    ));
+    let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("mod");
+    let seq = COPY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let staging = parent.join(format!(".staging-{name}-{pid}-{seq}"));
     if staging.exists() {
         let _ = std::fs::remove_dir_all(&staging);
     }
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
 
-    for entry in WalkDir::new(src).follow_links(false) {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let rel = entry.path().strip_prefix(src).map_err(|e| e.to_string())?;
-        if rel.as_os_str().is_empty() {
-            continue;
-        }
-        let target = staging.join(rel);
-        if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-        } else if entry.file_type().is_file() {
-            if let Some(p) = target.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    let copy_result: Result<(), String> = (|| {
+        for entry in WalkDir::new(src).follow_links(false) {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let rel = entry.path().strip_prefix(src).map_err(|e| e.to_string())?;
+            if rel.as_os_str().is_empty() {
+                continue;
             }
-            std::fs::copy(entry.path(), &target).map_err(|e| e.to_string())?;
+            let target = staging.join(rel);
+            if entry.file_type().is_dir() {
+                std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+            } else if entry.file_type().is_file() {
+                if let Some(p) = target.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                std::fs::copy(entry.path(), &target).map_err(|e| e.to_string())?;
+            }
         }
+        Ok(())
+    })();
+    if let Err(e) = copy_result {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
     }
 
-    if dest.exists() {
-        std::fs::remove_dir_all(dest).map_err(|e| e.to_string())?;
+    // Move existing `dest` aside before swapping in `staging` so a rename failure can roll back.
+    let backup = if dest.exists() {
+        let b = parent.join(format!(".backup-{name}-{pid}-{seq}"));
+        let _ = std::fs::remove_dir_all(&b);
+        std::fs::rename(dest, &b).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&staging);
+            e.to_string()
+        })?;
+        Some(b)
+    } else {
+        None
+    };
+
+    if let Err(e) = std::fs::rename(&staging, dest) {
+        let _ = std::fs::remove_dir_all(&staging);
+        if let Some(b) = backup {
+            let _ = std::fs::rename(&b, dest);
+        }
+        return Err(e.to_string());
     }
-    std::fs::rename(&staging, dest).map_err(|e| e.to_string())?;
+    if let Some(b) = backup {
+        let _ = std::fs::remove_dir_all(&b);
+    }
     Ok(())
 }
 

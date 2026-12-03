@@ -208,7 +208,9 @@ func sampleNetBytes() -> (rx: UInt64, tx: UInt64) {
         let flags = Int32(cur.pointee.ifa_flags)
         let isUp = (flags & IFF_UP) != 0
         let isLoopback = (flags & IFF_LOOPBACK) != 0
-        if isUp && !isLoopback,
+        let ifName = cur.pointee.ifa_name.map { String(cString: $0) } ?? ""
+        let isPhysical = ifName.hasPrefix("en") || ifName.hasPrefix("pdp_ip")
+        if isUp && !isLoopback && isPhysical,
            let addr = cur.pointee.ifa_addr,
            Int32(addr.pointee.sa_family) == AF_LINK,
            let data = cur.pointee.ifa_data {

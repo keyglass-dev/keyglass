@@ -41,6 +41,10 @@ pub struct DisclosureReport {
     pub host_requirement: HostRequirement,
     pub runs_host_process: bool,
     pub host_entrypoint: Option<String>,
+    #[serde(default)]
+    pub keyboard_bin_entrypoint: Option<String>,
+    #[serde(default)]
+    pub network_access: bool,
     pub has_native_binaries: bool,
     pub has_lua_script: bool,
     pub has_shaders: bool,
@@ -282,6 +286,8 @@ pub fn inspect_module_dir(dir: &Path) -> Result<DisclosureReport, String> {
         host_requirement: manifest.host_requirement,
         runs_host_process,
         host_entrypoint: manifest.entrypoints.host,
+        keyboard_bin_entrypoint: manifest.entrypoints.keyboard_bin,
+        network_access: manifest.permissions.network,
         has_native_binaries,
         has_lua_script,
         has_shaders,
@@ -330,22 +336,32 @@ pub fn diff_disclosure(old: &DisclosureReport, new: &DisclosureReport) -> Update
     let executable_or_host_changed = added_files.iter().any(is_exec_or_host)
         || modified_files.iter().any(is_exec_or_host)
         || removed_files.iter().any(is_exec_or_host)
-        || old.host_entrypoint != new.host_entrypoint;
+        || old.host_entrypoint != new.host_entrypoint
+        || old.keyboard_bin_entrypoint != new.keyboard_bin_entrypoint
+        || (!old.network_access && new.network_access);
 
-    let channels_added: Vec<String> = new
+    let mut channels_added: Vec<String> = new
         .subscribes
         .iter()
-        .chain(new.publishes.iter())
-        .filter(|c| !old.subscribes.contains(c) && !old.publishes.contains(c))
+        .filter(|c| !old.subscribes.contains(c))
         .cloned()
         .collect();
-    let channels_removed: Vec<String> = old
+    for c in &new.publishes {
+        if !old.publishes.contains(c) && !channels_added.contains(c) {
+            channels_added.push(c.clone());
+        }
+    }
+    let mut channels_removed: Vec<String> = old
         .subscribes
         .iter()
-        .chain(old.publishes.iter())
-        .filter(|c| !new.subscribes.contains(c) && !new.publishes.contains(c))
+        .filter(|c| !new.subscribes.contains(c))
         .cloned()
         .collect();
+    for c in &old.publishes {
+        if !new.publishes.contains(c) && !channels_removed.contains(c) {
+            channels_removed.push(c.clone());
+        }
+    }
 
     let mut summary_lines = vec![format!(
         "Update {} from v{} -> v{}",

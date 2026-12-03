@@ -697,7 +697,8 @@ unsafe fn compile_shader(gl: &EglGlesLib, name: &str, ty: u32, src: &str) -> Res
     if sh == 0 {
         return Err(format!("glCreateShader failed for {name}"));
     }
-    let csrc = CString::new(src).unwrap();
+    let csrc =
+        CString::new(src).map_err(|_| format!("GLSL {name} shader source contains NUL byte"))?;
     let ptr = csrc.as_ptr();
     (gl.gl_shader_source)(sh, 1, &ptr, std::ptr::null());
     (gl.gl_compile_shader)(sh);
@@ -1394,6 +1395,7 @@ impl WaylandGpuPresenter {
                     nv12[y_len..].as_ptr() as *const c_void,
                 );
             }
+            (self.gl.gl_pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
         }
     }
 
@@ -1563,6 +1565,7 @@ impl WaylandGpuPresenter {
                 VERTS.as_ptr() as *const c_void,
             );
             (self.gl.gl_draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+            (self.gl.gl_disable_vertex_attrib_array)(loc as u32);
         }
     }
 
@@ -1585,6 +1588,7 @@ impl WaylandGpuPresenter {
                 verts.as_ptr() as *const c_void,
             );
             (self.gl.gl_draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+            (self.gl.gl_disable_vertex_attrib_array)(loc as u32);
         }
     }
 

@@ -1,10 +1,12 @@
 #!/bin/sh
 ROOT="${KEYGLASS_SYSROOT:-}"
+touch "${ROOT}/tmp/keyglass_updating_display"
 pkill -TERM -f "${ROOT}/usr/lib/keyglass/display/keyglass-display" 2>/dev/null || true
 sleep "${KEYGLASS_STOP_SLEEP:-2}"
 pkill -KILL -f "${ROOT}/usr/lib/keyglass/display/keyglass-display" 2>/dev/null || true
 rm -f "${ROOT}/tmp/keyglass_display_active"
 if [ "$1" = "remove" ]; then
     rm -f "${ROOT}/home/root/.keyglass/versions/display"
+    rm -f "${ROOT}/tmp/keyglass_updating_display"
 fi
 exit 0

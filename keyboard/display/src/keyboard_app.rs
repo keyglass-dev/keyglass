@@ -39,6 +39,15 @@ struct RunningApp {
 impl RunningApp {
     fn stop(&mut self) {
         self.stdin = None;
+        #[cfg(unix)]
+        {
+            let pid = self.child.id() as i32;
+            if pid > 0 {
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -142,7 +151,8 @@ impl KeyboardAppManager {
         self.active.is_some()
     }
 
-    /// Forwards a physical keyboard key press/release directly to the active app's stdin.
+    /// Forwards a physical keyboard key press/release directly to the active app's stdin
+    /// (non-blocking on Unix so a hung child pipe never freezes the display render loop).
     pub fn send_key(&mut self, key_index: u16, pressed: bool) {
         let Some(ref mut app) = self.active else {
             return;
@@ -151,8 +161,14 @@ impl KeyboardAppManager {
             return;
         };
         let line = format!("K {} {}\n", key_index, if pressed { 1 } else { 0 });
-        if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
-            app.stdin = None;
+        match stdin.write_all(line.as_bytes()) {
+            Ok(()) => {
+                let _ = stdin.flush();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => {
+                app.stdin = None;
+            }
         }
     }
 
@@ -221,16 +237,34 @@ fn spawn_app(cmd: &KeyboardAppCmd, key: String) -> Result<RunningApp, String> {
         }
     }
 
-    let mut child = Command::new(&bin_path)
+    let mut cmd_builder = Command::new(&bin_path);
+    cmd_builder
         .args(&cmd.args)
         .current_dir(&mod_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd_builder.process_group(0);
+    }
+    let mut child = cmd_builder
         .spawn()
         .map_err(|e| format!("spawn {}: {e}", bin_path.display()))?;
 
     let stdin = child.stdin.take();
+    #[cfg(unix)]
+    if let Some(ref s) = stdin {
+        use std::os::unix::io::AsRawFd;
+        let fd = s.as_raw_fd();
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags >= 0 {
+                libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+        }
+    }
     let stdout = child.stdout.take().ok_or("missing child stdout")?;
     let shared = Arc::new(Mutex::new(SharedFrame::default()));
     let shared_bg = shared.clone();

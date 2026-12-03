@@ -140,7 +140,8 @@ if [ "$NO_LAUNCH" -eq 0 ]; then
   open "$APP_DEST"
   for _ in $(seq 1 30); do
     sleep 0.4
-    if "$CLI_DEST" status 2>/dev/null | grep -q "CONNECTED to live keyglassd"; then
+    STATUS_OUT="$("$CLI_DEST" status 2>/dev/null || true)"
+    if printf '%s\n' "$STATUS_OUT" | grep -q "CONNECTED to live keyglassd"; then
       echo ""
       "$CLI_DEST" status
       exit 0

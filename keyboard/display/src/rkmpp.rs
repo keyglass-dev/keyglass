@@ -68,6 +68,16 @@ struct MppLib {
 unsafe impl Send for MppLib {}
 unsafe impl Sync for MppLib {}
 
+impl Drop for MppLib {
+    fn drop(&mut self) {
+        if !self._handle.is_null() {
+            unsafe {
+                libc::dlclose(self._handle);
+            }
+        }
+    }
+}
+
 impl MppLib {
     fn load() -> Option<Self> {
         if !Path::new("/dev/mpp_service").exists() {

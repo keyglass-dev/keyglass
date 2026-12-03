@@ -1213,10 +1213,15 @@ async fn blocking(
     }
 }
 
-/// Reads a JSON body into `T`, answering a 400 with the reason (axum's own rejection is text).
-fn body<T: serde::de::DeserializeOwned>(raw: Option<Json<Value>>) -> Result<T, Failure> {
-    serde_json::from_value(raw.map(|Json(v)| v).unwrap_or_else(|| json!({})))
-        .map_err(|e| Failure::invalid(format!("Invalid request: {e}")))
+/// Reads a JSON body into `T`, refusing malformed JSON instead of defaulting to `{}`.
+fn body<T: serde::de::DeserializeOwned>(raw: &axum::body::Bytes) -> Result<T, Failure> {
+    let val = if raw.iter().all(u8::is_ascii_whitespace) {
+        json!({})
+    } else {
+        serde_json::from_slice::<Value>(raw)
+            .map_err(|e| Failure::invalid(format!("Invalid JSON body: {e}")))?
+    };
+    serde_json::from_value(val).map_err(|e| Failure::invalid(format!("Invalid request: {e}")))
 }
 
 async fn get_keymap(State(state): State<Arc<ApiState>>) -> Response {
@@ -1231,29 +1236,29 @@ async fn get_export(State(state): State<Arc<ApiState>>) -> Response {
     blocking(state, false, export).await
 }
 
-async fn post_edit(State(state): State<Arc<ApiState>>, raw: Option<Json<Value>>) -> Response {
-    match body::<EditRequest>(raw) {
+async fn post_edit(State(state): State<Arc<ApiState>>, raw: axum::body::Bytes) -> Response {
+    match body::<EditRequest>(&raw) {
         Ok(req) => blocking(state, true, move |v2, d| edit(v2, d, req)).await,
         Err(f) => reply(Err(f)),
     }
 }
 
-async fn post_undo(State(state): State<Arc<ApiState>>, raw: Option<Json<Value>>) -> Response {
-    match body::<StepRequest>(raw) {
+async fn post_undo(State(state): State<Arc<ApiState>>, raw: axum::body::Bytes) -> Response {
+    match body::<StepRequest>(&raw) {
         Ok(req) => blocking(state, true, move |v2, d| undo(v2, d, req)).await,
         Err(f) => reply(Err(f)),
     }
 }
 
-async fn post_redo(State(state): State<Arc<ApiState>>, raw: Option<Json<Value>>) -> Response {
-    match body::<StepRequest>(raw) {
+async fn post_redo(State(state): State<Arc<ApiState>>, raw: axum::body::Bytes) -> Response {
+    match body::<StepRequest>(&raw) {
         Ok(req) => blocking(state, true, move |v2, d| redo(v2, d, req)).await,
         Err(f) => reply(Err(f)),
     }
 }
 
-async fn post_import(State(state): State<Arc<ApiState>>, raw: Option<Json<Value>>) -> Response {
-    match body::<ImportRequest>(raw) {
+async fn post_import(State(state): State<Arc<ApiState>>, raw: axum::body::Bytes) -> Response {
+    match body::<ImportRequest>(&raw) {
         Ok(req) => blocking(state, true, move |v2, d| import(v2, d, req)).await,
         Err(f) => reply(Err(f)),
     }

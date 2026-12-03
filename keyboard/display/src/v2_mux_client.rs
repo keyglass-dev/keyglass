@@ -45,6 +45,8 @@ pub struct V2MuxClient {
     decoder: MuxDecoder,
     pub streams: HashMap<String, LiveMediaSlot>,
     last_attempt: Option<std::time::Instant>,
+    pending_disconnect: bool,
+    pending_closed_streams: Vec<String>,
 }
 
 #[cfg(unix)]
@@ -62,7 +64,19 @@ impl V2MuxClient {
             decoder: MuxDecoder::new(),
             streams: HashMap::new(),
             last_attempt: None,
+            pending_disconnect: false,
+            pending_closed_streams: Vec::new(),
         }
+    }
+
+    fn drop_connection(&mut self) {
+        self.stream = None;
+        self.decoder.clear();
+        self.pending_disconnect = true;
+        for name in self.streams.keys() {
+            self.pending_closed_streams.push(name.clone());
+        }
+        self.streams.clear();
     }
 
     pub fn is_connected(&self) -> bool {
@@ -108,26 +122,20 @@ impl V2MuxClient {
         while written < encoded.len() {
             match s.write(&encoded[written..]) {
                 Ok(0) => {
-                    self.stream = None;
-                    self.decoder.clear();
-                    self.streams.clear();
+                    self.drop_connection();
                     return;
                 }
                 Ok(n) => written += n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     if std::time::Instant::now() >= deadline {
-                        self.stream = None;
-                        self.decoder.clear();
-                        self.streams.clear();
+                        self.drop_connection();
                         return;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
                 Err(_) => {
-                    self.stream = None;
-                    self.decoder.clear();
-                    self.streams.clear();
+                    self.drop_connection();
                     return;
                 }
             }
@@ -163,11 +171,17 @@ impl V2MuxClient {
                 }
             }
         } else {
+            let had_disconnect = std::mem::take(&mut self.pending_disconnect);
+            let closed_events: Vec<(String, bool, &'static str)> = self
+                .pending_closed_streams
+                .drain(..)
+                .map(|n| (n, false, "closed"))
+                .collect();
             return V2MuxPollResult {
                 bus_frames: Vec::new(),
-                stream_changes: Vec::new(),
+                stream_changes: closed_events,
                 connected_now,
-                disconnected: false,
+                disconnected: had_disconnect,
             };
         }
 

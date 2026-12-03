@@ -127,6 +127,7 @@ pub struct Compositor {
 
     // Background image / NV12 textures (tracks mtime so live `bg-stream` frames hot-reload!)
     bg_rgba_tex: Option<(String, Option<SystemTime>, wgpu::Texture, wgpu::TextureView)>,
+    failed_bg_media: Option<(String, Option<SystemTime>)>,
     nv12_y_tex: Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
     nv12_uv_tex: Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>,
 
@@ -142,6 +143,7 @@ pub struct Compositor {
     custom_stage_bgl: wgpu::BindGroupLayout,
     custom_bg: wgpu::BindGroup,
     custom_pipelines: HashMap<(String, bool), CachedCustomPipeline>,
+    failed_shaders: HashMap<(String, bool), Option<SystemTime>>,
 
     default_bg_pipeline: wgpu::RenderPipeline,
     blit_bgl: wgpu::BindGroupLayout,
@@ -527,6 +529,7 @@ impl Compositor {
             wave_tex,
             wave_view,
             bg_rgba_tex: None,
+            failed_bg_media: None,
             nv12_y_tex: None,
             nv12_uv_tex: None,
             overlay_tex,
@@ -538,6 +541,7 @@ impl Compositor {
             custom_stage_bgl,
             custom_bg,
             custom_pipelines: HashMap::new(),
+            failed_shaders: HashMap::new(),
             default_bg_pipeline,
             blit_bgl,
             blit_pipeline,
@@ -556,6 +560,17 @@ impl Compositor {
         })
     }
 
+    /// Current render target dimensions `(width, height)`.
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Clears any uploaded NV12 video background so static images or background shaders resume.
+    pub fn clear_nv12_background(&mut self) {
+        self.nv12_y_tex = None;
+        self.nv12_uv_tex = None;
+    }
+
     /// Uploads a hardware-decoded NV12 video frame (`Y` plane + interleaved `UV` plane) directly
     /// into GPU textures so all downstream distortion/refraction modules bend the live video!
     pub fn upload_nv12_background(
@@ -565,6 +580,18 @@ impl Compositor {
         y_plane: &[u8],
         uv_plane: &[u8],
     ) {
+        if video_w < 2 || video_h < 2 {
+            return;
+        }
+        let uv_w = video_w / 2;
+        let uv_h = video_h / 2;
+        let need_y = (video_w as usize).saturating_mul(video_h as usize);
+        let need_uv = (uv_w as usize)
+            .saturating_mul(uv_h as usize)
+            .saturating_mul(2);
+        if y_plane.len() < need_y || uv_plane.len() < need_uv {
+            return;
+        }
         let recreate_y = self
             .nv12_y_tex
             .as_ref()
@@ -652,6 +679,21 @@ impl Compositor {
     }
 
     fn ensure_bg_image(&mut self, path: &str) {
+        let src_mtime = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+        if self
+            .bg_rgba_tex
+            .as_ref()
+            .is_some_and(|(cached, cached_mt, _, _)| cached == path && *cached_mt == src_mtime)
+        {
+            return;
+        }
+        if self
+            .failed_bg_media
+            .as_ref()
+            .is_some_and(|(failed_p, failed_mt)| failed_p == path && *failed_mt == src_mtime)
+        {
+            return;
+        }
         let lower = path.to_ascii_lowercase();
         let is_video = lower.ends_with(".mp4")
             || lower.ends_with(".mov")
@@ -661,6 +703,9 @@ impl Compositor {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             path.hash(&mut h);
+            if let Some(mt) = src_mtime {
+                mt.hash(&mut h);
+            }
             let thumb =
                 std::env::temp_dir().join(format!("keyglass_vid_poster_{:016x}.jpg", h.finish()));
             if !thumb.is_file() {
@@ -696,25 +741,19 @@ impl Compositor {
             if thumb.is_file() {
                 thumb
             } else {
-                Path::new(path).to_path_buf()
+                self.failed_bg_media = Some((path.to_string(), src_mtime));
+                return;
             }
         } else {
             Path::new(path).to_path_buf()
         };
 
-        let mtime = std::fs::metadata(&resolved_path)
-            .ok()
-            .and_then(|m| m.modified().ok());
-        if self
-            .bg_rgba_tex
-            .as_ref()
-            .is_some_and(|(cached, cached_mt, _, _)| cached == path && *cached_mt == mtime)
-        {
-            return;
-        }
         let Ok(img) = image::open(&resolved_path) else {
+            self.failed_bg_media = Some((path.to_string(), src_mtime));
             return;
         };
+        self.failed_bg_media = None;
+        let mtime = src_mtime;
         let rgba = img.to_rgba8();
         let (w, h) = rgba.dimensions();
         // Reuse existing texture if dimensions match (zero GPU allocation per streamed frame!)
@@ -790,12 +829,22 @@ impl Compositor {
         let mtime = std::fs::metadata(shader_path)
             .ok()
             .and_then(|m| m.modified().ok());
+        if self
+            .failed_shaders
+            .get(&key)
+            .is_some_and(|failed_mt| *failed_mt == mtime)
+        {
+            return None;
+        }
         let needs_build = match self.custom_pipelines.get(&key) {
             None => true,
             Some(c) => c.mtime != mtime,
         };
         if needs_build {
-            let source = std::fs::read_to_string(shader_path).ok()?;
+            let Ok(source) = std::fs::read_to_string(shader_path) else {
+                self.failed_shaders.insert(key, mtime);
+                return None;
+            };
             let lower = shader_path.to_ascii_lowercase();
             let is_glsl = lower.ends_with(".glsl") || lower.ends_with(".frag");
 
@@ -898,8 +947,10 @@ impl Compositor {
             let err = pollster::block_on(self.device.pop_error_scope());
             if let Some(e) = err {
                 eprintln!("[keyglass-compositor] shader compile error for {shader_path}: {e}");
+                self.failed_shaders.insert(key, mtime);
                 return None;
             }
+            self.failed_shaders.remove(&key);
             self.custom_pipelines.insert(
                 key.clone(),
                 CachedCustomPipeline {

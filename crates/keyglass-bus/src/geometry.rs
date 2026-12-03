@@ -363,11 +363,21 @@ impl KeyboardGeometry {
         }
     }
 
-    /// Finds the keycap containing `(px, py)`, or the nearest keycap center if in a trench.
+    /// Finds the keycap containing `(px, py)` (using parallax-adjusted visual bounds),
+    /// or the nearest keycap center if in a trench.
     pub fn nearest_key(&self, px: f32, py: f32) -> Option<&KeyGeometry> {
+        if let Some(hit) = self
+            .keys
+            .iter()
+            .find(|k| k.effective_visual_rect().contains(px, py))
+        {
+            return Some(hit);
+        }
         self.keys.iter().min_by(|a, b| {
-            let da = (a.center_x - px).powi(2) + (a.center_y - py).powi(2);
-            let db = (b.center_x - px).powi(2) + (b.center_y - py).powi(2);
+            let (ax, ay) = a.effective_visual_rect().center();
+            let (bx, by) = b.effective_visual_rect().center();
+            let da = (ax - px).powi(2) + (ay - py).powi(2);
+            let db = (bx - px).powi(2) + (by - py).powi(2);
             da.total_cmp(&db)
         })
     }

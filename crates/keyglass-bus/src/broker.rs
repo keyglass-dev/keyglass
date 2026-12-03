@@ -137,12 +137,22 @@ impl Subscription {
 
     /// Blocking receive with timeout.
     pub fn recv_timeout(&self, timeout: std::time::Duration) -> Option<BusMessage> {
+        let deadline = std::time::Instant::now() + timeout;
         let mut q = self.sub.queue.lock().unwrap();
-        if let Some(m) = q.pop_front() {
-            return Some(m);
+        loop {
+            if let Some(m) = q.pop_front() {
+                return Some(m);
+            }
+            let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
+            if remaining.is_zero() {
+                return None;
+            }
+            let (next_q, wait_res) = self.sub.cv.wait_timeout(q, remaining).unwrap();
+            q = next_q;
+            if wait_res.timed_out() {
+                return q.pop_front();
+            }
         }
-        let (mut q, _) = self.sub.cv.wait_timeout(q, timeout).unwrap();
-        q.pop_front()
     }
 }
 
@@ -275,7 +285,7 @@ impl Broker {
                 .iter()
                 .filter(|s| {
                     if let (Some(ign), Some(orig)) = (&s.ignore_origin, &msg.origin) {
-                        if ign == orig {
+                        if origin_matches_prefix(orig, ign) {
                             return false;
                         }
                     }
@@ -424,16 +434,20 @@ impl Broker {
         }
     }
 
-    /// Removes all retained messages owned by `origin` (Erlang Monitor / MQTT Last Will cleanup)
-    /// and notifies matching subscribers with a `null` payload tombstone so consumers drop stale
-    /// claims immediately when a module disables, crashes, or disconnects.
+    /// Removes all retained messages owned by `origin` (or a scoped child `origin:*`, e.g.
+    /// `peer:host` matching `peer:host:module:foo`) and notifies subscribers with retained null
+    /// tombstones so remote mirrors also clear their retained copies.
     pub fn purge_origin(&self, origin: &str) -> usize {
         let removed_topics: Vec<String> = {
             let mut g = self.inner.lock().unwrap();
             let topics: Vec<String> = g
                 .retained
                 .iter()
-                .filter(|(_, m)| m.origin.as_deref() == Some(origin))
+                .filter(|(_, m)| {
+                    m.origin
+                        .as_deref()
+                        .is_some_and(|o| origin_matches_prefix(o, origin))
+                })
                 .map(|(t, _)| t.clone())
                 .collect();
             for t in &topics {
@@ -447,7 +461,7 @@ impl Broker {
                 topic,
                 Value::Null,
                 PublishOptions {
-                    retain: false,
+                    retain: true,
                     origin: Some(origin.to_string()),
                     ..Default::default()
                 },
@@ -472,18 +486,33 @@ impl Broker {
             if msg.is_expired(now) || validate_topic(&msg.topic).is_err() {
                 continue;
             }
+            let incoming_ts = msg.timestamp_ms;
             let opts = PublishOptions {
                 retain: true,
                 ttl_ms: msg
                     .expires_at_ms
                     .map(|e| e.saturating_sub(msg.timestamp_ms)),
                 origin: msg.origin.clone(),
-                timestamp_ms: Some(msg.timestamp_ms),
+                timestamp_ms: Some(incoming_ts),
             };
-            if self.publish(msg.topic, msg.payload, opts).is_ok() {
+            if matches!(
+                self.publish_if(msg.topic, msg.payload, opts, |existing| {
+                    existing
+                        .map(|cur| incoming_ts >= cur.timestamp_ms)
+                        .unwrap_or(true)
+                }),
+                Ok(Some(_))
+            ) {
                 restored += 1;
             }
         }
         restored
     }
+}
+
+fn origin_matches_prefix(origin: &str, prefix: &str) -> bool {
+    origin == prefix
+        || origin
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with(':'))
 }

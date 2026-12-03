@@ -510,8 +510,16 @@ pub fn install_local_package(
             }
             ok
         } else {
+            // Even when the local bridge IPK had no inferred version, confirm any armed
+            // rollback sentinel once the bridge is connected so the keyboard doesn't roll back.
             wait_until(svc, t.install_wait, || {
-                svc.device.is_connected().0 && reported(svc, "bridge").is_some()
+                if !svc.device.is_connected().0 || reported(svc, "bridge").is_none() {
+                    return false;
+                }
+                if svc.device.bridge_armed_sentinel_present().unwrap_or(false) {
+                    return svc.device.confirm_bridge_install().is_ok();
+                }
+                true
             })
         }
     } else {

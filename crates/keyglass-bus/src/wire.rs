@@ -49,13 +49,12 @@ fn default_true() -> bool {
 
 impl WireFrame {
     pub fn from_bus_message(msg: &BusMessage) -> Self {
+        let now = crate::broker::now_unix_ms();
         Self::Publish {
             topic: msg.topic.clone(),
             payload: msg.payload.clone(),
             retain: msg.retain,
-            ttl_ms: msg
-                .expires_at_ms
-                .map(|exp| exp.saturating_sub(msg.timestamp_ms)),
+            ttl_ms: msg.expires_at_ms.map(|exp| exp.saturating_sub(now)),
             origin: msg.origin.clone(),
         }
     }
@@ -71,25 +70,40 @@ impl WireFrame {
     }
 }
 
-/// Applies an incoming `WireFrame` (from a remote peer) to a local `Broker`, stamping
-/// `remote_origin` when the frame carries none so bridged peers never echo frames back.
+const MAX_BATCH_DEPTH: usize = 16;
+
+/// Applies an incoming `WireFrame` (from a remote peer) to a local `Broker`, always stamping
+/// `remote_origin` so bridged peers never echo frames back and untrusted clients cannot spoof
+/// local origins.
 pub fn apply_remote_frame(
     broker: &Broker,
     frame: WireFrame,
     remote_origin: &str,
 ) -> Result<usize, String> {
+    apply_remote_frame_inner(broker, frame, remote_origin, 0)
+}
+
+fn apply_remote_frame_inner(
+    broker: &Broker,
+    frame: WireFrame,
+    remote_origin: &str,
+    depth: usize,
+) -> Result<usize, String> {
+    if depth > MAX_BATCH_DEPTH {
+        return Err("wire frame batch nesting limit exceeded".to_string());
+    }
     match frame {
         WireFrame::Publish {
             topic,
             payload,
             retain,
             ttl_ms,
-            origin,
+            origin: _,
         } => {
             let opts = PublishOptions {
                 retain,
                 ttl_ms,
-                origin: Some(origin.unwrap_or_else(|| remote_origin.to_string())),
+                origin: Some(remote_origin.to_string()),
                 timestamp_ms: None,
             };
             broker
@@ -103,7 +117,7 @@ pub fn apply_remote_frame(
                 ttl_ms: message
                     .expires_at_ms
                     .map(|exp| exp.saturating_sub(message.timestamp_ms)),
-                origin: Some(message.origin.unwrap_or_else(|| remote_origin.to_string())),
+                origin: Some(remote_origin.to_string()),
                 timestamp_ms: Some(message.timestamp_ms),
             };
             broker
@@ -114,7 +128,7 @@ pub fn apply_remote_frame(
         WireFrame::Batch { frames } => {
             let mut applied = 0;
             for f in frames {
-                applied += apply_remote_frame(broker, f, remote_origin)?;
+                applied += apply_remote_frame_inner(broker, f, remote_origin, depth + 1)?;
             }
             Ok(applied)
         }

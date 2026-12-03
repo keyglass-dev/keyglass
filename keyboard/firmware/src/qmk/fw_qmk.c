@@ -486,7 +486,7 @@ uint16_t fw_qmk_resolve_key(uint16_t key_idx, uint8_t *out_source_layer) {
 
         /* Apply active Key Overrides when modifiers match (e.g. Shift+Bksp -> Del). */
 #ifdef KEY_OVERRIDE_ENABLE
-    uint8_t active_mods = (uint8_t)(get_mods() | get_oneshot_mods());
+    uint8_t active_mods = (uint8_t)(get_mods() | get_oneshot_mods() | get_weak_mods());
     uint8_t eff_layer = get_highest_layer(layer_state | default_layer_state);
     for (uint8_t i = 0U; i < VIAL_KEY_OVERRIDE_ENTRIES; i++) {
         vial_key_override_entry_t entry;
@@ -498,8 +498,19 @@ uint16_t fw_qmk_resolve_key(uint16_t key_idx, uint8_t *out_source_layer) {
             continue;
         if (!(entry.layers & (1U << eff_layer)))
             continue;
-        if (entry.trigger_mods != 0U && (active_mods & entry.trigger_mods) == 0U)
-            continue;
+        if (entry.trigger_mods != 0U) {
+            static const uint8_t kModGroups[4] = {0x11U, 0x22U, 0x44U, 0x88U};
+            bool all_groups_held = true;
+            for (uint8_t g = 0U; g < 4U; g++) {
+                uint8_t want = (uint8_t)(entry.trigger_mods & kModGroups[g]);
+                if (want != 0U && (active_mods & want) == 0U) {
+                    all_groups_held = false;
+                    break;
+                }
+            }
+            if (!all_groups_held)
+                continue;
+        }
         if ((active_mods & entry.negative_mod_mask) != 0U)
             continue;
         resolved = entry.replacement;

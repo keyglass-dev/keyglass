@@ -110,8 +110,12 @@ pub fn rebase_document(
     };
     let (mut merged, mut kept) = merge_fields(base, ours, theirs, changed);
     if key == "appearance" && !selected_theme_exists(&merged) {
-        if let (Some(obj), Some(sel)) = (merged.as_object_mut(), ours.get("selectedId")) {
-            obj.insert("selectedId".into(), sel.clone());
+        if let Some(obj) = merged.as_object_mut() {
+            if let Some(sel) = ours.get("selectedId") {
+                obj.insert("selectedId".into(), sel.clone());
+            } else {
+                obj.remove("selectedId");
+            }
         }
         kept.retain(|k| k != "selectedId");
     }

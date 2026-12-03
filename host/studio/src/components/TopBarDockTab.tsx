@@ -115,6 +115,7 @@ export function TopBarDockTab({
   }, [refresh]);
 
   useEffect(() => {
+    if (keys.length > 0) return;
     let alive = true;
     let inFlight = false;
     const pullFrame = async () => {
@@ -137,7 +138,17 @@ export function TopBarDockTab({
       alive = false;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [keys.length]);
+
+  useEffect(
+    () => () => {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   const scheduleSync = useCallback(() => {
     if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);

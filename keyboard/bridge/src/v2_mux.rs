@@ -32,6 +32,7 @@ struct ActivePutFile {
     target_path: PathBuf,
     tmp_path: PathBuf,
     file: Option<File>,
+    expected_len: u64,
     written_bytes: u64,
     committed: bool,
 }
@@ -103,6 +104,7 @@ fn validate_bridge_path(raw: &str, allow_ipk_root: bool) -> Result<PathBuf, Stri
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
             {
+                ensure_no_symlink_escape(p, Path::new("/home/root"))?;
                 return Ok(p.to_path_buf());
             }
         }
@@ -111,14 +113,30 @@ fn validate_bridge_path(raw: &str, allow_ipk_root: bool) -> Result<PathBuf, Stri
 }
 
 /// Walks up to the deepest existing ancestor of `target` and verifies its canonical path stays
-/// strictly inside `allowed_root` so a planted symlink directory cannot escape confinement.
+/// strictly inside `allowed_root` so a planted symlink (even dangling) cannot escape confinement.
 fn ensure_no_symlink_escape(target: &Path, allowed_root: &Path) -> Result<(), String> {
     let Ok(canon_root) = std::fs::canonicalize(allowed_root) else {
         return Ok(());
     };
     let mut cur = target;
     loop {
-        if cur.exists() {
+        if let Ok(lmeta) = cur.symlink_metadata() {
+            if lmeta.file_type().is_symlink() {
+                let canon = std::fs::canonicalize(cur).map_err(|_| {
+                    format!(
+                        "dangling or escaping symlink rejected: {}",
+                        target.display()
+                    )
+                })?;
+                if !canon.starts_with(&canon_root) {
+                    return Err(format!(
+                        "symlink escape outside {} rejected: {}",
+                        allowed_root.display(),
+                        target.display()
+                    ));
+                }
+                return Ok(());
+            }
             let canon = std::fs::canonicalize(cur)
                 .map_err(|e| format!("canonicalize {}: {e}", cur.display()))?;
             if !canon.starts_with(&canon_root) {
@@ -225,8 +243,13 @@ impl V2BridgeMux {
             }
             return false;
         }
-        // Re-handshake support if host daemon restarted without USB re-enumeration!
-        if chunk.len() >= V2_UPGRADE_MAGIC.len() && chunk[..4] == V2_UPGRADE_MAGIC {
+        // Re-handshake support if host daemon restarted without USB re-enumeration.
+        // Only treat `OFV2` as a re-handshake at a clean frame boundary so binary H.264/JPEG/file
+        // payloads containing `OFV2` at a 16 KB USB read boundary never reset an active session.
+        if self.usb_decoder.is_idle()
+            && chunk.len() >= V2_UPGRADE_MAGIC.len()
+            && chunk[..4] == V2_UPGRADE_MAGIC
+        {
             self.usb_decoder.clear();
             self.tx_bus.clear();
             self.tx_bulk.clear();
@@ -312,6 +335,14 @@ impl V2BridgeMux {
         }
     }
 
+    /// Peeks the next highest-priority USB Bulk-IN buffer without popping (so backpressure never drops it).
+    pub fn peek_next_usb_tx(&self) -> Option<&[u8]> {
+        if let Some(b) = self.tx_bus.front() {
+            return Some(b.as_slice());
+        }
+        self.tx_bulk.front().map(Vec::as_slice)
+    }
+
     /// Pops the next highest-priority USB Bulk-IN buffer to enqueue into `FfsTxQueue`:
     /// Priority 0 (`CH_BUS`) ALWAYS preempts Priority 2 (`CH_BULK_RSP`)!
     pub fn pop_next_usb_tx(&mut self) -> Option<Vec<u8>> {
@@ -338,7 +369,8 @@ impl V2BridgeMux {
                     .ok()
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
-                let os_ver = std::fs::read_to_string("/etc/keyglass-os-version")
+                let os_ver = std::fs::read_to_string(crate::device_paths::OS_VERSION_FILE)
+                    .or_else(|_| std::fs::read_to_string("/etc/keyglass-os-version"))
                     .or_else(|_| std::fs::read_to_string("/etc/os-release"))
                     .unwrap_or_default();
                 BulkRpcResponse::Ok {
@@ -352,6 +384,7 @@ impl V2BridgeMux {
             }
             BulkRpcRequest::GetSocStats => {
                 for p in [
+                    "/home/root/keyglass/logs/soc_stats.json",
                     "/tmp/keyglass_soc_stats.json",
                     "/run/keyglass_soc_stats.json",
                 ] {
@@ -553,6 +586,7 @@ impl V2BridgeMux {
                                 target_path: target,
                                 tmp_path: tmp,
                                 file: Some(file),
+                                expected_len: total_len as u64,
                                 written_bytes: 0,
                                 committed: false,
                             },
@@ -607,8 +641,20 @@ impl V2BridgeMux {
                         message: "no active PutFileStart for req_id".into(),
                     };
                 };
+                if active.expected_len > 0 && active.written_bytes != active.expected_len {
+                    return BulkRpcResponse::Err {
+                        message: format!(
+                            "incomplete upload: wrote {} of {} bytes",
+                            active.written_bytes, active.expected_len
+                        ),
+                    };
+                }
                 if let Some(f) = active.file.take() {
-                    let _ = f.sync_all();
+                    if let Err(e) = f.sync_all() {
+                        return BulkRpcResponse::Err {
+                            message: format!("sync {}: {e}", active.tmp_path.display()),
+                        };
+                    }
                 }
                 match std::fs::rename(&active.tmp_path, &active.target_path) {
                     Ok(()) => {
@@ -652,15 +698,27 @@ impl V2BridgeMux {
                     }
                     Err(message) => return BulkRpcResponse::Err { message },
                 };
-                let _ = std::process::Command::new("opkg")
+                match std::process::Command::new("opkg")
                     .args(["install", "--force-reinstall", "--force-downgrade"])
                     .arg(&safe_path)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
-                    .spawn();
-                BulkRpcResponse::Ok {
-                    data: serde_json::json!({ "scheduled": true, "path": safe_path.to_string_lossy() }),
+                    .spawn()
+                {
+                    Ok(mut child) => {
+                        let _ = std::thread::Builder::new()
+                            .name("opkg-reaper".into())
+                            .spawn(move || {
+                                let _ = child.wait();
+                            });
+                        BulkRpcResponse::Ok {
+                            data: serde_json::json!({ "scheduled": true, "path": safe_path.to_string_lossy() }),
+                        }
+                    }
+                    Err(e) => BulkRpcResponse::Err {
+                        message: format!("failed to spawn opkg: {e}"),
+                    },
                 }
             }
         }

@@ -35,6 +35,7 @@ mod imp {
     }
 
     type InitFn = unsafe extern "C" fn() -> NvmlReturn;
+    type ShutdownFn = unsafe extern "C" fn() -> NvmlReturn;
     type CountFn = unsafe extern "C" fn(*mut u32) -> NvmlReturn;
     type HandleFn = unsafe extern "C" fn(u32, *mut Device) -> NvmlReturn;
     type UtilFn = unsafe extern "C" fn(Device, *mut Utilization) -> NvmlReturn;
@@ -43,9 +44,21 @@ mod imp {
     /// An initialized NVML and the GPUs it found.
     pub struct Nvml {
         _lib: Library,
+        shutdown: Option<ShutdownFn>,
         utilization: UtilFn,
         memory: MemFn,
         devices: Vec<Device>,
+    }
+
+    impl Drop for Nvml {
+        fn drop(&mut self) {
+            if let Some(shutdown) = self.shutdown {
+                // SAFETY: `nvmlInit_v2` succeeded in `load()`.
+                unsafe {
+                    let _ = shutdown();
+                }
+            }
+        }
     }
 
     // NVML handles may be used from any thread.
@@ -59,6 +72,8 @@ mod imp {
             // SAFETY: the symbols are NVML's documented C entry points with these signatures.
             unsafe {
                 let init: InitFn = std::mem::transmute(lib.symbol(c"nvmlInit_v2")?);
+                let shutdown: Option<ShutdownFn> =
+                    lib.symbol(c"nvmlShutdown").map(|p| std::mem::transmute(p));
                 let count: CountFn = std::mem::transmute(lib.symbol(c"nvmlDeviceGetCount_v2")?);
                 let handle: HandleFn =
                     std::mem::transmute(lib.symbol(c"nvmlDeviceGetHandleByIndex_v2")?);
@@ -70,6 +85,9 @@ mod imp {
                 }
                 let mut n = 0u32;
                 if count(&mut n) != NVML_SUCCESS {
+                    if let Some(sd) = shutdown {
+                        let _ = sd();
+                    }
                     return None;
                 }
                 let devices: Vec<Device> = (0..n.min(16))
@@ -79,10 +97,14 @@ mod imp {
                     })
                     .collect();
                 if devices.is_empty() {
+                    if let Some(sd) = shutdown {
+                        let _ = sd();
+                    }
                     return None;
                 }
                 Some(Self {
                     _lib: lib,
+                    shutdown,
                     utilization,
                     memory,
                     devices,
@@ -116,6 +138,18 @@ mod imp {
     struct Library(*mut c_void);
 
     #[cfg(target_os = "linux")]
+    impl Drop for Library {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` came from `dlopen` and is dropped after `Nvml::drop`.
+                unsafe {
+                    libc::dlclose(self.0);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     impl Library {
         fn open() -> Option<Self> {
             // SAFETY: dlopen with a constant, NUL-terminated name.
@@ -137,6 +171,16 @@ mod imp {
 
     #[cfg(target_os = "windows")]
     struct Library(windows::Win32::Foundation::HMODULE);
+
+    #[cfg(target_os = "windows")]
+    impl Drop for Library {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` came from `LoadLibraryExW` and is dropped after `Nvml::drop`.
+            unsafe {
+                let _ = windows::Win32::Foundation::FreeLibrary(self.0);
+            }
+        }
+    }
 
     #[cfg(target_os = "windows")]
     impl Library {

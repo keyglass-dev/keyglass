@@ -329,9 +329,9 @@ pub fn explain_text(p: &Value) -> String {
     if applied.is_empty() {
         lines.push("No rule targets this key right now.".into());
     } else if p["fold"].as_str() == Some("specificity") {
-        let last_visible = applied
-            .iter()
-            .rposition(|s| s["sets"].is_array() || is_true(&s["blanked"]));
+        let last_visible = applied.iter().rposition(|s| {
+            s["sets"].as_array().is_some_and(|a| !a.is_empty()) || is_true(&s["blanked"])
+        });
         let mut below = -1;
         let phrases: Vec<String> = applied
             .iter()

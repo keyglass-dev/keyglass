@@ -90,7 +90,6 @@ fn is_mirror_blocked_pattern(pat: &str) -> bool {
     let t = pat.trim();
     t == "input/keys"
         || t.starts_with("input/keys/")
-        || t == "input/#"
         || t == "input/+/event"
         || t == "input/+/analog"
 }
@@ -213,16 +212,23 @@ impl BrokerMirror {
                 payload,
                 retain,
                 ttl_ms,
-                ..
+                origin,
             } => {
-                // Loop immunity invariant: never apply frames that originated from our own node.
-                if source_node == self.local_node {
+                // Loop immunity invariant: never apply frames that originated from our own node,
+                // and never accept privacy-blocked raw keystroke topics from a remote peer.
+                if source_node == self.local_node || is_mirror_blocked_topic(&topic) {
                     return Vec::new();
                 }
+                let scoped_origin = match origin.as_deref() {
+                    Some(o) if !o.is_empty() && o != self.remote_node => {
+                        format!("{}:{o}", self.peer_origin_prefix)
+                    }
+                    _ => self.peer_origin_prefix.clone(),
+                };
                 let opts = PublishOptions {
                     retain,
                     ttl_ms,
-                    origin: Some(self.peer_origin_prefix.clone()),
+                    origin: Some(scoped_origin),
                     timestamp_ms: None,
                 };
                 let _ = self.broker.publish(topic, payload, opts);
@@ -262,14 +268,22 @@ impl BrokerMirror {
         if !self.remote_patterns.iter().any(|p| p.matches(&msg.topic)) {
             return None;
         }
+        let ttl_ms = match msg.expires_at_ms {
+            Some(exp) => {
+                let now = crate::broker::now_unix_ms();
+                if now >= exp {
+                    return None;
+                }
+                Some(exp - now)
+            }
+            None => None,
+        };
         Some(PeerBusFrame::Publish {
             source_node: self.local_node.clone(),
             topic: msg.topic.clone(),
             payload: msg.payload.clone(),
             retain: msg.retain,
-            ttl_ms: msg
-                .expires_at_ms
-                .map(|exp| exp.saturating_sub(msg.timestamp_ms)),
+            ttl_ms,
             origin: msg.origin.clone(),
         })
     }
@@ -296,16 +310,18 @@ impl BrokerMirror {
         self.last_advertised_patterns.clear();
         self.last_remote_session_id = None;
         let _ = self.broker.purge_origin(&self.peer_origin_prefix);
-        let _ = self.broker.publish_typed(
-            crate::schema::topics::HOST_CONNECTION,
-            &crate::schema::HostConnectionState {
-                connected: false,
-                host_asleep: false,
-                last_seen_ms: crate::broker::now_unix_ms(),
-                host_platform: None,
-            },
-            PublishOptions::retained(),
-        );
+        if self.remote_node == "host" {
+            let _ = self.broker.publish_typed(
+                crate::schema::topics::HOST_CONNECTION,
+                &crate::schema::HostConnectionState {
+                    connected: false,
+                    host_asleep: false,
+                    last_seen_ms: crate::broker::now_unix_ms(),
+                    host_platform: None,
+                },
+                PublishOptions::retained(),
+            );
+        }
     }
 
     pub fn remote_node(&self) -> &str {

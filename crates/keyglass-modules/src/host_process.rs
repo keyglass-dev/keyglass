@@ -234,7 +234,10 @@ impl HostProcessManager {
         if let Some(mut proc) = self.running.remove(id) {
             // Drop stdin first so cooperative helpers watching EOF can shut down gracefully.
             drop(proc._stdin_guard.take());
-            kill_child_tree(&mut proc.child);
+            // Never signal an already-reaped PID (it may have been reused by the OS).
+            if proc.exited.is_none() {
+                kill_child_tree(&mut proc.child);
+            }
         }
     }
 
@@ -417,17 +420,28 @@ fn spawn_log_reader<R: std::io::Read + Send + 'static>(
     logs: Arc<Mutex<VecDeque<ModuleLogEntry>>>,
 ) {
     std::thread::spawn(move || {
-        let br = BufReader::new(reader);
-        for line in br.lines().map_while(Result::ok) {
-            let mut g = logs.lock().unwrap();
-            if g.len() >= MAX_HOST_LOGS {
-                g.pop_front();
+        let mut br = BufReader::new(reader);
+        let mut buf = Vec::with_capacity(256);
+        loop {
+            buf.clear();
+            match br.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                        buf.pop();
+                    }
+                    let line = String::from_utf8_lossy(&buf).into_owned();
+                    let mut g = logs.lock().unwrap();
+                    if g.len() >= MAX_HOST_LOGS {
+                        g.pop_front();
+                    }
+                    g.push_back(ModuleLogEntry {
+                        timestamp_ms: keyglass_bus::now_unix_ms(),
+                        level: level.to_string(),
+                        message: line,
+                    });
+                }
             }
-            g.push_back(ModuleLogEntry {
-                timestamp_ms: keyglass_bus::now_unix_ms(),
-                level: level.to_string(),
-                message: line,
-            });
         }
     });
 }

@@ -358,9 +358,24 @@ impl V2UsbMux {
             return;
         };
         while self.running.load(Ordering::Relaxed) {
-            let Some((_usb_lock, handle)) = open_and_handshake_v2(&ctx) else {
-                thread::sleep(Duration::from_millis(600));
-                continue;
+            let (_usb_lock, handle) = match open_and_handshake_v2(&ctx) {
+                HandshakeOutcome::Connected(lock, h) => (lock, h),
+                HandshakeOutcome::NotAttachedOrBusy => {
+                    thread::sleep(Duration::from_millis(600));
+                    continue;
+                }
+                HandshakeOutcome::NonV2Bridge => {
+                    // A stock/v1 bridge (e.g. factory `garfield` during conversion) does not speak
+                    // OFV2. Back off so we don't hammer it or contend for its exclusive WinUSB
+                    // handle while conversion reads settings and stages packages.
+                    for _ in 0..25 {
+                        if !self.running.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                    continue;
+                }
             };
             eprintln!(
                 "[keyglass-v2-usb] Connected in pure full-duplex OFV2 multiplexed stream mode!"
@@ -369,8 +384,6 @@ impl V2UsbMux {
             // the update confirmation job verifies `attempt`, `trial-<id>`, and bridge version
             // before disarming rollback!
             self.run_session(Arc::new(handle));
-            // Releases the cross-process USB lock on Unix; on Windows the guard is empty.
-            #[allow(clippy::drop_non_drop)]
             drop(_usb_lock);
             self.connected.store(false, Ordering::Release);
             {
@@ -469,16 +482,24 @@ impl V2UsbMux {
                     };
                     if let Some(bytes) = next_bytes {
                         for chunk in bytes.chunks(16 * 1024) {
-                            match tx_handle.write_bulk(
-                                BRIDGE_TARGET.ep_out,
-                                chunk,
-                                Duration::from_millis(2000),
-                            ) {
-                                Ok(_) => {}
-                                Err(rusb::Error::Timeout) => continue,
-                                Err(_) => {
-                                    tx_alive.store(false, Ordering::SeqCst);
-                                    return;
+                            let mut offset = 0usize;
+                            while offset < chunk.len() {
+                                match tx_handle.write_bulk(
+                                    BRIDGE_TARGET.ep_out,
+                                    &chunk[offset..],
+                                    Duration::from_millis(2000),
+                                ) {
+                                    Ok(0) => {
+                                        tx_alive.store(false, Ordering::SeqCst);
+                                        return;
+                                    }
+                                    Ok(n) => offset += n,
+                                    Err(_) => {
+                                        // Never skip a timed-out or failed chunk mid-frame: doing
+                                        // so would permanently desynchronize the peer MuxDecoder.
+                                        tx_alive.store(false, Ordering::SeqCst);
+                                        return;
+                                    }
                                 }
                             }
                         }
@@ -595,46 +616,19 @@ impl V2UsbMux {
     }
 }
 
-#[cfg(unix)]
-struct V2UsbLockGuard {
-    _file: std::fs::File,
+enum HandshakeOutcome {
+    Connected(crate::usb::libusb::UsbLockGuard, DeviceHandle<Context>),
+    NotAttachedOrBusy,
+    NonV2Bridge,
 }
 
-#[cfg(unix)]
-impl V2UsbLockGuard {
-    fn acquire(pid: u16) -> Option<Self> {
-        use std::fs::OpenOptions;
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::os::unix::io::AsRawFd;
-        let path = format!("/tmp/keyglass_usb_{pid:04x}.lock");
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
-            .ok()?;
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc != 0 {
-            return None;
-        }
-        Some(Self { _file: file })
-    }
-}
-
-#[cfg(not(unix))]
-struct V2UsbLockGuard;
-#[cfg(not(unix))]
-impl V2UsbLockGuard {
-    fn acquire(_pid: u16) -> Option<Self> {
-        Some(Self)
-    }
-}
-
-fn open_and_handshake_v2(ctx: &Context) -> Option<(V2UsbLockGuard, DeviceHandle<Context>)> {
-    let lock = V2UsbLockGuard::acquire(BRIDGE_TARGET.pid)?;
-    let devs = ctx.devices().ok()?;
+fn open_and_handshake_v2(ctx: &Context) -> HandshakeOutcome {
+    let Ok(Some(lock)) = crate::usb::libusb::UsbLockGuard::try_acquire(BRIDGE_TARGET.pid) else {
+        return HandshakeOutcome::NotAttachedOrBusy;
+    };
+    let Ok(devs) = ctx.devices() else {
+        return HandshakeOutcome::NotAttachedOrBusy;
+    };
     let mut handle = None;
     for d in devs.iter() {
         if let Ok(desc) = d.device_descriptor() {
@@ -646,9 +640,12 @@ fn open_and_handshake_v2(ctx: &Context) -> Option<(V2UsbLockGuard, DeviceHandle<
             }
         }
     }
-    let h = handle?;
+    let Some(h) = handle else {
+        return HandshakeOutcome::NotAttachedOrBusy;
+    };
+    let _ = h.set_auto_detach_kernel_driver(true);
     if h.claim_interface(BRIDGE_TARGET.interface).is_err() {
-        return None;
+        return HandshakeOutcome::NotAttachedOrBusy;
     }
     // Drain ALL stale packets on EP_IN before handshake (handles seamless daemon restarts!)
     let mut junk = [0u8; 4096];
@@ -667,22 +664,22 @@ fn open_and_handshake_v2(ctx: &Context) -> Option<(V2UsbLockGuard, DeviceHandle<
     .is_err()
     {
         let _ = h.release_interface(BRIDGE_TARGET.interface);
-        return None;
+        return HandshakeOutcome::NotAttachedOrBusy;
     }
     let mut ack = [0u8; 4096];
-    for _ in 0..8 {
-        match h.read_bulk(BRIDGE_TARGET.ep_in, &mut ack, Duration::from_millis(250)) {
+    for _ in 0..3 {
+        match h.read_bulk(BRIDGE_TARGET.ep_in, &mut ack, Duration::from_millis(120)) {
             Ok(n) if n >= 4 => {
                 let slice = &ack[..n];
                 if slice.windows(4).any(|w| w == V2_UPGRADE_ACK) {
-                    return Some((lock, h));
+                    return HandshakeOutcome::Connected(lock, h);
                 }
             }
             _ => break,
         }
     }
     let _ = h.release_interface(BRIDGE_TARGET.interface);
-    None
+    HandshakeOutcome::NonV2Bridge
 }
 
 fn host_mirror_topics() -> Vec<String> {

@@ -385,6 +385,10 @@ impl ModuleManifest {
             ("entrypoints.script", self.entrypoints.script.as_deref()),
             ("entrypoints.shader", self.entrypoints.shader.as_deref()),
             ("entrypoints.host", self.entrypoints.host.as_deref()),
+            (
+                "entrypoints.keyboard_bin",
+                self.entrypoints.keyboard_bin.as_deref(),
+            ),
         ] {
             if let Some(rel) = ep {
                 if rel.trim().is_empty()

@@ -795,7 +795,11 @@ fn home_row_mod_and_layer_taps_show_the_hint_for_the_letter_they_type() {
     keys["keys"][KEY_F as usize] = json!({"keycode": LT2_F, "source_layer": 0});
     keys["keys"][KEY_W as usize] = json!({"keycode": MT_CTRL_W, "source_layer": 0});
     retained(&bus, "keyboard/resolved_keys", keys);
-    retained(&bus, "host/app/active", json!({"app_id": "com.apple.Safari"}));
+    retained(
+        &bus,
+        "host/app/active",
+        json!({"app_id": "com.apple.Safari"}),
+    );
     retained(
         &bus,
         "host/app/shortcuts",

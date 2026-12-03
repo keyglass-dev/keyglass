@@ -262,6 +262,7 @@ class PicobootClient:
                                     lib.libusb_free_config_descriptor(cfg)
                             rc = lib.libusb_open(dev_list[i], ctypes.byref(self._handle))
                             if rc != 0:
+                                self.close()
                                 raise RuntimeError(f"libusb_open PICOBOOT failed: {rc}")
                             found_dev = True
                             break

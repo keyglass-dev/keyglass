@@ -279,13 +279,22 @@ pub fn handle(cli: &Cli, cmd: &KeymapCmd) -> Result<(), String> {
             Ok(())
         }
         KeymapCmd::History { limit } => {
-            let res = get(cli, "/v2/keymap/history")?;
-            let entries = res["entries"].as_array().cloned().unwrap_or_default();
+            let mut res = get(cli, "/v2/keymap/history")?;
+            let entries: Vec<Value> = res["entries"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .take(*limit)
+                .collect();
+            if let Some(obj) = res.as_object_mut() {
+                obj.insert("entries".into(), Value::Array(entries.clone()));
+            }
             let mut lines = vec![format!(
                 "Keymap history ({} to undo, {} to redo; keeps the latest {}):",
                 res["undo_depth"], res["redo_depth"], res["max_entries"]
             )];
-            for e in entries.iter().take(*limit) {
+            for e in &entries {
                 lines.push(format!(
                     "  #{:<4} {:<7} {:<8} {}",
                     e["id"],
@@ -345,6 +354,12 @@ pub fn handle(cli: &Cli, cmd: &KeymapCmd) -> Result<(), String> {
                     .filter(|k| !k.trim().is_empty())
                     .map(parse_u16_keycode)
                     .collect::<Result<Vec<_>, _>>()?;
+                if !(2..=4).contains(&keys.len()) {
+                    return Err(format!(
+                        "combo needs between 2 and 4 trigger keys (got {}); use --clear to remove a combo",
+                        keys.len()
+                    ));
+                }
                 (keys, keycode(output)?)
             };
             let label = if *clear {

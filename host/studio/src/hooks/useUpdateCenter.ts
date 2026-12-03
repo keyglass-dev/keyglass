@@ -140,6 +140,7 @@ export function useUpdateCenter(
       let s = await services.updates.checkUpdates();
       for (let i = 0; s.checking && i < 40; i++) {
         await sleep(pollMs);
+        if (!alive.current) return;
         s = await services.updates.getUpdates();
       }
       if (!alive.current) return;
@@ -275,8 +276,19 @@ export function useUpdateCenter(
     try {
       const expected = plan.steps.map((s) => ({ component: s.component, to: s.to }));
       const { jobId } = await services.updates.applyUpdates(undefined, expected);
+      let transientErrors = 0;
       for (;;) {
-        const job = await services.updates.getJob(jobId);
+        let job: Awaited<ReturnType<typeof services.updates.getJob>>;
+        try {
+          job = await services.updates.getJob(jobId);
+          transientErrors = 0;
+        } catch (pollErr) {
+          transientErrors += 1;
+          if (!alive.current) return;
+          if (transientErrors >= 3) throw pollErr;
+          await sleep(pollMs);
+          continue;
+        }
         if (!alive.current) return;
         const finished = job.state !== "running";
         const err =
