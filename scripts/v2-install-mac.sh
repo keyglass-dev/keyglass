@@ -102,7 +102,7 @@ cp -R "$REPO/modules" "$APP_STAGE/Contents/Resources/modules"
 # identity, so macOS treats a test build as the same app and keeps its permissions (Local
 # Network for MQTT/Prusa). Without it, sign ad hoc: macOS then asks for permissions again.
 SIGN_KC="$HOME/Library/Keychains/keyglass-signing.keychain-db"
-SIGN_ID="$(security find-identity -v -p codesigning "$SIGN_KC" 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
+SIGN_ID="$( { security find-identity -v -p codesigning "$SIGN_KC" 2>/dev/null || true; } | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
 if [ -n "$SIGN_ID" ]; then
   KCPW="$(security find-generic-password -a "$USER" -s keyglass-signing-keychain -w 2>/dev/null || true)"
   [ -n "$KCPW" ] && security unlock-keychain -p "$KCPW" "$SIGN_KC"
