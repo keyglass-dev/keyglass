@@ -204,6 +204,7 @@ struct Inner {
     sources: Sources,
     connected: (bool, bool),
     versions: serde_json::Value,
+    observe_gen: u64,
     job: Option<JobRecord>,
     /// A short keyboard operation outside a job holds the keyboard; see
     /// [`UpdateService::hold_keyboard`].
@@ -268,6 +269,7 @@ impl UpdateService {
                 sources: Sources::default(),
                 connected: (false, false),
                 versions: crate::api::state::empty_versions(),
+                observe_gen: 0,
                 job,
                 held: None,
             }),
@@ -384,6 +386,7 @@ impl UpdateService {
         let mut g = self.inner.lock().unwrap();
         g.connected = connected;
         g.versions = versions.clone();
+        g.observe_gen = g.observe_gen.wrapping_add(1);
     }
 
     /// Reads the keyboard's versions directly, unless a job has the keyboard.
@@ -391,13 +394,22 @@ impl UpdateService {
         if self.keyboard_reserved() {
             return;
         }
+        let gen_before = self.inner.lock().unwrap().observe_gen;
         let connected = self.device.is_connected();
         let versions = if connected.0 || connected.1 {
             self.device.versions()
         } else {
             crate::api::state::empty_versions()
         };
-        self.observe_keyboard(connected, &versions);
+        let mut g = self.inner.lock().unwrap();
+        // If the USB worker pushed a fresher observation while we waited on USB I/O
+        // (e.g. V2UsbMux completed its startup handshake while legacy `versions()` timed out),
+        // never clobber that newer observation with stale partial results.
+        if g.observe_gen == gen_before {
+            g.connected = connected;
+            g.versions = versions;
+            g.observe_gen = g.observe_gen.wrapping_add(1);
+        }
     }
 
     /// Starts a check in the background unless one is running.

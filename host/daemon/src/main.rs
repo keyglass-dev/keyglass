@@ -761,40 +761,58 @@ impl DeviceSink for UsbDeviceSink {
     }
 
     fn versions(&self) -> serde_json::Value {
-        if let Some(m) = self.active_mux() {
-            if let Ok(mut v) = m.get_versions() {
-                if let Some(obj) = v.as_object_mut() {
-                    if !obj.contains_key("firmware") {
-                        let fw = self
-                            .client
-                            .as_ref()
-                            .and_then(|c| c.get_firmware_version().ok());
-                        obj.insert("firmware".into(), serde_json::json!(fw));
-                    }
-                    // Read the Keyglass-written display version stamp when present; only prepend
-                    // `keyglass-display ` for that Keyglass stamp, never for a factory display version.
-                    let stamp_disp = m
-                        .get_file("/home/root/.keyglass/versions/display")
-                        .ok()
-                        .and_then(|b| String::from_utf8(b).ok())
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty());
-                    if let Some(disp) = stamp_disp {
-                        let canon_disp = if disp.starts_with("keyglass-display ") {
-                            disp
-                        } else {
-                            format!("keyglass-display {disp}")
-                        };
-                        obj.insert("display".into(), serde_json::json!(canon_disp));
-                    }
+        let via_mux = |m: &keyglassd::usb::v2_mux::V2UsbMux| -> Option<serde_json::Value> {
+            let mut v = m.get_versions().ok()?;
+            if let Some(obj) = v.as_object_mut() {
+                if !obj.contains_key("firmware") {
+                    let fw = self
+                        .client
+                        .as_ref()
+                        .and_then(|c| c.get_firmware_version().ok());
+                    obj.insert("firmware".into(), serde_json::json!(fw));
                 }
+                // Read the Keyglass-written display version stamp when present; only prepend
+                // `keyglass-display ` for that Keyglass stamp, never for a factory display version.
+                let stamp_disp = m
+                    .get_file("/home/root/.keyglass/versions/display")
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                if let Some(disp) = stamp_disp {
+                    let canon_disp = if disp.starts_with("keyglass-display ") {
+                        disp
+                    } else {
+                        format!("keyglass-display {disp}")
+                    };
+                    obj.insert("display".into(), serde_json::json!(canon_disp));
+                }
+            }
+            Some(v)
+        };
+
+        if let Some(m) = self.active_mux() {
+            if let Some(v) = via_mux(&m) {
                 return v;
             }
         }
-        self.client
+        let v = self
+            .client
             .as_ref()
             .map(|c| c.get_versions())
-            .unwrap_or_else(keyglassd::api::state::empty_versions)
+            .unwrap_or_else(keyglassd::api::state::empty_versions);
+        // If legacy `get_versions` missed bridge/display because `V2UsbMux` took the 0x0104 lock
+        // while completing its startup handshake, retry once over the now-active mux.
+        let bridge_missing = v.get("bridge").and_then(|x| x.as_str()).is_none()
+            || v.get("display").and_then(|x| x.as_str()).is_none();
+        if bridge_missing {
+            if let Some(m) = self.active_mux() {
+                if let Some(mv) = via_mux(&m) {
+                    return mv;
+                }
+            }
+        }
+        v
     }
 
     fn send_live_json(&self, _payload: &serde_json::Value) -> Result<(), String> {
