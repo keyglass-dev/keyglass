@@ -1,6 +1,6 @@
-//! USB transport to the keyboard through libusb (`rusb`). On Unix each command takes a per-device
-//! file lock so the daemon and other Keyglass tools never interleave commands on one interface; on
-//! Windows no lock is taken.
+//! USB transport to the keyboard through libusb (`rusb`). Each command takes a cross-platform
+//! per-device lock so the daemon and other Keyglass tools never interleave commands or contend
+//! for an exclusive WinUSB handle on one interface.
 
 use crate::usb::protocol::{
     build_named_payload, build_put_file_payload, build_set_time_payload, transact_io,
@@ -48,7 +48,6 @@ impl<'a, C: UsbContext> UsbEndpointIo for RusbEndpoint<'a, C> {
 }
 
 /// How long a legacy USB transaction waits for the cross-process lock.
-#[cfg(unix)]
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Cross-platform per-PID USB lock shared by `KeyboardUsbClient` (v1/firmware bulk) and
@@ -487,6 +486,40 @@ impl KeyboardUsbClient {
 #[cfg(test)]
 mod lock_tests {
     use super::{UsbLockGuard, LOCK_WAIT};
+
+    #[test]
+    fn usb_lock_excludes_another_process_until_released() {
+        const EXPECT_AVAILABLE: &str = "KEYGLASS_USB_LOCK_TEST_EXPECT_AVAILABLE";
+        const PID: u16 = 0xbeef;
+        if let Ok(expected) = std::env::var(EXPECT_AVAILABLE) {
+            let acquired = UsbLockGuard::try_acquire(PID).expect("child lock attempt");
+            assert_eq!(acquired.is_some(), expected == "true");
+            return;
+        }
+
+        let check_child = |available: bool| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "usb::libusb::lock_tests::usb_lock_excludes_another_process_until_released",
+                    "--nocapture",
+                ])
+                .env(EXPECT_AVAILABLE, available.to_string())
+                .output()
+                .expect("run lock check in a separate process");
+            assert!(
+                output.status.success(),
+                "child failed: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+
+        let held = UsbLockGuard::acquire(PID).expect("parent holder");
+        check_child(false);
+        drop(held);
+        check_child(true);
+    }
 
     #[test]
     fn a_held_usb_lock_makes_a_second_transaction_give_up_instead_of_waiting_forever() {
