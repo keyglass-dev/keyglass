@@ -508,8 +508,13 @@ pub(crate) fn flash_uf2_live(
                     })
                     .unwrap_or(false)
             }) {
+                let lfs_note = if lfs_sha == "uf2-mass-storage" {
+                    "via Windows RPI-RP2 volume; UF2 does not write LittleFS, flash readback unavailable without PICOBOOT".to_string()
+                } else {
+                    format!("LittleFS preserved sha256={lfs_sha}")
+                };
                 return Ok(format!(
-                    "Flashed {} B at 0x{write_addr:08x} on bus {fw_bus} ports {fw_ports:?} (sha256={expected_sha}, LittleFS preserved sha256={lfs_sha})",
+                    "Flashed {} B at 0x{write_addr:08x} on bus {fw_bus} ports {fw_ports:?} (sha256={expected_sha}, {lfs_note})",
                     plan.image.len()
                 ));
             }
