@@ -497,12 +497,21 @@ fn import_keymap(svc: &UpdateService, job: &mut JobRecord, dir: &std::path::Path
 
 /// Writes a keymap blob through the firmware's keymap command and checks it reads back the same.
 fn write_keymap_verified(svc: &UpdateService, blob: &[u8]) -> Result<(), String> {
-    svc.device.write_firmware_keymap(blob)?;
-    let back = svc.device.read_firmware_keymap()?;
-    if back != blob {
-        return Err("the firmware keymap reads back differently".into());
+    let write_res = svc.device.write_firmware_keymap(blob);
+    // Factory firmware (e.g. 1.4.12.D) echoes the uploaded byte count in its SEND_KEYMAP ACK
+    // header and follows it with a ZLP (no payload), which `transact_io` rejects as a premature
+    // ZLP. Always verify via a fresh byte-for-byte readback instead of weakening `transact_io`.
+    match svc.device.read_firmware_keymap() {
+        Ok(back) if back == blob => Ok(()),
+        Ok(_) => Err(match write_res {
+            Err(e) => format!("{e} (and the firmware keymap reads back differently)"),
+            Ok(()) => "the firmware keymap reads back differently".into(),
+        }),
+        Err(read_err) => Err(match write_res {
+            Err(write_err) => write_err,
+            Ok(()) => read_err,
+        }),
     }
-    Ok(())
 }
 
 /// Writes the firmware keymap in the factory firmware's encoding once the factory firmware runs.
