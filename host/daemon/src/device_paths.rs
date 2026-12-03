@@ -42,6 +42,8 @@ pub fn bridge_trial_path(attempt_id: &str) -> String {
 /// first install without a complete, verified pair; the keyboard falls back to it if the new
 /// bridge doesn't start.
 pub const RESCUE_DIR: &str = "/home/root/.keyglass/rescue";
+/// Armed marker written by `restore-factory.sh` until factory packages, launcher, and `sync` finish.
+pub const RESCUE_ARMED: &str = "/home/root/.keyglass/rescue/armed";
 /// Where the bridge package installs the bridge and its launcher.
 pub const BRIDGE_BINARY_PATH: &str = "/usr/lib/keyglass/bridge/keyglass-bridge";
 pub const BRIDGE_LAUNCHER_PATH: &str = "/usr/lib/keyglass/bridge/keyglass-autolaunch.sh";

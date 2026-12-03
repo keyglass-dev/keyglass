@@ -729,7 +729,9 @@ pub fn stage_factory_restore(
     Ok(())
 }
 
-/// Waits for the factory bridge and display to report their versions.
+/// Waits for the factory bridge and display to report their versions AND for `restore-factory.sh`
+/// to remove `/home/root/.keyglass/rescue/armed` and flush to disk before the next step enters
+/// RP2040 BOOTSEL (which power-cycles the RK3566 SoC).
 pub fn await_factory(svc: &UpdateService, job: &mut JobRecord, i: usize) -> Result<(), JobError> {
     let want = |k: &str| {
         job.steps[i]
@@ -739,6 +741,7 @@ pub fn await_factory(svc: &UpdateService, job: &mut JobRecord, i: usize) -> Resu
             .map(String::from)
     };
     let (bridge, display) = (want("bridge"), want("display"));
+    let mut disarmed_streak = 0u32;
     let ok = wait_until(svc, svc.timings().install_wait, || {
         let v = svc.device.versions();
         let r = |c: &str| {
@@ -746,7 +749,25 @@ pub fn await_factory(svc: &UpdateService, job: &mut JobRecord, i: usize) -> Resu
                 .and_then(|x| x.as_str())
                 .map(|s| s.trim().to_string())
         };
-        r("bridge") == bridge && r("display") == display
+        if r("bridge") != bridge || r("display") != display {
+            disarmed_streak = 0;
+            return false;
+        }
+        // Factory `garfield` does not implement `STAT_FILE` (105), so check via `GET_FILE` (101)
+        // and `GET_FILE_LIST` (100). Require two consecutive disarmed reads so a transient USB
+        // error while `garfunkel.postinst` is still running cannot trigger an early BOOTSEL cut.
+        let armed_readable = svc.device.get_file(device_paths::RESCUE_ARMED).is_ok();
+        let armed_listed = svc
+            .device
+            .list_files(device_paths::RESCUE_DIR)
+            .map(|entries| entries.iter().any(|(name, _)| name == "armed"))
+            .unwrap_or(false);
+        if armed_readable || armed_listed {
+            disarmed_streak = 0;
+            return false;
+        }
+        disarmed_streak += 1;
+        disarmed_streak >= 2
     });
     if !ok {
         let v = svc.device.versions();
