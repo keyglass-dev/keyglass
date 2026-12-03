@@ -753,16 +753,24 @@ pub fn await_factory(svc: &UpdateService, job: &mut JobRecord, i: usize) -> Resu
             disarmed_streak = 0;
             return false;
         }
-        // Factory `garfield` does not implement `STAT_FILE` (105), so check via `GET_FILE` (101)
-        // and `GET_FILE_LIST` (100). Require two consecutive disarmed reads so a transient USB
-        // error while `garfunkel.postinst` is still running cannot trigger an early BOOTSEL cut.
-        let armed_readable = svc.device.get_file(device_paths::RESCUE_ARMED).is_ok();
-        let armed_listed = svc
-            .device
-            .list_files(device_paths::RESCUE_DIR)
-            .map(|entries| entries.iter().any(|(name, _)| name == "armed"))
-            .unwrap_or(false);
-        if armed_readable || armed_listed {
+        // Factory `garfield` does not implement `STAT_FILE` (105), so verify absence positively
+        // using `GET_FILE` (101) and `GET_FILE_LIST` (100). Transient USB I/O failures must NEVER
+        // count as "disarmed": if `RESCUE_DIR` itself was deleted (`rm -rf`), confirm the bridge
+        // file server is actually answering `ACK` by reading `factory-restore/manifest.sha256`.
+        if svc.device.get_file(device_paths::RESCUE_ARMED).is_ok() {
+            disarmed_streak = 0;
+            return false;
+        }
+        let positively_disarmed = match svc.device.list_files(device_paths::RESCUE_DIR) {
+            Ok(entries) => !entries
+                .iter()
+                .any(|(name, _)| name == "armed" || name.ends_with("/armed")),
+            Err(_) => {
+                let manifest = format!("{}/manifest.sha256", device_paths::FACTORY_RESTORE_DIR);
+                svc.device.get_file(&manifest).is_ok()
+            }
+        };
+        if !positively_disarmed {
             disarmed_streak = 0;
             return false;
         }
