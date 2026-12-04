@@ -1,6 +1,6 @@
 [package]
 name = "keyglass-bridge"
-version = "2.0.5"
+version = "2.0.6"
 publish = false
 edition.workspace = true
 description = "Keyglass keyboard bridge: USB gadget, key-scanner UART link, and display IPC"
