@@ -292,6 +292,9 @@ pub struct V2State {
     /// Scoped token accepted ONLY for `GET /v2/streamdeck/plugin-asset/*` so imported `.sdPlugin`
     /// HTML pages never receive the first-party desktop administrative bearer token.
     pub streamdeck_asset_token: String,
+    /// Last `broker` sequence mirrored per retained topic into `preview_broker`, so
+    /// `sync_live_to_preview()` never re-publishes unchanged megabytes of JSON on every frame.
+    preview_synced_seqs: Mutex<BTreeMap<String, u64>>,
 }
 
 /// Grant the host logic runtime the same asset catalog as the display, while enabling only
@@ -669,6 +672,7 @@ impl V2State {
             declared_actions_rx: Mutex::new(declared_actions_rx),
             recent_apps: Mutex::new(std::collections::VecDeque::with_capacity(12)),
             streamdeck_asset_token,
+            preview_synced_seqs: Mutex::new(BTreeMap::new()),
         });
 
         // High-responsiveness 30 Hz host-side Lua runtime ticker: delivers bus events & ticks
@@ -753,13 +757,35 @@ impl V2State {
     /// live telemetry, clock, weather, Prusa status, and QMK keymap without ever writing back
     /// onto the live keyboard-mirrored bus!
     pub fn sync_live_to_preview(&self) {
-        for msg in self.broker.snapshot_retained() {
+        let retained = self.broker.snapshot_retained();
+        let mut synced = self.preview_synced_seqs.lock().unwrap();
+        let mut live_topics = std::collections::BTreeSet::new();
+        for msg in retained {
             if msg.topic.starts_with("keys/providers/") {
                 continue;
             }
+            live_topics.insert(msg.topic.clone());
+            if synced.get(&msg.topic).copied() == Some(msg.seq) {
+                continue;
+            }
+            synced.insert(msg.topic.clone(), msg.seq);
             let _ = self.preview_broker.publish(
                 msg.topic,
                 msg.payload,
+                PublishOptions::retained().with_origin("live-mirror"),
+            );
+        }
+        // Clear any topic that disappeared from the live broker.
+        let removed: Vec<String> = synced
+            .keys()
+            .filter(|t| !live_topics.contains(*t))
+            .cloned()
+            .collect();
+        for t in removed {
+            synced.remove(&t);
+            let _ = self.preview_broker.publish(
+                t,
+                serde_json::Value::Null,
                 PublishOptions::retained().with_origin("live-mirror"),
             );
         }
@@ -2878,7 +2904,13 @@ async fn serve_media_file_api(
                     if start >= total {
                         None
                     } else if end_s.is_empty() {
-                        Some((start, total - 1))
+                        // Cap open-ended `bytes=start-` range responses to 2 MiB so looping
+                        // `<video>` tags never load entire 50–100 MiB files into daemon RAM.
+                        const MAX_OPEN_RANGE_CHUNK: usize = 2 * 1024 * 1024;
+                        let end = start
+                            .saturating_add(MAX_OPEN_RANGE_CHUNK - 1)
+                            .min(total - 1);
+                        Some((start, end))
                     } else {
                         end_s
                             .parse::<usize>()

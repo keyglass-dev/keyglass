@@ -590,6 +590,9 @@ impl Canvas2D {
         for ch in text.chars() {
             let key = (ch, size_key);
             if !self.glyph_cache.contains_key(&key) {
+                if self.glyph_cache.len() >= 4096 {
+                    self.glyph_cache.clear();
+                }
                 if let Some(ref font) = self.font {
                     let entry = font.rasterize(ch, raster_size);
                     self.glyph_cache.insert(key, entry);
@@ -692,6 +695,9 @@ impl Canvas2D {
         };
         if needs_load {
             if let Ok(img) = image::open(Path::new(path)) {
+                if self.image_cache.len() >= 128 && !self.image_cache.contains_key(path) {
+                    self.image_cache.clear();
+                }
                 self.image_cache
                     .insert(path.to_string(), (mtime, Arc::new(img.to_rgba8())));
             } else if !self.image_cache.contains_key(path) {

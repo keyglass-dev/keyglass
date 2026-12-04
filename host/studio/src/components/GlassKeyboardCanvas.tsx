@@ -427,10 +427,16 @@ export const GlassKeyboardCanvas: React.FC<GlassKeyboardCanvasProps> = ({
     const uHov = gl.getUniformLocation(prog, "u_hov_rect");
 
     let rafId = 0;
+    let lastVideoTime = -1;
     const t0 = performance.now();
     const frame = () => {
+      if (document.hidden) {
+        rafId = window.requestAnimationFrame(frame);
+        return;
+      }
       const vid = videoRef.current;
-      if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+      if (vid && vid.readyState >= 2 && vid.videoWidth > 0 && vid.currentTime !== lastVideoTime) {
+        lastVideoTime = vid.currentTime;
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, state.texVideo);
         try {
@@ -496,6 +502,7 @@ export const GlassKeyboardCanvas: React.FC<GlassKeyboardCanvasProps> = ({
   useEffect(() => {
     let alive = true;
     const refreshOverlay = async () => {
+      if (document.hidden) return;
       try {
         const res = await v2Client.renderPreviewFrame(2, 16.667, 960, 540, true);
         if (!alive) return;

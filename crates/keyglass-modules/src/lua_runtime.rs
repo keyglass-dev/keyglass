@@ -2145,9 +2145,12 @@ impl ModuleRuntime {
             }
         }
 
-        Arc::try_unwrap(scene)
-            .map(|m| m.into_inner().unwrap())
-            .unwrap_or_else(|arc| arc.lock().unwrap().clone())
+        // Drain `FrameScene` out of the `Arc<Mutex<_>>` immediately instead of cloning when
+        // Lua's GC still holds `RenderCtxHandle` userdata references. Leaving an empty
+        // `FrameScene` inside the Arc prevents every frame's `Vec<DrawCommand>` buffers from
+        // piling up on the Rust heap while Lua only sees an 80-byte userdata stub.
+        let out_scene = std::mem::take(&mut *scene.lock().unwrap());
+        out_scene
     }
 
     /// Returns per-module Lua execution timing statistics (sorted hottest-first) and resets
