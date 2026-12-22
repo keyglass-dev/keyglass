@@ -10,6 +10,8 @@ import {
 } from "../api/v2Client";
 import { useNotify } from "./Notifications";
 import { ListSettingEditor } from "./settings/ListSettingEditor";
+import { inheritedOverride } from "./settings/profileInheritance";
+import { isSettingVisible } from "./settings/visibility";
 
 interface ProfilesViewProps {
   modules: V2ModuleRecord[];
@@ -283,6 +285,27 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
   };
 
   const targetOverrideMod = configurableMods.find((m) => m.id === overrideModId) ?? configurableMods[0] ?? null;
+  const ownOverride = (key: string) =>
+    targetOverrideMod ? selected?.module_overrides?.[targetOverrideMod.id]?.[key] : undefined;
+  /** What the selected profile gets for a setting when it doesn't override it. */
+  const inheritedValue = (key: string) =>
+    targetOverrideMod && selected
+      ? (inheritedOverride(profiles, selected, host, targetOverrideMod.id, key) ??
+        targetOverrideMod.state.config?.[key])
+      : undefined;
+  // Hide fields whose `visible_when` rule doesn't match this profile's effective values, but keep
+  // the ones it overrides, so an override can always be seen and reset.
+  const visibleOverrideFields = targetOverrideMod
+    ? targetOverrideMod.manifest.settings.filter(
+        (field) =>
+          ownOverride(field.key) !== undefined ||
+          isSettingVisible(
+            field,
+            targetOverrideMod.manifest.settings,
+            (key) => ownOverride(key) ?? inheritedValue(key),
+          ),
+      )
+    : [];
 
   return (
     <div className="kg-module-page">
@@ -859,15 +882,13 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({ modules, initialSele
                     background: "rgba(255,255,255,0.025)",
                   }}
                 >
-                  {targetOverrideMod.manifest.settings.map((field) => {
-                    const ovVal = selected.module_overrides?.[targetOverrideMod.id]?.[field.key];
+                  {visibleOverrideFields.map((field) => {
+                    const ovVal = ownOverride(field.key);
                     const hasOv = ovVal !== undefined;
-                    const displayVal = hasOv
-                      ? ovVal
-                      : (targetOverrideMod.state.config?.[field.key] ?? field.default ?? "");
+                    const displayVal = hasOv ? ovVal : (inheritedValue(field.key) ?? field.default ?? "");
                     if (field.kind === "list") {
                       // A list override replaces the whole inherited list for this profile.
-                      const inherited = targetOverrideMod.state.config?.[field.key] ?? field.default;
+                      const inherited = inheritedValue(field.key) ?? field.default;
                       const count = Array.isArray(displayVal) ? displayVal.length : 0;
                       return (
                         <div key={field.key} style={{ display: "flex", flexDirection: "column", gap: 6 }}>

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { type AttachmentKind, type HardwareAttachmentBay, type V2ModuleRecord, v2Client } from "../api/v2Client";
 import { KeyboardSurface, type SurfaceKeyGeom } from "./KeyboardSurface";
 import { useNotify } from "./Notifications";
+import { SettingControl } from "./settings/SettingControl";
+import { isSettingVisible } from "./settings/visibility";
 import { syncNotice } from "./syncNotice";
 
 const ATTACHMENT_OPTIONS: Array<{ kind: AttachmentKind; label: string; opaque: boolean }> = [
@@ -12,6 +14,9 @@ const ATTACHMENT_OPTIONS: Array<{ kind: AttachmentKind; label: string; opaque: b
   { kind: "macro_4", label: "4-Key Macro", opaque: true },
   { kind: "blank", label: "Opaque Cover", opaque: true },
 ];
+
+/** Settings simple enough to edit here; lists, files and keys are edited on the module's own page. */
+const QUICK_SETTING_KINDS = new Set(["boolean", "string", "color", "number", "select"]);
 
 function getSupportedSpans(m: V2ModuleRecord): number[] {
   const s = m.manifest.top_bar?.supported_spans;
@@ -678,63 +683,38 @@ export function TopBarDockTab({
           <div style={{ fontSize: 12, opacity: 0.78 }}>{selectedMod.manifest.description}</div>
 
           {selectedMod.manifest.settings.length > 0 ? (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
-              {selectedMod.manifest.settings.map((field) => {
-                const cur = selectedMod.state.config[field.key] ?? field.default;
-                if (field.kind === "boolean") {
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
+              {selectedMod.manifest.settings
+                .filter(
+                  (field) =>
+                    QUICK_SETTING_KINDS.has(field.kind) &&
+                    isSettingVisible(field, selectedMod.manifest.settings, (key) => selectedMod.state.config?.[key]),
+                )
+                .map((field) => {
+                  const id = `top-bar-setting-${field.key}`;
+                  const inline = field.kind === "boolean" || field.kind === "color";
                   return (
-                    <label key={field.key} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
-                      <input
-                        type="checkbox"
-                        checked={Boolean(cur)}
-                        onChange={(e) => void handleWidgetSetting(selectedMod, field.key, e.target.checked)}
+                    <div
+                      key={field.key}
+                      style={{
+                        display: "flex",
+                        flexDirection: inline ? "row-reverse" : "column",
+                        justifyContent: inline ? "flex-end" : undefined,
+                        alignItems: inline ? "center" : undefined,
+                        gap: inline ? 6 : 3,
+                        fontSize: inline ? 13 : 12,
+                      }}
+                    >
+                      <label htmlFor={id}>{field.label}</label>
+                      <SettingControl
+                        field={field}
+                        id={id}
+                        value={selectedMod.state.config?.[field.key]}
+                        onChange={(v) => void handleWidgetSetting(selectedMod, field.key, v)}
                       />
-                      <span>{field.label}</span>
-                    </label>
+                    </div>
                   );
-                }
-                if (field.kind === "string") {
-                  return (
-                    <label key={field.key} style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 12 }}>
-                      <span>{field.label}</span>
-                      <input
-                        type={field.secret ? "password" : "text"}
-                        value={String(cur ?? "")}
-                        onChange={(e) => void handleWidgetSetting(selectedMod, field.key, e.target.value)}
-                      />
-                    </label>
-                  );
-                }
-                if (field.kind === "color") {
-                  return (
-                    <label key={field.key} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
-                      <span>{field.label}</span>
-                      <input
-                        type="color"
-                        value={String(cur || "#58f29c")}
-                        onChange={(e) => void handleWidgetSetting(selectedMod, field.key, e.target.value)}
-                      />
-                    </label>
-                  );
-                }
-                if (field.kind === "number") {
-                  return (
-                    <label key={field.key} style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 12 }}>
-                      <span>
-                        {field.label}: {Number(cur ?? 0)}
-                      </span>
-                      <input
-                        type="range"
-                        min={field.min ?? 0}
-                        max={field.max ?? 100}
-                        value={Number(cur ?? 0)}
-                        onChange={(e) => void handleWidgetSetting(selectedMod, field.key, Number(e.target.value))}
-                      />
-                    </label>
-                  );
-                }
-                return null;
-              })}
+                })}
             </div>
           ) : (
             <div style={{ fontSize: 12, opacity: 0.6 }}>No additional settings for this widget.</div>
