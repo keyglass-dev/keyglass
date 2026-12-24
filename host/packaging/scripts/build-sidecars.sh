@@ -108,7 +108,9 @@ write_dependency_licenses() {
     "${repo}/scripts/licenses/rust-licenses.sh" --manifest-path "${repo}/host/studio/src-tauri/Cargo.toml" \
         "${triples[@]}" -o "${dir}/keyglass-studio-rust-licenses.txt"
     # vite: the production build includes its module preload polyfill.
-    node "${repo}/scripts/licenses/npm-licenses.mjs" --package-dir "${repo}/host/studio" --bundled vite \
+    # rolldown: vite's bundler, whose module runtime starts the bundle.
+    node "${repo}/scripts/licenses/npm-licenses.mjs" --package-dir "${repo}/host/studio" \
+        --bundled vite --bundled rolldown \
         -o "${dir}/keyglass-studio-ui-npm-licenses.txt"
 }
 

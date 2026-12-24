@@ -89,7 +89,8 @@ grep -q 'GNU LESSER GENERAL PUBLIC LICENSE' "${work}/keyglassd.txt" ||
     fail "keyglassd's license file lacks the LGPL-2.1 text of the libusb it links"
 
 # Studio's interface.
-if node "${licenses}/npm-licenses.mjs" --package-dir "${repo}/host/studio" --bundled vite \
+if node "${licenses}/npm-licenses.mjs" --package-dir "${repo}/host/studio" \
+    --bundled vite --bundled rolldown \
     -o "${work}/ui.txt" > "${work}/ui.log" 2>&1 && [ -s "${work}/ui.txt" ]; then
     echo "ok: $(tail -n 1 "${work}/ui.log")"
 else
