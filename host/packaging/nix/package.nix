@@ -41,6 +41,7 @@
   curl,
   git,
   gnutar,
+  gzip,
   unzip,
 }:
 
@@ -181,6 +182,7 @@ rustPlatform.buildRustPackage {
           curl
           git
           gnutar
+          gzip
           unzip
         ]
       }
