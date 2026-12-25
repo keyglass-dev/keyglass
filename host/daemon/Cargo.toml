@@ -60,7 +60,7 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 
 # Now playing (system media session), GPU counters and adapters, network and processor counters.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Foundation",
     "Media_Control",
     "Storage_Streams",
