@@ -218,6 +218,18 @@ pub struct SettingField {
     /// For `kind = "list"`: the schema of one row. Row fields may not themselves be lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<SettingField>,
+    /// Show this setting only while another top-level setting holds one of the given values,
+    /// e.g. `visible_when = { key = "style", values = ["digital"] }`. Hiding never changes the
+    /// stored value. Hosts that don't know this rule simply always show the setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_when: Option<VisibleWhen>,
+}
+
+/// Condition for showing a setting: the setting `key` currently equals one of `values`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VisibleWhen {
+    pub key: String,
+    pub values: Vec<Value>,
 }
 
 /// Explicit top-bar placement contract advertised by a slot-capable module.
@@ -428,6 +440,57 @@ impl ModuleManifest {
                 }
                 _ => {}
             }
+            if let Some(nested) = field.fields.iter().find(|f| f.visible_when.is_some()) {
+                return Err(ManifestError::Invalid(format!(
+                    "list setting {:?}: row field {:?} cannot use `visible_when`",
+                    field.key, nested.key
+                )));
+            }
+            if let Some(cond) = &field.visible_when {
+                let target = self
+                    .settings
+                    .iter()
+                    .find(|f| f.key == cond.key && f.key != field.key)
+                    .ok_or_else(|| {
+                        ManifestError::Invalid(format!(
+                            "setting {:?}: `visible_when` must name another setting, not {:?}",
+                            field.key, cond.key
+                        ))
+                    })?;
+                if cond.values.is_empty() {
+                    return Err(ManifestError::Invalid(format!(
+                        "setting {:?}: `visible_when.values` must not be empty",
+                        field.key
+                    )));
+                }
+                if target.kind == SettingKind::Select {
+                    if let Some(bad) = cond.values.iter().find(|v| {
+                        !v.as_str()
+                            .is_some_and(|s| target.options.iter().any(|o| o == s))
+                    }) {
+                        return Err(ManifestError::Invalid(format!(
+                            "setting {:?}: `visible_when` value {bad} is not an option of {:?}",
+                            field.key, target.key
+                        )));
+                    }
+                }
+                // Settings that depend on each other could all hide, with no way back.
+                let mut next = target.visible_when.as_ref();
+                for _ in 0..self.settings.len() {
+                    let Some(rule) = next else { break };
+                    if rule.key == field.key {
+                        return Err(ManifestError::Invalid(format!(
+                            "setting {:?}: `visible_when` rules form a loop",
+                            field.key
+                        )));
+                    }
+                    next = self
+                        .settings
+                        .iter()
+                        .find(|f| f.key == rule.key)
+                        .and_then(|f| f.visible_when.as_ref());
+                }
+            }
         }
         for pat in &self.channels.subscribes {
             keyglass_bus::validate_pattern(pat)
@@ -459,5 +522,85 @@ impl ModuleManifest {
             .filter(|f| f.secret)
             .map(|f| f.key.as_str())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clock_manifest() -> ModuleManifest {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/widget-clock");
+        ModuleManifest::load_from_dir(&dir).expect("widget-clock manifest loads")
+    }
+
+    fn with_rule(key: &str, values: Vec<Value>) -> ModuleManifest {
+        let mut m = clock_manifest();
+        let field = m.settings.iter_mut().find(|f| f.key == "use_24h").unwrap();
+        field.visible_when = Some(VisibleWhen {
+            key: key.into(),
+            values,
+        });
+        m
+    }
+
+    #[test]
+    fn visible_when_naming_another_setting_is_valid() {
+        let m = with_rule("style", vec![Value::from("digital")]);
+        assert!(m.validate().is_ok());
+    }
+
+    fn rejection(m: &ModuleManifest) -> String {
+        m.validate().expect_err("rule is rejected").to_string()
+    }
+
+    #[test]
+    fn visible_when_rejects_unknown_self_and_empty() {
+        let digital = || vec![Value::from("digital")];
+        assert!(rejection(&with_rule("nope", digital())).contains("must name another setting"));
+        assert!(rejection(&with_rule("use_24h", vec![Value::from(true)]))
+            .contains("must name another setting"));
+        assert!(rejection(&with_rule("style", vec![])).contains("must not be empty"));
+    }
+
+    #[test]
+    fn visible_when_rejects_values_a_select_does_not_offer() {
+        for bad in [Value::from("digtal"), Value::from(true)] {
+            let m = with_rule("style", vec![Value::from("digital"), bad]);
+            assert!(rejection(&m).contains("is not an option of"));
+        }
+    }
+
+    #[test]
+    fn visible_when_rejects_rules_that_form_a_loop() {
+        let mut m = with_rule("style", vec![Value::from("digital")]);
+        let style = m.settings.iter_mut().find(|f| f.key == "style").unwrap();
+        style.visible_when = Some(VisibleWhen {
+            key: "use_24h".into(),
+            values: vec![Value::from(true)],
+        });
+        assert!(rejection(&m).contains("form a loop"));
+    }
+
+    #[test]
+    fn visible_when_round_trips_and_is_omitted_when_absent() {
+        let m = with_rule("style", vec![Value::from("digital")]);
+        let json = serde_json::to_value(&m.settings).unwrap();
+        let rule = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "use_24h")
+            .unwrap()["visible_when"]
+            .clone();
+        assert_eq!(rule["key"], "style");
+        assert_eq!(rule["values"][0], "digital");
+        let style = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "style")
+            .unwrap();
+        assert!(style.get("visible_when").is_none());
     }
 }

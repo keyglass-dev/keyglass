@@ -289,11 +289,7 @@ fn lua_modules_observe_the_host_link_without_subscribing_to_the_bus() {
     assert_eq!(states.try_recv().unwrap().payload, true);
 }
 
-#[test]
-fn bundled_clock_uses_local_wall_time_even_after_the_computer_disconnects() {
-    use keyglass_modules::DrawCommand;
-
-    let fixture = KeyboardFixture::new("clock-local-time");
+fn install_clock(fixture: &KeyboardFixture, config: Value) {
     let module = fixture.0.join("bundled/widget-clock");
     std::fs::create_dir_all(&module).unwrap();
     std::fs::write(
@@ -306,11 +302,16 @@ fn bundled_clock_uses_local_wall_time_even_after_the_computer_disconnects() {
         include_str!("../../../modules/widget-clock/script.lua"),
     )
     .unwrap();
-    std::fs::write(
-        fixture.0.join("modules_state.json"),
-        r#"{"modules":{"widget-clock":{"enabled":true,"slot":0,"slot_span":2.0,"config":{"use_24h":true}}}}"#,
-    )
-    .unwrap();
+    let state = json!({"modules":{"widget-clock":{"enabled":true,"slot":0,"slot_span":2.0,"config":config}}});
+    std::fs::write(fixture.0.join("modules_state.json"), state.to_string()).unwrap();
+}
+
+#[test]
+fn bundled_clock_uses_local_wall_time_even_after_the_computer_disconnects() {
+    use keyglass_modules::DrawCommand;
+
+    let fixture = KeyboardFixture::new("clock-local-time");
+    install_clock(&fixture, json!({"use_24h":true}));
     let mut display = fixture.display();
     from_host(
         &mut display,
@@ -360,4 +361,90 @@ fn bundled_clock_uses_local_wall_time_even_after_the_computer_disconnects() {
         online, offline,
         "the local clock must tick with no further host messages"
     );
+}
+
+#[test]
+fn analog_and_roman_clock_faces_draw_ticking_hands_instead_of_digits() {
+    use keyglass_modules::DrawCommand;
+
+    for style in ["analog", "roman_light", "roman_dark"] {
+        let fixture = KeyboardFixture::new(&format!("clock-{style}"));
+        install_clock(&fixture, json!({"style":style}));
+        let mut display = fixture.display();
+        let mut lines = |ms| {
+            let scene = display.runtime.step_frame(0.016, ms);
+            assert!(
+                !scene
+                    .tile_draws
+                    .iter()
+                    .any(|cmd| matches!(cmd, DrawCommand::Text { .. })),
+                "{style} must not draw the digital time"
+            );
+            let lines: Vec<_> = scene
+                .tile_draws
+                .iter()
+                .filter(|cmd| matches!(cmd, DrawCommand::Line { .. }))
+                .map(|cmd| format!("{cmd:?}"))
+                .collect();
+            assert!(lines.len() > 60, "{style} drew only {} lines", lines.len());
+            lines
+        };
+        let before = lines(1);
+        std::thread::sleep(Duration::from_millis(1100));
+        assert_ne!(before, lines(1200), "the {style} hands must move");
+    }
+}
+
+#[test]
+fn analog_clock_hands_point_at_the_time_with_the_hour_hand_shorter() {
+    use keyglass_modules::DrawCommand;
+
+    // (hour, minute, hour hand direction, minute hand direction), as unit vectors on screen.
+    let r = std::f32::consts::FRAC_1_SQRT_2;
+    let cases = [
+        (3, 0, (1.0, 0.0), (0.0, -1.0)),
+        (9, 0, (-1.0, 0.0), (0.0, -1.0)),
+        // Halfway between 10 and 11 is 315 degrees.
+        (10, 30, (-r, -r), (0.0, 1.0)),
+    ];
+    for (hour, minute, hour_dir, minute_dir) in cases {
+        let fixture = KeyboardFixture::new(&format!("clock-hands-{hour}-{minute}"));
+        install_clock(&fixture, json!({"style":"analog"}));
+        let script = fixture.0.join("bundled/widget-clock/script.lua");
+        let fixed_time = format!(
+            "clock = {{ local_time = function() return {}, 0 end }}\n{}",
+            hour * 3600 + minute * 60,
+            std::fs::read_to_string(&script).unwrap()
+        );
+        std::fs::write(&script, fixed_time).unwrap();
+
+        let mut display = fixture.display();
+        let scene = display.runtime.step_frame(0.016, 1);
+        // The hands are the lines drawn after the 60 tick marks: hour, minute, second.
+        let hands: Vec<_> = scene
+            .tile_draws
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCommand::Line { x1, y1, x2, y2, .. } => Some((x2 - x1, y2 - y1)),
+                _ => None,
+            })
+            .skip(60)
+            .collect();
+        assert_eq!(hands.len(), 3);
+        let length = |(x, y): (f32, f32)| x.hypot(y);
+        for (hand, expected) in [(hands[0], hour_dir), (hands[1], minute_dir)] {
+            let len = length(hand);
+            assert!(
+                (hand.0 / len - expected.0).abs() < 0.01
+                    && (hand.1 / len - expected.1).abs() < 0.01,
+                "{hour}:{minute:02} drew a hand toward {hand:?}, expected {expected:?}"
+            );
+        }
+        assert!(
+            length(hands[0]) < length(hands[1]) * 0.8,
+            "{hour}:{minute:02} hour hand {} must be clearly shorter than minute hand {}",
+            length(hands[0]),
+            length(hands[1])
+        );
+    }
 }
