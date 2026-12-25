@@ -15,6 +15,14 @@ updates:
     groups:
       rust-minor:
         update-types: [minor, patch]
+    ignore:
+      # Needs Rust 1.91; rust-toolchain.toml pins 1.90.
+      - dependency-name: notify
+        versions: [">=9"]
+      # Doesn't compile with windows-future 0.3, which the daemon uses with it; both have to move
+      # in one change, along with the now-playing bridge.
+      - dependency-name: windows
+        versions: [">=0.63"]
 
   - package-ecosystem: npm
     directory: /host/studio
@@ -25,6 +33,11 @@ updates:
     groups:
       npm-minor:
         update-types: [minor, patch]
+    ignore:
+      # `tauri build` refuses a different minor version than the tauri crate in Cargo.lock, so
+      # these move together with it. Tauri 2.13 needs Rust 1.92.
+      - dependency-name: "@tauri-apps/*"
+        versions: [">=2.13"]
 
   - package-ecosystem: github-actions
     directory: /

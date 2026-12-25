@@ -31,10 +31,7 @@ import {
 export type HoldChoice = { kind: "none" } | { kind: "mods"; mods: number } | { kind: "keycode"; keycode: number };
 
 export type TapHoldSource =
-  | { kind: "plain" }
-  | { kind: "mod_tap" }
-  | { kind: "layer_tap" }
-  | { kind: "tap_dance"; index: number };
+  { kind: "plain" } | { kind: "mod_tap" } | { kind: "layer_tap" } | { kind: "tap_dance"; index: number };
 
 export interface TapHoldParts {
   tap: number;

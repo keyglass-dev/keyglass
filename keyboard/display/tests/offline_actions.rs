@@ -325,7 +325,7 @@ fn bundled_clock_uses_local_wall_time_even_after_the_computer_disconnects() {
     );
     let take_time = |display: &mut KeyboardV2Display, ms| {
         let time = || {
-            let now = jiff::Zoned::now();
+            let now = jiff::ZonedDateTime::now();
             (
                 now.strftime("%H:%M").to_string(),
                 now.strftime(":%S").to_string(),

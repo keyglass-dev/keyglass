@@ -131,7 +131,10 @@ impl std::fmt::Display for RequestError {
 }
 
 fn tls_config(cert_pem: &str) -> Result<Arc<rustls::ClientConfig>, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Deprecated only because ring has no post-quantum key exchange. The alternative, aws-lc-rs,
+    // adds a C library and CMake to every build.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     for cert in CertificateDer::pem_slice_iter(cert_pem.as_bytes()) {
         let cert = cert.map_err(|e| format!("parse certificate: {e}"))?;
@@ -140,7 +143,9 @@ fn tls_config(cert_pem: &str) -> Result<Arc<rustls::ClientConfig>, String> {
             .map_err(|e| format!("trust certificate: {e}"))?;
     }
     Ok(Arc::new(
-        rustls::ClientConfig::builder()
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("tls config: {e}"))?
             .with_root_certificates(roots)
             .with_no_client_auth(),
     ))

@@ -181,6 +181,9 @@ impl rustls::client::danger::ServerCertVerifier for InsecureNoCertVerifier {
 
 #[cfg(feature = "host-net")]
 fn build_rustls_client_config(verify: bool) -> Result<Arc<rustls::ClientConfig>, String> {
+    // Deprecated only because ring has no post-quantum key exchange. The alternative, aws-lc-rs,
+    // adds a C library and CMake to every build.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     if !verify {
         let cfg = rustls::ClientConfig::builder_with_provider(provider.clone())

@@ -740,10 +740,29 @@ fn is_url(s: &str) -> bool {
     s.starts_with("https://") || s.starts_with("http://")
 }
 
+/// An HTTP client whose TLS uses ring, as the rest of Keyglass does. ureq's own default,
+/// aws-lc-rs, adds a C library and CMake to every build.
+fn http_agent() -> ureq::Agent {
+    use ureq::tls::{TlsConfig, TlsProvider};
+    // Deprecated only because ring has no post-quantum key exchange.
+    #[allow(deprecated)]
+    let crypto = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    ureq::Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::Rustls)
+                .unversioned_rustls_crypto_provider(crypto)
+                .build(),
+        )
+        .build()
+        .new_agent()
+}
+
 /// Open a URL or a local path for reading, refusing more than `limit` bytes.
 fn open_source(location: &str, limit: u64) -> Result<Box<dyn std::io::Read>> {
     if is_url(location) {
-        let response = ureq::get(location)
+        let response = http_agent()
+            .get(location)
             .call()
             .map_err(|e| format!("{location}: {e}"))?;
         Ok(Box::new(

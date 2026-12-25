@@ -37,4 +37,4 @@ wayland-client = { version = "0.31", features = ["system", "dlopen"] }
 wayland-protocols = { version = "0.32", features = ["client"] }
 
 [dev-dependencies]
-jiff = "0.2"
+jiff = "1.1"

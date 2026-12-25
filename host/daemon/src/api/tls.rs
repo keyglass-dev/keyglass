@@ -336,8 +336,13 @@ pub fn ensure_tls_bundle(tls_dir: &Path) -> Result<TlsCertBundle, String> {
         e => format!("parse key.pem: {e}"),
     })?;
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let cfg = ServerConfig::builder()
+    // Deprecated only because ring has no post-quantum key exchange. The alternative, aws-lc-rs,
+    // adds a C library and CMake to every build.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("tls config: {e}"))?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| format!("rustls ServerConfig: {e}"))?;

@@ -14,7 +14,7 @@ signing = []
 # Refuse to build if keys/ holds a placeholder development key (see
 # src/keys.rs). Enabled for releases.
 production-keys = []
-cli = ["signing", "dep:clap", "dep:ureq"]
+cli = ["signing", "dep:clap", "dep:ureq", "dep:rustls"]
 
 [dependencies]
 minisign = "0.10"
@@ -26,7 +26,8 @@ thiserror = "2"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 toml = "0.8"
 clap = { version = "4", features = ["derive"], optional = true }
-ureq = { version = "3", optional = true }
+ureq = { version = "3.6", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 
 [[bin]]
 name = "keyglass-release"

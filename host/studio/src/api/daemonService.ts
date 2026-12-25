@@ -4,11 +4,7 @@ import { toDaemonError } from "./daemonError";
 export type ServiceManager = "launchAgent" | "runKey" | "systemdUser" | "none";
 export type ServiceRegistration = "enabled" | "requiresApproval" | "notRegistered" | "notFound" | "unknown";
 export type ServiceStep =
-  | "registerLaunchAgent"
-  | "kickstartLaunchAgent"
-  | "writeRunEntry"
-  | "startSystemdUnit"
-  | "startBundledDaemon";
+  "registerLaunchAgent" | "kickstartLaunchAgent" | "writeRunEntry" | "startSystemdUnit" | "startBundledDaemon";
 /**
  * `auto`: use the service manager, or start the bundled daemon directly if that fails.
  * `serviceOnly`: the service manager only (after a host update). `direct`: this session only.

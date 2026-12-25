@@ -18,8 +18,7 @@ export const DEFAULT_MAX_ACTUATION_MODES = 8;
  * applied (empty when there are none). A refused edit says why.
  */
 export type ConfigEdit =
-  | { ok: true; patch: Partial<KeyglassConfig>; consequences: string[]; summary: string }
-  | { ok: false; reason: string };
+  { ok: true; patch: Partial<KeyglassConfig>; consequences: string[]; summary: string } | { ok: false; reason: string };
 
 const refuse = (reason: string): ConfigEdit => ({ ok: false, reason });
 
