@@ -83,4 +83,4 @@ windows-future = "0.3"
 [dev-dependencies]
 keyglass-update = { path = "../../crates/keyglass-update", default-features = false, features = ["signing"] }
 futures-util = "0.3"
-tokio-tungstenite = "0.20"
+tokio-tungstenite = "0.24"
