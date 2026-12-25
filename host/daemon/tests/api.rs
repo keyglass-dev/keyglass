@@ -266,6 +266,14 @@ impl OsSensorBridge for StubBridge {
     }
 }
 
+fn tls_client_builder() -> rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier> {
+    #[allow(deprecated)] // only for its lack of post-quantum key exchange
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+}
+
 #[tokio::test]
 async fn enrollment_secret_issues_unique_first_party_tokens_and_untrusted_origins_are_refused() {
     let tmp1 = isolated_temp_dir("reg1");
@@ -458,7 +466,7 @@ async fn tls_accepts_a_client_using_the_discovered_certificate_and_reaps_stalled
     for cert in CertificateDer::pem_slice_iter(&cert_bytes) {
         root_store.add(cert.unwrap()).unwrap();
     }
-    let tls_cfg = rustls::ClientConfig::builder()
+    let tls_cfg = tls_client_builder()
         .with_root_certificates(root_store)
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(tls_cfg));
@@ -1182,11 +1190,12 @@ async fn rest_ws_keystyles_icons_imports_and_saves_round_trip() {
 
 #[tokio::test]
 async fn blocked_usb_worker_keeps_status_auth_and_shutdown_responsive() {
+    const USB_BLOCKED: Duration = Duration::from_secs(2);
     let tmp = isolated_temp_dir("blocked_usb");
     let sink = Arc::new(RecordingDeviceSink {
         connected: Mutex::new((true, true)),
         fail_writes: false,
-        block_duration: Duration::from_millis(800),
+        block_duration: USB_BLOCKED,
         calls: Mutex::new(Vec::new()),
         saved_snapshots: Mutex::new(Vec::new()),
         pulled_snapshot: Mutex::new(None),
@@ -1215,7 +1224,7 @@ async fn blocked_usb_worker_keeps_status_auth_and_shutdown_responsive() {
         axum::serve(listener, app).await.unwrap();
     });
 
-    // Fire a blocking /v1/config/save in the background (blocks USB worker for 800ms)
+    // Fire a blocking /v1/config/save in the background (blocks the USB worker)
     let save_task = tokio::spawn(async move {
         http_req(
             addr,
@@ -1228,7 +1237,8 @@ async fn blocked_usb_worker_keeps_status_auth_and_shutdown_responsive() {
     });
     tokio::time::sleep(Duration::from_millis(30)).await;
 
-    // Auth checks and cached device status must finish within 200 ms while USB is blocked.
+    // Auth checks and cached device status must be answered while USB is still blocked. The margin is
+    // wide so that a slow machine isn't mistaken for a blocked server.
     let t0 = Instant::now();
     let (c_chk, _) = http_req(
         addr,
@@ -1249,7 +1259,7 @@ async fn blocked_usb_worker_keeps_status_auth_and_shutdown_responsive() {
     assert_eq!(c_chk, 200);
     assert_eq!(c_st, 200);
     assert!(
-        t0.elapsed() < Duration::from_millis(200),
+        t0.elapsed() < USB_BLOCKED / 2,
         "Reactor blocked: {:?}",
         t0.elapsed()
     );
@@ -1426,7 +1436,7 @@ async fn binary_enrollment_persistence_and_tls_restart() {
     for cert in CertificateDer::pem_slice_iter(&cert_bytes) {
         root_store.add(cert.unwrap()).unwrap();
     }
-    let tls_cfg = rustls::ClientConfig::builder()
+    let tls_cfg = tls_client_builder()
         .with_root_certificates(root_store)
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(tls_cfg));

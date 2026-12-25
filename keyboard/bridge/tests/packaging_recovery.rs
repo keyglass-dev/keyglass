@@ -117,6 +117,28 @@ fn build_mock_ipk(out_ipk: &Path, pkg_name: &str, corrupt_data: bool) {
     let _ = fs::remove_dir_all(&stage);
 }
 
+/// How often postinst checks for a bridge that is expected to start: up to 20 s at 0.05 s apart,
+/// because another test compiles meanwhile. It continues as soon as the bridge is ready.
+const READY_WAIT_ITERS: &str = "400";
+
+/// Waits until a file written by a detached process contains `text`. The file can exist for a
+/// moment before its contents do.
+fn wait_for_text(path: &Path, text: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let contents = fs::read_to_string(path).unwrap_or_default();
+        if contents.contains(text) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{} never contained {text:?}; it holds {contents:?}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 #[test]
 fn staged_preinst_writes_target_attempt_and_rotates_on_armed_retries() {
     let pkg_dir = repo_bridge_dir();
@@ -429,7 +451,7 @@ fn confirmed_retry_quiesces_old_watchdog_and_upgrade_publishes_trial_marker() {
         .env("KEYGLASS_SKIP_SYNC", "1")
         .env("KEYGLASS_STOP_WAIT_ITERS", "1")
         .env("KEYGLASS_POSTINST_SLEEP", "0.05")
-        .env("KEYGLASS_READY_WAIT_ITERS", "40")
+        .env("KEYGLASS_READY_WAIT_ITERS", READY_WAIT_ITERS)
         .env("KEYGLASS_STARTUP_CHECK_SLEEP", "0.05")
         .env("KEYGLASS_STABILIZE_SLEEP", "0.05")
         .env("KEYGLASS_USB_CONFIRM_ITERS", "40")
@@ -571,7 +593,7 @@ fn upgrade_rollback_paths_succeed_and_preserve_armed_on_copy_failure() {
             .env("KEYGLASS_SKIP_SYNC", "1")
             .env("KEYGLASS_STOP_WAIT_ITERS", "1")
             .env("KEYGLASS_POSTINST_SLEEP", "0.05")
-            .env("KEYGLASS_READY_WAIT_ITERS", "20")
+            .env("KEYGLASS_READY_WAIT_ITERS", READY_WAIT_ITERS)
             .env("KEYGLASS_STARTUP_CHECK_SLEEP", "0.05")
             .env("KEYGLASS_STABILIZE_SLEEP", "0.05")
             .env("KEYGLASS_USB_CONFIRM_ITERS", "2")
@@ -671,7 +693,7 @@ fn upgrade_rollback_paths_succeed_and_preserve_armed_on_copy_failure() {
                 .env("KEYGLASS_SKIP_SYNC", "1")
                 .env("KEYGLASS_STOP_WAIT_ITERS", "1")
                 .env("KEYGLASS_POSTINST_SLEEP", "0.05")
-                .env("KEYGLASS_READY_WAIT_ITERS", "20")
+                .env("KEYGLASS_READY_WAIT_ITERS", READY_WAIT_ITERS)
                 .env("KEYGLASS_STARTUP_CHECK_SLEEP", "0.05")
                 .env("KEYGLASS_STABILIZE_SLEEP", "0.05")
                 .env("KEYGLASS_USB_CONFIRM_ITERS", "2")
@@ -1225,13 +1247,7 @@ exit 0
             }
         }
 
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline && !root.join("tmp/rescue.log").exists() {
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        assert!(fs::read_to_string(root.join("tmp/rescue.log"))
-            .unwrap()
-            .contains("rescued-autolaunch"));
+        wait_for_text(&root.join("tmp/rescue.log"), "rescued-autolaunch");
 
         // A second restore through the reinstated `/usr/lib/keyglass/bridge/restore-factory.sh` succeeds.
         let st_retry = Command::new("sh")
@@ -1253,13 +1269,7 @@ exit 0
             st_retry.success(),
             "second restore retry failed after live rescue"
         );
-        let deadline2 = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline2 && !root.join("tmp/boot_trace.log").exists() {
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        assert!(fs::read_to_string(root.join("tmp/boot_trace.log"))
-            .unwrap()
-            .contains("factory-autolaunch"));
+        wait_for_text(&root.join("tmp/boot_trace.log"), "factory-autolaunch");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1407,13 +1417,7 @@ exit 0
             st_retry.success(),
             "second restore retry failed after boot recovery"
         );
-        let deadline_r = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline_r && !root.join("tmp/boot_trace.log").exists() {
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        assert!(fs::read_to_string(root.join("tmp/boot_trace.log"))
-            .unwrap()
-            .contains("factory-autolaunch"));
+        wait_for_text(&root.join("tmp/boot_trace.log"), "factory-autolaunch");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1501,13 +1505,7 @@ exit 137
             .contains("os-time-service"));
         assert!(!root.join("home/root/.keyglass/rescue").exists());
         assert!(!root.join("etc/init.d/S05keyglass-recovery").exists());
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline && !root.join("tmp/boot_trace.log").exists() {
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        assert!(fs::read_to_string(root.join("tmp/boot_trace.log"))
-            .unwrap()
-            .contains("factory-autolaunch"));
+        wait_for_text(&root.join("tmp/boot_trace.log"), "factory-autolaunch");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1606,13 +1604,7 @@ exit 0
             ok_st.success(),
             "factory-restore postinst failed on valid staged files"
         );
-        let deadline = Instant::now() + Duration::from_secs(4);
-        while Instant::now() < deadline && !root.join("tmp/boot_trace.log").exists() {
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        assert!(fs::read_to_string(root.join("tmp/boot_trace.log"))
-            .unwrap()
-            .contains("factory-autolaunch"));
+        wait_for_text(&root.join("tmp/boot_trace.log"), "factory-autolaunch");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1684,13 +1676,7 @@ exit 0
             .status()
             .unwrap();
         assert!(st_ok.success());
-        let deadline = Instant::now() + Duration::from_secs(4);
-        while Instant::now() < deadline && !root.join("tmp/boot_trace.log").exists() {
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        assert!(fs::read_to_string(root.join("tmp/boot_trace.log"))
-            .unwrap()
-            .contains("factory-autolaunch"));
+        wait_for_text(&root.join("tmp/boot_trace.log"), "factory-autolaunch");
         assert!(
             !root.join("tmp/lock_violation.log").exists(),
             "detached worker ran nested opkg before outer transaction finished"
@@ -1791,6 +1777,19 @@ fn sysroot_scripts_never_touch_host_commands_or_unscoped_patterns() {
         .status()
         .unwrap()
         .success());
+
+    // Installing stops the running services first. There is nothing to launch in this root, so the
+    // install itself fails; only what it tried to stop matters here.
+    let _ = Command::new("sh")
+        .arg(pkg_dir.join("packaging/postinst"))
+        .env("PATH", &path_env)
+        .env("KEYGLASS_SYSROOT", &root)
+        .env("KEYGLASS_SKIP_SYNC", "1")
+        .env("KEYGLASS_POSTINST_SLEEP", "0.05")
+        .env("KEYGLASS_STARTUP_CHECK_SLEEP", "0.05")
+        .env("KEYGLASS_READY_WAIT_ITERS", "1")
+        .status()
+        .unwrap();
 
     // 2. Run keyglass-autolaunch.sh briefly under KEYGLASS_SYSROOT with staged manifest and dummy binaries.
     write_exec(
@@ -1954,7 +1953,7 @@ fn nondefault_release_version_propagates_to_bridge_binary_and_publishes_trial_ma
         .env("KEYGLASS_SKIP_SYNC", "1")
         .env("KEYGLASS_STOP_WAIT_ITERS", "1")
         .env("KEYGLASS_POSTINST_SLEEP", "0.05")
-        .env("KEYGLASS_READY_WAIT_ITERS", "40")
+        .env("KEYGLASS_READY_WAIT_ITERS", READY_WAIT_ITERS)
         .env("KEYGLASS_STARTUP_CHECK_SLEEP", "0.05")
         .env("KEYGLASS_STABILIZE_SLEEP", "0.05")
         .env("KEYGLASS_USB_CONFIRM_ITERS", "40")
