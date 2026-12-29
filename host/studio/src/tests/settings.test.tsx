@@ -88,7 +88,7 @@ it("keeps the sidebar for modules, with module management on the Modules header 
     settingsTabs()
       .getAllByRole("button")
       .map((b) => b.textContent),
-  ).toEqual(["Keyboard", "Hall Actuation", "Updates", "About"]);
+  ).toEqual(["Keyboard", "Hall Actuation", "Apps", "Updates", "About"]);
   expect(currentSection()).toBe("Keyboard");
   expect(screen.getByRole("heading", { name: "Keyboard" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Backup & Recovery" })).toBeTruthy();

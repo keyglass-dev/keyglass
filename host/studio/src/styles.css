@@ -3807,6 +3807,38 @@ input[type="text"],
   align-items: baseline;
   gap: 4px 12px;
 }
+.kg-app-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.kg-app-list .kg-setting-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kg-app-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+.kg-app-permission {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 10px;
+}
+.kg-app-permissions {
+  margin: 14px 0 0;
+  padding: 0;
+  border: none;
+}
+.kg-app-permissions:disabled {
+  opacity: 0.5;
+}
 .kg-link-btn {
   appearance: none;
   border: none;

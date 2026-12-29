@@ -4,11 +4,12 @@
  */
 import type React from "react";
 
-export type SettingsSection = "keyboard" | "actuation" | "updates" | "about";
+export type SettingsSection = "keyboard" | "actuation" | "apps" | "updates" | "about";
 
 export const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: "keyboard", label: "Keyboard" },
   { id: "actuation", label: "Hall Actuation" },
+  { id: "apps", label: "Apps" },
   { id: "updates", label: "Updates" },
   { id: "about", label: "About" },
 ];
@@ -18,10 +19,12 @@ interface Props {
   onSection: (section: SettingsSection) => void;
   /** Updates available, shown on the Updates tab. */
   updateCount: number;
+  /** Apps waiting for an answer, shown on the Apps tab. */
+  waitingAppCount: number;
   children: React.ReactNode;
 }
 
-export const SettingsView: React.FC<Props> = ({ section, onSection, updateCount, children }) => (
+export const SettingsView: React.FC<Props> = ({ section, onSection, updateCount, waitingAppCount, children }) => (
   <div className="kg-module-page kg-settings">
     <div className="kg-page-header">
       <div className="kg-page-title-row">
@@ -30,14 +33,14 @@ export const SettingsView: React.FC<Props> = ({ section, onSection, updateCount,
     </div>
     <nav className="kg-settings-tabs" aria-label="Settings sections">
       {SETTINGS_SECTIONS.map((s) => {
-        const count = s.id === "updates" ? updateCount : 0;
+        const count = s.id === "updates" ? updateCount : s.id === "apps" ? waitingAppCount : 0;
         return (
           <button
             key={s.id}
             type="button"
             className={`kg-settings-tab ${section === s.id ? "is-active" : ""}`}
             aria-current={section === s.id ? "page" : undefined}
-            aria-label={count > 0 ? `${s.label} (${count} available)` : undefined}
+            aria-label={count > 0 ? `${s.label} (${count} ${s.id === "apps" ? "waiting" : "available"})` : undefined}
             onClick={() => onSection(s.id)}
           >
             {s.label}

@@ -358,7 +358,7 @@ export function mockDaemonService(daemon: MockDaemon | null, overrides: Partial<
 
 export class MockThirdParty {
   regs: Registrations = {
-    pending: [{ id: "abc123", app: "Editor Plugin", requestedAt: Math.floor(Date.now() / 1000) - 5 }],
+    pending: [],
     approved: [{ app: "Status Helper", tokens: 1 }],
     denied: [{ app: "Old Tool" }],
   };

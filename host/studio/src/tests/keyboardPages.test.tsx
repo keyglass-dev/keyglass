@@ -122,14 +122,8 @@ describe("Key Faces", () => {
     fireEvent.click(panel.getByRole("button", { name: "Turn on" }));
     await waitFor(() => expect(panel.queryByText(/Shortcut hints are off/)).toBeNull());
 
-    // The old App shortcuts page and a Key Faces page request land on their sections.
+    // A Key Faces page request lands on its section.
     fireEvent.click(screen.getByTitle("Return to live keyboard overview"));
-    nav.open("apps");
-    expect(
-      within(screen.getByRole("tablist", { name: "Key Faces sections" }))
-        .getByRole("tab", { name: "Shortcut hints while holding modifiers" })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
     nav.open("key-faces");
     expect(
       within(screen.getByRole("tablist", { name: "Key Faces sections" }))

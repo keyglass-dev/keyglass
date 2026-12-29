@@ -1,6 +1,7 @@
 // Notices about conditions that hold until something changes, rather than one-off events: what
-// modules wait for the person to allow, and key faces turned off. Each is a plain description;
+// modules wait for the person to allow, apps that ask for access, and key faces turned off. Each is a plain description;
 // `useStandingNotice` keeps it up while it holds.
+import type { PendingRegistration } from "../api/thirdParty";
 import type { ModuleNeed, V2ModuleRecord } from "../api/v2Client";
 import { KEY_FACE_FOUNDATION } from "./moduleNav";
 import type { Notice } from "./Notifications";
@@ -60,6 +61,17 @@ export function permissionNotices(
       action: { label: copy.settingsLabel, keepOpen: true, run: () => openSettings(permission) },
     };
   });
+}
+
+/** One notice per app that asks for access. It leads to Settings › Apps, where the person answers. */
+export function appRequestNotices(pending: readonly PendingRegistration[], review: () => void): StandingNotice[] {
+  return pending.map((p) => ({
+    id: `app-request:${p.id}`,
+    kind: "warning",
+    title: `${p.app} asks to use your keyboard`,
+    detail: "It waits for your answer for two minutes.",
+    action: { label: "Review", keepOpen: true, run: review },
+  }));
 }
 
 /**

@@ -16,6 +16,7 @@ import {
 } from "./api/v2Client";
 import { AboutSettings } from "./components/AboutSettings";
 import { ActuationPanel } from "./components/ActuationPanel";
+import { AppsSettings } from "./components/AppsSettings";
 import { CopyFromKeyboardDialog } from "./components/CopyFromKeyboardDialog";
 import { DevicePanel } from "./components/DevicePanel";
 import { HomeView } from "./components/HomeView";
@@ -44,11 +45,12 @@ import { type SettingsSection, SettingsSectionHeader, SettingsView } from "./com
 import { SetupModulesDialog } from "./components/SetupModulesDialog";
 import { ShortcutsProfilesPanel } from "./components/ShortcutsProfilesPanel";
 import { StreamDeckView } from "./components/StreamDeckView";
-import { keyFacesOffNotice, permissionNotices } from "./components/standingNotices";
+import { appRequestNotices, keyFacesOffNotice, permissionNotices } from "./components/standingNotices";
 import { syncNotice } from "./components/syncNotice";
 import { TopBarDockTab } from "./components/TopBarDockTab";
 import { UpdatesView } from "./components/UpdatesView";
 import { useKeyboardSetup } from "./hooks/useKeyboardSetup";
+import { useThirdPartyApps } from "./hooks/useThirdPartyApps";
 import { type UpdateCenterOptions, useUpdateCenter } from "./hooks/useUpdateCenter";
 import type { AssetCatalog, DeviceStatus, KeyglassConfig, PreviewKeyRect } from "./types/keyglass";
 import { isKeyboardConnected, PLACEHOLDER_CONFIG } from "./types/keyglass";
@@ -115,9 +117,8 @@ function pageRequest(page: string): PageRequest | null {
       return { view: { kind: "keymap" } };
     case "key-faces":
       return { view: { kind: "key-faces", section: "looks" } };
-    // The old App shortcuts tab.
     case "apps":
-      return { view: { kind: "key-faces", section: "shortcuts" } };
+      return settings("apps");
     case "profiles":
     case "named_profiles":
       return { view: { kind: "module", moduleId: "profiles" } };
@@ -387,6 +388,14 @@ const Studio: React.FC<AppProps> = ({
   const openSettings = useCallback((section?: SettingsSection) => {
     setView({ kind: "settings", section: section ?? lastSettingsRef.current });
   }, []);
+
+  const { apps, refresh: refreshApps } = useThirdPartyApps(services.thirdParty);
+  const waitingApps = apps?.pending;
+  const viewingApps = view.kind === "settings" && view.section === "apps";
+  const appNotices = useMemo(
+    () => (viewingApps ? [] : appRequestNotices(waitingApps ?? [], () => openSettings("apps"))),
+    [viewingApps, waitingApps, openSettings],
+  );
 
   const notice = updates.notice;
   useEffect(() => {
@@ -836,7 +845,7 @@ const Studio: React.FC<AppProps> = ({
             type="button"
             className={`kg-nav-item ${view.kind === "settings" ? "is-active" : ""}`}
             onClick={() => openSettings()}
-            title={`Keyboard, Hall actuation, updates and about (${platform === "macos" ? "⌘," : "Ctrl+,"})`}
+            title={`Keyboard, Hall actuation, apps, updates and about (${platform === "macos" ? "⌘," : "Ctrl+,"})`}
             aria-label={
               updates.available.length > 0
                 ? `Settings (${updates.available.length} ${updates.available.length === 1 ? "update" : "updates"} available)`
@@ -970,6 +979,7 @@ const Studio: React.FC<AppProps> = ({
             section={view.section}
             onSection={(section) => setView({ kind: "settings", section })}
             updateCount={updates.available.length}
+            waitingAppCount={waitingApps?.length ?? 0}
           >
             {view.section === "keyboard" && (
               <>
@@ -1018,6 +1028,9 @@ const Studio: React.FC<AppProps> = ({
                 />
               </>
             )}
+            {view.section === "apps" && (
+              <AppsSettings client={services.thirdParty} apps={apps} onChanged={refreshApps} />
+            )}
             {view.section === "updates" && (
               <UpdatesView
                 center={updates}
@@ -1038,6 +1051,9 @@ const Studio: React.FC<AppProps> = ({
         )}
       </main>
 
+      {appNotices.map((n) => (
+        <StandingNoticeView key={n.id} notice={n} />
+      ))}
       {needNotices.map((n) => (
         <StandingNoticeView key={n.id} notice={n} />
       ))}
