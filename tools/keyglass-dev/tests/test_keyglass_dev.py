@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -239,6 +240,18 @@ class KeymapCodecTests(unittest.TestCase):
         crafted = struct.pack("<6I7I", 1, 1, 0, 0, 0, 0, 1, 0, 1000000, 0, 0, 0, 0)
         with self.assertRaises(ValueError):
             decode_keymap_blob(crafted)
+
+
+class LoadLibusbTests(unittest.TestCase):
+    def test_loads_a_library_that_linux_names_without_a_path(self) -> None:
+        soname = "libusb-1.0.so.0"
+        with (
+            mock.patch.object(keyglass_dev.ctypes.util, "find_library", return_value=soname),
+            mock.patch.object(keyglass_dev.Path, "exists", return_value=False),
+            mock.patch.object(keyglass_dev.ctypes, "CDLL") as cdll,
+        ):
+            keyglass_dev._load_libusb()
+        cdll.assert_called_once_with(soname)
 
 
 if __name__ == "__main__":

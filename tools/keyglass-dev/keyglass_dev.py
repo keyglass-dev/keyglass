@@ -90,7 +90,7 @@ def _load_libusb() -> ctypes.CDLL:
         ctypes.util.find_library("usb-1.0"),
     ]
     for c in candidates:
-        if c and Path(c).exists():
+        if c and ("/" not in c or Path(c).exists()):
             lib = ctypes.CDLL(c)
             break
     else:
