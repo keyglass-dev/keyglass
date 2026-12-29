@@ -75,6 +75,44 @@ fn physical_geometry_sdf_distinguishes_keycap_interior_from_trench() {
 }
 
 #[test]
+fn a_seeded_default_never_replaces_the_peers_own_retained_state() {
+    use keyglass_bus::{BrokerMirror, PeerBusFrame};
+
+    let host = Broker::new("host");
+    host.publish(
+        "keyboard/geometry",
+        json!({"layout": "ansi"}),
+        PublishOptions::retained().with_origin("peer:default"),
+    )
+    .unwrap();
+    let mut mirror = BrokerMirror::new(host.clone(), "keyboard");
+    let replies = mirror.on_remote_frame(PeerBusFrame::Subscribe {
+        node: "keyboard".into(),
+        session_id: 7,
+        patterns: vec!["keyboard/geometry".into()],
+    });
+    assert!(
+        !replies
+            .iter()
+            .any(|f| matches!(f, PeerBusFrame::Publish { .. })),
+        "the placeholder reached the keyboard: {replies:?}"
+    );
+
+    mirror.on_remote_frame(PeerBusFrame::Publish {
+        source_node: "keyboard".into(),
+        topic: "keyboard/geometry".into(),
+        payload: json!({"layout": "iso"}),
+        retain: true,
+        ttl_ms: None,
+        origin: Some("keyboard".into()),
+    });
+    assert_eq!(
+        host.get_retained("keyboard/geometry").unwrap().payload,
+        json!({"layout": "iso"})
+    );
+}
+
+#[test]
 fn mux_framing_and_subscription_driven_broker_mirroring() {
     use keyglass_bus::{
         decode_media_payload, encode_media_payload, BrokerMirror, MediaCodec, MuxChannel,

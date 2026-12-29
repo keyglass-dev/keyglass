@@ -442,7 +442,7 @@ impl V2State {
         let _ = broker.publish_typed(
             topics::KEYBOARD_GEOMETRY,
             &geometry,
-            PublishOptions::retained().with_origin("peer:default"),
+            PublishOptions::retained().with_origin(keyglass_bus::PLACEHOLDER_ORIGIN),
         );
         let _ = preview_broker.publish_typed(
             topics::KEYBOARD_GEOMETRY,

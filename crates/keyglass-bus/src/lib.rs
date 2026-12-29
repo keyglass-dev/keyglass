@@ -14,7 +14,7 @@ pub use geometry::{
     FrameLayout, KeyGeometry, KeySdfSample, KeyboardGeometry, RectPx, SlotGeometry,
     DISPLAY_HEIGHT_MM, DISPLAY_HEIGHT_PX, DISPLAY_WIDTH_MM, DISPLAY_WIDTH_PX, PX_PER_MM,
 };
-pub use mirror::{BrokerMirror, PeerBusFrame};
+pub use mirror::{BrokerMirror, PeerBusFrame, PLACEHOLDER_ORIGIN};
 pub use mux::{
     decode_media_payload, encode_media_payload, BulkRpcRequest, BulkRpcResponse, MediaCodec,
     MuxChannel, MuxDecoder, MuxFrame, FLAG_KEYFRAME, FLAG_STREAM_CLOSE, MUX_HEADER_LEN, MUX_MAGIC,

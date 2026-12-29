@@ -94,6 +94,9 @@ fn is_mirror_blocked_pattern(pat: &str) -> bool {
         || t == "input/+/analog"
 }
 
+/// Marks a value the local side seeded only until the peer sends the real one.
+pub const PLACEHOLDER_ORIGIN: &str = "peer:default";
+
 impl BrokerMirror {
     pub fn new(broker: Broker, remote_node: impl Into<String>) -> Self {
         static NEXT_SID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -252,14 +255,16 @@ impl BrokerMirror {
 
     /// Converts a local `BusMessage` into an outgoing `PeerBusFrame` if and only if:
     /// 1. It is not a non-mirrorable privacy-sensitive topic (`input/keys/*`),
-    /// 2. It did NOT come from the remote peer (loop-free), AND
+    /// 2. It did NOT come from the remote peer (loop-free) and is no placeholder for the peer's
+    ///    own state (origin `peer:default`), AND
     /// 3. At least one of the remote peer's subscribed patterns matches `msg.topic`.
     pub fn maybe_outgoing_frame(&self, msg: &BusMessage) -> Option<PeerBusFrame> {
         if is_mirror_blocked_topic(&msg.topic) {
             return None;
         }
         if let Some(ref orig) = msg.origin {
-            if orig == &self.peer_origin_prefix
+            if orig == PLACEHOLDER_ORIGIN
+                || orig == &self.peer_origin_prefix
                 || orig.starts_with(&format!("{}:", self.peer_origin_prefix))
             {
                 return None;
