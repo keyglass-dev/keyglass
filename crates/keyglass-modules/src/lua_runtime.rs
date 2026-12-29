@@ -1696,6 +1696,7 @@ pub struct ModuleRuntime {
     host_network_enabled: bool,
     elapsed_sec: f32,
     tiles_dirty: bool,
+    owns_top_bar: bool,
     last_tile_render_ms: u64,
     last_tile_context_seq: (u64, u64),
     /// Each module's last tile output (draws, top fade, stream overlays), reused until it redraws.
@@ -1712,6 +1713,7 @@ impl ModuleRuntime {
             host_network_enabled: false,
             elapsed_sec: 0.0,
             tiles_dirty: true,
+            owns_top_bar: false,
             last_tile_render_ms: 0,
             last_tile_context_seq: (0, 0),
             tile_cache: BTreeMap::new(),
@@ -1844,11 +1846,16 @@ impl ModuleRuntime {
             let sb = b.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0);
             sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
         });
-        let _ = self.broker.publish(
-            "layout/top_bar/occupancy",
-            serde_json::json!({ "items": occupied }),
-            PublishOptions::retained().with_origin("runtime"),
-        );
+        // The host's logic runtime never has widgets. Its empty list would reach the keyboard over
+        // the mirrored bus and replace the real one, so only a runtime that had widgets clears it.
+        if self.owns_top_bar || !occupied.is_empty() {
+            self.owns_top_bar = !occupied.is_empty();
+            let _ = self.broker.publish(
+                "layout/top_bar/occupancy",
+                serde_json::json!({ "items": occupied }),
+                PublishOptions::retained().with_origin("runtime"),
+            );
+        }
     }
 
     /// Checks on-disk mtimes and hot-reloads any edited module in place.

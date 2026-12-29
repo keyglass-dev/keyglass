@@ -1494,6 +1494,47 @@ fn gamepad_profiles_tune_the_controller_without_selecting_a_keyboard_layer() {
 }
 
 #[test]
+fn a_runtime_without_top_bar_widgets_leaves_the_occupancy_alone_until_it_had_one() {
+    let registry = ModuleRegistry::new(
+        repo_bundled_modules(),
+        PathBuf::new(),
+        PathBuf::new(),
+        PathBuf::new(),
+    );
+    let bus = Broker::new("occupancy-test");
+    let geometry = KeyboardGeometry::build(FrameLayout::Ansi);
+    let mut display = ModuleRuntime::new(bus.clone(), geometry.clone());
+    let mut host_logic = ModuleRuntime::new(bus.clone(), geometry);
+    let clock = [(
+        "widget-clock".to_string(),
+        ModuleInstanceState {
+            enabled: true,
+            slot: Some(2),
+            slot_pos: Some(2.0),
+            slot_span: Some(2.0),
+            ..Default::default()
+        },
+    )]
+    .into();
+    let items = || {
+        bus.get_retained("layout/top_bar/occupancy")
+            .unwrap()
+            .payload["items"]
+            .clone()
+    };
+
+    display.sync_modules(&registry.discover(), &clock);
+    host_logic.sync_modules(&registry.discover(), &BTreeMap::new());
+    assert_eq!(
+        items(),
+        json!([{"id": "widget-clock", "start": 2.0, "span": 2.0}])
+    );
+
+    display.sync_modules(&registry.discover(), &BTreeMap::new());
+    assert_eq!(items(), json!([]));
+}
+
+#[test]
 fn on_update_returning_true_redraws_only_that_tile_every_frame() {
     let tmp = std::env::temp_dir().join(format!(
         "keyglass-tile-redraw-{}",
