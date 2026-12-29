@@ -1170,6 +1170,11 @@ impl KeyboardV2Display {
             }
             self.last_key_seq = Some(seq);
         }
+        match val["keyframe_layout"].as_u64() {
+            Some(1) => self.apply_frame_layout(FrameLayout::Ansi),
+            Some(2) => self.apply_frame_layout(FrameLayout::Iso),
+            _ => {}
+        }
         if let Some(hex) = val.get("key_bitmap").and_then(|v| v.as_str()) {
             // Strict 64-hex-char validation so a truncated/malformed line NEVER zeroes key_bitmap!
             if hex.len() != 64 {
@@ -1736,10 +1741,7 @@ impl KeyboardV2Display {
                 let s = crate::layout::ParallaxConfig::from_json(&val);
                 self.apply_parallax_settings(&s);
                 self.persist_prefs_field("parallax", &val);
-                self.last_keys_hash = 0;
-                self.last_tiles_hash = 0;
-                self.keys_cache_lru.clear();
-                self.overlay_dirty = true;
+                self.invalidate_key_faces();
             }
         }
         self.poll_power_and_host_state();
@@ -1894,6 +1896,27 @@ impl KeyboardV2Display {
         self.last_physics_us = t_phys.elapsed().as_micros() as u64;
     }
 
+    fn invalidate_key_faces(&mut self) {
+        self.last_keys_hash = 0;
+        self.last_tiles_hash = 0;
+        self.keys_cache_lru.clear();
+        self.overlay_dirty = true;
+    }
+
+    fn apply_frame_layout(&mut self, layout: FrameLayout) {
+        if self.geometry.layout == layout {
+            return;
+        }
+        self.geometry = KeyboardGeometry::build(layout);
+        match serde_json::from_str::<Value>(&self.last_parallax_sig) {
+            Ok(parallax) => {
+                self.apply_parallax_settings(&crate::layout::ParallaxConfig::from_json(&parallax))
+            }
+            Err(_) => self.publish_geometry(),
+        }
+        self.invalidate_key_faces();
+    }
+
     /// Updates every key's optical parallax offset (`visual_x`, `visual_y`, `parallax_dx`, `parallax_dy`)
     /// from the keyboard's physical viewing settings and republishes `keyboard/geometry` onto the bus.
     pub fn apply_parallax_settings(&mut self, settings: &crate::layout::ParallaxConfig) {
@@ -1911,6 +1934,10 @@ impl KeyboardV2Display {
                 h: k.rect.h,
             });
         }
+        self.publish_geometry();
+    }
+
+    fn publish_geometry(&mut self) {
         // Rebuild the shared Key-SDF grid so physics/particles/effects collide against the
         // true parallax-shifted optical keycap borders automatically!
         self.sdf_grid = KeySdfGrid::build(&self.geometry);

@@ -754,6 +754,13 @@ impl V2State {
         parts.join("|")
     }
 
+    fn live_geometry(&self) -> KeyboardGeometry {
+        self.broker
+            .get_retained(topics::KEYBOARD_GEOMETRY)
+            .and_then(|m| serde_json::from_value(m.payload).ok())
+            .unwrap_or_else(|| self.geometry.clone())
+    }
+
     /// Copies retained live topics one-way (`broker -> preview_broker`) so Studio Preview sees
     /// live telemetry, clock, weather, Prusa status, and QMK keymap without ever writing back
     /// onto the live keyboard-mirrored bus!
@@ -3335,7 +3342,8 @@ async fn simulate_key(
     State(state): State<Arc<ApiState>>,
     Json(body): Json<SimKeyBody>,
 ) -> impl IntoResponse {
-    let Some(k) = state.v2.geometry.key(body.key_index) else {
+    let geometry = state.v2.live_geometry();
+    let Some(k) = geometry.key(body.key_index) else {
         return err_resp(StatusCode::BAD_REQUEST, "key_index out of range");
     };
     let now_ms = keyglass_bus::now_unix_ms();
@@ -3400,8 +3408,9 @@ async fn simulate_physics_burst(State(state): State<Arc<ApiState>>) -> impl Into
     let now_ms = keyglass_bus::now_unix_ms();
     let burst_keys: [u16; 6] = [34, 37, 49, 52, 55, 67];
     let mut samples = Vec::new();
+    let geometry = state.v2.live_geometry();
     for (i, &key_index) in burst_keys.iter().enumerate() {
-        if let Some(k) = state.v2.geometry.key(key_index) {
+        if let Some(k) = geometry.key(key_index) {
             let depth = 2200 + ((i as u16) * 90) % 550;
             let vel = if i % 2 == 0 { 16500 } else { -11500 };
             let ev = KeyEvent {
@@ -3480,13 +3489,18 @@ async fn render_preview_frame(
     let req_w = body.width.clamp(320, 1920);
     let req_h = body.height.clamp(180, 1080);
     let mut comp_guard = state.v2.compositor.lock().unwrap();
+    let geometry = state.v2.live_geometry();
+    if rt.geometry() != geometry {
+        rt.update_geometry(geometry.clone());
+        *comp_guard = None;
+    }
     if comp_guard
         .as_ref()
         .is_none_or(|c| c.dimensions() != (req_w, req_h))
     {
         let font = load_font_bytes();
         match Compositor::new_headless(
-            state.v2.geometry.clone(),
+            geometry,
             font.as_deref(),
             CompositorOptions {
                 width: req_w,
