@@ -467,6 +467,7 @@ Your script can publish to the bus (`POST /v2/bus/pub`), subscribe to bus events
 | `host/media/now_playing` | Yes | `{ title, artist, album, playing, position_sec, length_sec }` |
 | `fx/surface/impulse` | No | `{ x, y, radius, force, kind, source }` (shared by ripples, pets, timers) |
 | `keys/providers/<id>` | Yes | `{ priority, mode, when?, order?, base?, rules: [...] }` (`base = true` only for the key's own legend, e.g. keys-keymap) |
+| `keys/legend_layout` | Yes | `{ moved: { "<usage>": usage \| false } }` from keys-keymap: for each US key whose character another key types in the chosen Legend Layout, that key's HID usage, or `false` when no key types it unmodified. Absent for `us` |
 | `modules/streams/<name>` | Yes | `{ active: true\|false, codec, name }` |
 | `ui/toast` | No | `{ id, icon?, title, message?, level?, value_text?, color?, duration_ms? }` (renders via `ui-osd-toast`) |
 | `modules/<name>/status` | Yes | Your module's own status (declare it in `channels.publishes`). Shape is yours; Keyglass reads `connected`, `last_error` and `needs_permission` (below). |

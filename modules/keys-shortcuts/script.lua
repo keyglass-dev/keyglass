@@ -4,6 +4,7 @@
 -- broader rule such as a person's "hide letters on layer 0" (docs/design/key-faces.md).
 local active_pack, platform
 local connected = false
+local moved = {}
 local function icon_for(label, hint)
   local s = string.lower(tostring(hint or "") .. " " .. label)
   for _, pair in ipairs({
@@ -50,6 +51,8 @@ local function publish()
       -- New hosts describe the actual keycode; old hosts at least named letters consistently.
       local letter = row.keyCode:match("^KC_([A-Z])$")
       local usage = tonumber(row.usage) or (letter and (4 + letter:byte() - string.byte("A")))
+      local typed_by = usage and moved[tostring(math.tointeger(usage))]
+      if typed_by ~= nil then usage = typed_by end
       if usage then
         table.insert(rules, { binding = usage, key = row.keyCode, mods = row.mods,
           label = row.label, icon = icon_for(row.label, row.icon) or false, color = accent,
@@ -70,6 +73,10 @@ local function read_platform(p)
   end
 end
 
+local function read_legend_layout(p)
+  moved = type(p) == "table" and type(p.moved) == "table" and p.moved or {}
+end
+
 local function legacy_host_connection(p)
   return type(p) == "table" and p.connected == true
 end
@@ -82,6 +89,7 @@ function on_host_connection_changed(value)
 end
 
 function on_init()
+  read_legend_layout(bus.get("keys/legend_layout"))
   local link = bus.get("host/connection")
   read_platform(link)
   if host and host.is_connected then
@@ -95,7 +103,9 @@ function on_init()
 end
 
 function on_event(topic, payload)
-  if topic == "host/app/shortcuts" then
+  if topic == "keys/legend_layout" then
+    read_legend_layout(payload)
+  elseif topic == "host/app/shortcuts" then
     if not connected then return end
     active_pack = type(payload) == "table" and type(payload.overlays) == "table" and payload or nil
   elseif topic == "host/connection" then

@@ -13,6 +13,7 @@ Synced module actions keep their icon and name when Keyglass is not running on t
 ## Settings
 
 - **Modifier Key Style** (`os_layout`, select): automatic, macOS, Windows or Linux. Automatic mode uses the profile or connected host, then the firmware’s saved platform. With no platform hint, GUI/Alt are shown without an OS-specific shortcut icon.
+- **Legend Layout** (`legend_layout`, select): the input language set on the computer, `us` or `ch` (Swiss German). The legends show what each key types in it, with the AltGr character in the bottom-right corner. Shortcut hints move to the key that types their character; a character that needs Shift or AltGr shows no hint.
 - **Lowercase Letters When Unshifted** (`lowercase_default`, boolean)
 - **Base Keycap Legends** (`legend_visibility`, select)
 - **Active Layer Badge**: `layer_badge_enabled`, `layer_badge_hide_base`, `layer_badge_x`, `layer_badge_y`, and `layer_badge_color`.

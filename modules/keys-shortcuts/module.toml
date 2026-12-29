@@ -29,7 +29,7 @@ builtin_view = "shortcuts"
 script = "script.lua"
 
 [channels]
-subscribes = ["host/app/shortcuts", "host/connection", "profiles/active"]
+subscribes = ["host/app/shortcuts", "host/connection", "profiles/active", "keys/legend_layout"]
 publishes = ["keys/providers/shortcuts"]
 
 [[settings]]

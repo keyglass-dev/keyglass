@@ -98,6 +98,8 @@ pub fn layout_to_language_code(tag: &str) -> Option<u32> {
         "com.apple.keylayout.US"
     } else if low == "en-gb" || low == "en_gb" || low == "gb" || low == "uk" {
         "com.apple.keylayout.British"
+    } else if low == "ch" || low == "de-ch" || low == "de_ch" {
+        "com.apple.keylayout.SwissGerman"
     } else if low.starts_with("de") {
         "com.apple.keylayout.German"
     } else if low.starts_with("fr") {
@@ -336,6 +338,7 @@ mod tests {
         );
         assert_eq!(layout_to_language_code("en-US"), Some(471));
         assert_eq!(layout_to_language_code("de-DE"), Some(334));
+        assert_eq!(layout_to_language_code("ch"), Some(447));
         assert_eq!(layout_to_language_code("zz-ZZ"), None);
     }
 
