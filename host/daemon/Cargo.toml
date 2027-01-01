@@ -16,7 +16,7 @@ keyglass-bus = { path = "../../crates/keyglass-bus" }
 keyglass-compositor = { path = "../../crates/keyglass-compositor" }
 keyglass-modules = { path = "../../crates/keyglass-modules", features = ["host-net"] }
 keyglass-update = { path = "../../crates/keyglass-update", default-features = false }
-getrandom = "0.2"
+getrandom = "0.4"
 http-body = "1"
 iana-time-zone = "0.1"
 hyper = { version = "1.4", features = ["server", "http1"] }
